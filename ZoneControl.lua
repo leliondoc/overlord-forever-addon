@@ -33,6 +33,22 @@ for i = 1, #NON_CAPTURE_AURA_SPELL_IDS do
     NON_CAPTURE_AURA_SPELL_ID_SET[NON_CAPTURE_AURA_SPELL_IDS[i]] = true
 end
 
+-- GUID -> GetTime() : joueurs confirmes a pied par le bulk pendant un combat continu. Une
+-- monture classique ne s'invoque pas en combat : pendant COMBAT_ON_FOOT_SEC apres ce bulk, les
+-- onze auras ciblees suffisent. Passe ce delai (mort, reapparition, retour monte), le bulk relit
+-- isMounted.
+local combatOnFootByGUID = {}
+local combatOnFootCount = 0
+local COMBAT_ON_FOOT_SEC = 6
+
+-- Tokens pre-alloues pour eviter "raid"..i / "nameplate"..i a chaque scan 2 s.
+local SCAN_RAID_TOKENS, SCAN_PARTY_TOKENS, SCAN_NAMEPLATE_TOKENS = {}, {}, {}
+for i = 1, 40 do
+    SCAN_RAID_TOKENS[i] = "raid" .. i
+    SCAN_NAMEPLATE_TOKENS[i] = "nameplate" .. i
+end
+for i = 1, 4 do SCAN_PARTY_TOKENS[i] = "party" .. i end
+
 local BULK_AURA_FAST_PATH_LIMIT = 40
 
 local DRUID_TRAVEL_AURA_SPELL_IDS = {
@@ -509,6 +525,32 @@ local function UnitHasNonCaptureAura(unit, auraResultByGUID, unitGUID)
         end
     end
 
+    -- Chemin rapide 40v40 : un joueur deja confirme a pied en combat continu ne peut pas
+    -- invoquer de monture classique tant qu'il reste en combat. On evite l'allocation de
+    -- 20-40 tables AuraData par joueur toutes les 2 s et on verifie les 7 sorts possibles en combat.
+    local inCombat = false
+    if UnitAffectingCombat then
+        local okCombat, combatValue = pcall(UnitAffectingCombat, unit)
+        inCombat = okCombat and AccessibleBoolIsTrue(combatValue, false) or false
+    end
+    local onFootAt = unitGUID and combatOnFootByGUID[unitGUID]
+    if onFootAt and (not inCombat or GetTime() - onFootAt >= COMBAT_ON_FOOT_SEC) then
+        combatOnFootByGUID[unitGUID] = nil
+        combatOnFootCount = math.max(0, combatOnFootCount - 1)
+        onFootAt = nil
+    end
+    if inCombat and onFootAt and not AreAurasRestricted(auraResultByGUID) then
+        local combatBlocked = UnitHasListedAura(unit, NON_CAPTURE_AURA_SPELL_IDS, auraResultByGUID)
+        if combatBlocked ~= nil then
+            if auraResultByGUID then auraResultByGUID[unitGUID] = combatBlocked end
+            if combatBlocked == true then
+                combatOnFootByGUID[unitGUID] = nil
+                combatOnFootCount = math.max(0, combatOnFootCount - 1)
+            end
+            return combatBlocked
+        end
+    end
+
     -- Hors restriction, le bulk est definitif et evite onze transitions Lua -> C par unite.
     -- S'il est refuse/indisponible, les lookups cibles peuvent encore fournir une preuve true ;
     -- sans preuve, l'etat reste nil car une monture generique pourrait etre cachee.
@@ -516,6 +558,21 @@ local function UnitHasNonCaptureAura(unit, auraResultByGUID, unitGUID)
     local result
     if bulk ~= nil then
         result = bulk
+        if unitGUID then
+            if inCombat and bulk == false then
+                if not combatOnFootByGUID[unitGUID] then
+                    if combatOnFootCount >= 160 then
+                        wipe(combatOnFootByGUID)
+                        combatOnFootCount = 0
+                    end
+                    combatOnFootCount = combatOnFootCount + 1
+                end
+                combatOnFootByGUID[unitGUID] = GetTime()
+            elseif combatOnFootByGUID[unitGUID] then
+                combatOnFootByGUID[unitGUID] = nil
+                combatOnFootCount = math.max(0, combatOnFootCount - 1)
+            end
+        end
     else
         local listed = UnitHasListedAura(unit, NON_CAPTURE_AURA_SPELL_IDS, auraResultByGUID)
         result = listed == true and true or nil
@@ -1759,19 +1816,19 @@ function Overlord.ZoneControl:ScanNearbyPlayers(zone)
     -- Allies du groupe/raid : position carte precise, dans le rayon de la zone
     local mapID = C_Map.GetBestMapForUnit("player")
     if mapID then
-        local prefix, count
+        local tokens, count
         if IsInRaid() then
-            prefix, count = "raid", 40
+            tokens, count = SCAN_RAID_TOKENS, 40
         elseif IsInGroup() then
-            prefix, count = "party", 4
+            tokens, count = SCAN_PARTY_TOKENS, 4
         end
 
-        if prefix then
+        if tokens then
             local ar = Overlord.Zones:GetMapAspectRatio()
             local cx, cy = zone.center[1], zone.center[2]
             local r2 = zone.radius * zone.radius
             for i = 1, count do
-                local unit = prefix .. i
+                local unit = tokens[i]
                 if UnitExists(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit)
                    and not UnitIsUnit(unit, "player") then
                     local identity, guid = GetScanUnitIdentity(unit)
@@ -1805,7 +1862,7 @@ function Overlord.ZoneControl:ScanNearbyPlayers(zone)
     -- Nameplates : ennemis + allies hors-groupe (cross-realm non-groupes, etc.)
     -- WoW 12.0.5 : SafeGetUnitName gere les secret values
     for i = 1, 40 do
-        local unit = "nameplate" .. i
+        local unit = SCAN_NAMEPLATE_TOKENS[i]
         if UnitExists(unit) and UnitIsPlayer(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit) then
             local identity, guid = GetScanUnitIdentity(unit)
             -- Un membre du groupe peut aussi avoir une nameplate. L'ignorer avant les auras

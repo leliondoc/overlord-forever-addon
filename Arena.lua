@@ -389,21 +389,30 @@ end
 function AR:TellGuild(before, after)
     if not after or after == before then return end
     local own = OwnGuild():lower()
-    if own == "" then return end
-    local tookIt = after.guild:lower() == own
-    local lostIt = before and before.guild:lower() == own and not tookIt
-    if not tookIt and not lostIt then return end
+    local tookIt = own ~= "" and after.guild:lower() == own
+    local lostIt = own ~= "" and before and before.guild:lower() == own and not tookIt
+    local watched = not tookIt and not lostIt and Overlord.WarRoom and Overlord.WarRoom.IsSiteWatched
+        and Overlord.WarRoom:IsSiteWatched(Overlord.WarRoom.ARENA_SITE_KEY or "gurubashi_arena")
+    if not tookIt and not lostIt and not watched then return end
     if not OverlordDB then return end
     local said = type(OverlordDB.arenaChatAt) == "table" and OverlordDB.arenaChatAt or {}
     OverlordDB.arenaChatAt = said
-    local kind, now = tookIt and "took" or "lost", ServerNow()
+    local kind, now = tookIt and "took" or (lostIt and "lost" or "watch"), ServerNow()
     local last = tonumber(said[kind]) or 0
     -- (A date ahead of the clock, a changed clock: never a line held back for ever.)
     if last <= now and now - last < self.CHAT_GAP_SEC then return end
     said[kind] = now
     local who = after.capturer:match("^(%S+)") or after.capturer
-    local text = tookIt and string.format(T("ARENA_TAKEN_BY_US", "%s took the Gurubashi Arena for your guild."), who)
-        or string.format(T("ARENA_TAKEN_FROM_US", "%s (%s) took the Gurubashi Arena from your guild."), after.guild, who)
+    local text
+    if tookIt then
+        text = string.format(T("ARENA_TAKEN_BY_US", "%s took the Gurubashi Arena for your guild."), who)
+    elseif lostIt then
+        text = string.format(T("ARENA_TAKEN_FROM_US", "%s (%s) took the Gurubashi Arena from your guild."), after.guild, who)
+    else
+        local fmt = Overlord.WarRoom and Overlord.WarRoom.T and Overlord.WarRoom.T("WR_ARENA_WATCH_ALERT")
+            or "[Watched] %s (%s) took the Gurubashi Arena!"
+        text = string.format(fmt, after.guild, who)
+    end
     if Overlord.PrintNotification then Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
 end
 
@@ -695,6 +704,9 @@ function AR:Complete(guild)
     local after = self:Fold().holder
     if after and after.guild:lower() == row.guild:lower() then
         Notice(T("ARENA_TAKEN", "Gurubashi Arena taken for your guild!"))
+        if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordArenaCapture then
+            pcall(Overlord.PersonalFeats.RecordArenaCapture, Overlord.PersonalFeats)
+        end
     end
     self:TellGuild(before, after)
     return true

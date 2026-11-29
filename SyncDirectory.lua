@@ -1377,7 +1377,9 @@ end
 
 -- Relay tasksFor, for a broadcast about to leave (ours, or one we pass on: we are then the last
 -- name of its path): the contacts to whisper it to, or nil.
-function dir:ChainTargets(p, fragmentCount)
+-- When deferCommit is true, returns (targets, plan) without mutating chain tokens/cover/stats
+-- until dir:CommitChain(plan) is called on actual relay queue admission.
+function dir:ChainTargets(p, fragmentCount, deferCommit)
     local net = addon.Relay
     if not net or p.target ~= "*" or p.groupOnly or type(p.path) ~= "table" or #p.path < 1 or #p.path > 4
         or (tonumber(fragmentCount) or 99) > self.CHAIN_FRAGMENTS then return nil end
@@ -1714,24 +1716,18 @@ function dir:ChainTargets(p, fragmentCount)
     end
     local reserve = (fight or beat) and self.FK_RESERVE or (not own and self.FORWARD_RESERVE) or nil
     local total = #forced + wanted + leafCount
-    if not reserve then
-        granted = takeTokens(total, fragmentCount)
-    else
-        takeTokens(0, 1)
-        local spare = math.floor((chain.tokens - reserve) / math.max(1, tonumber(fragmentCount) or 1))
-        granted = spare > 0 and takeTokens(math.min(total, spare), fragmentCount) or 0
-    end
-    if fight and not own and granted > 0 then chain[minuteKey].count = chain[minuteKey].count + 1 end
-    if beat and not own and granted > 0 then chain.gpMinute.count = chain.gpMinute.count + 1 end
+    local frags = math.max(1, tonumber(fragmentCount) or 1)
+    -- Refill tokens once without spending yet (allows deferred commit on queue admission).
+    takeTokens(0, 1)
+    local avail = reserve and math.max(0, chain.tokens - reserve) or chain.tokens
+    granted = math.min(total, math.floor(avail / frags))
     if granted == 0 then
         chain.pendingIntake = nil
         stats.chainCapped = stats.chainCapped + 1
         return nil
     end
-    if chain.pendingIntake then
-        chain.minute.count, chain.pendingIntake.count = chain.minute.count + 1, chain.pendingIntake.count + 1
-        chain.pendingIntake = nil
-    end
+    local pendingIntake = chain.pendingIntake
+    chain.pendingIntake = nil
     -- Contacts first, then the leaves with what is left.
     local fromForced = math.min(granted, #forced)
     local fromView = math.min(granted - fromForced, wanted)
@@ -1743,17 +1739,46 @@ function dir:ChainTargets(p, fragmentCount)
     for i = 1, fromForced do targets[i] = forced[i] end
     for i = 1, fromView do targets[#targets + 1] = view[i] end
     for i = 1, math.min(granted - fromForced - fromView, leafCount) do targets[#targets + 1] = leaves[i] end
-    if fromForced > 0 and shape == "rank" then stats.chainRampage = stats.chainRampage + fromForced end
     granted = #targets
+    local plan = {
+        p = p, shape = shape, own = own, fight = fight, beat = beat, minuteKey = minuteKey,
+        key = key, date = date, startKey = startKey, start = start, at = at,
+        frags = frags, granted = granted, fromForced = fromForced, targets = targets,
+        pendingIntake = pendingIntake,
+    }
+    if deferCommit then return targets, plan end
+    self:CommitChain(plan)
+    return targets
+end
+
+function dir:CommitChain(plan)
+    if not plan or plan.committed then return end
+    plan.committed = true
+    local chain, stats = self.chain, self.stats
+    local p, shape, own, at = plan.p, plan.shape, plan.own, plan.at
+    local granted, frags, targets = plan.granted, plan.frags, plan.targets
+    takeTokens(0, 1)
+    chain.tokens = math.max(0, chain.tokens - granted * frags)
+    if plan.fight and not own and granted > 0 and chain[plan.minuteKey] then
+        chain[plan.minuteKey].count = chain[plan.minuteKey].count + 1
+    end
+    if plan.beat and not own and granted > 0 and chain.gpMinute then
+        chain.gpMinute.count = chain.gpMinute.count + 1
+    end
+    if plan.pendingIntake then
+        chain.minute.count = chain.minute.count + 1
+        plan.pendingIntake.count = plan.pendingIntake.count + 1
+    end
+    if plan.fromForced > 0 and shape == "rank" then stats.chainRampage = stats.chainRampage + plan.fromForced end
     if shape == "rank" then
         chain.rankAt, chain.rankTargets = at, targets
         self:SettleTold(targets)
     elseif shape == "release" then
-        chain.starts[startKey] = nil
+        chain.starts[plan.startKey] = nil
         -- The point may be told again at once: a new wave is a new start.
-        if start.cover then chain.cover[start.cover] = nil end
+        if plan.start and plan.start.cover then chain.cover[plan.start.cover] = nil end
     else
-        keep("cover", key, { at = at, date = date })
+        keep("cover", plan.key, { at = at, date = plan.date })
         -- Our own fight brackets the chain took (FrontActivity checks its report left).
         if own and p.kind == "FK" then
             local took = self.ownFKTaken
@@ -1764,6 +1789,7 @@ function dir:ChainTargets(p, fragmentCount)
     if shape == "start" then
         -- 2.4.0: a siege told again keeps the hands of its earlier tellings for its release.
         local hands = targets
+        local start = plan.start
         if start and start.targets and at - start.at <= self.START_MEMORY then
             local known = {}
             hands = {}
@@ -1773,14 +1799,13 @@ function dir:ChainTargets(p, fragmentCount)
                 if not known[name:lower()] then hands[#hands + 1] = name; known[name:lower()] = true end
             end
         end
-        keep("starts", startKey, { at = at, cover = key, targets = hands })
+        keep("starts", plan.startKey, { at = at, cover = plan.key, targets = hands })
     end
     if not own and p.kind == "FK" and addon.FrontActivity and addon.FrontActivity.NoteRelayedBracketPassed then
         addon.FrontActivity:NoteRelayedBracketPassed(p.payload)
     end
     if own then stats.chainOwn = stats.chainOwn + 1 else stats.chainForwarded = stats.chainForwarded + 1 end
-    stats.chainWhispers = stats.chainWhispers + granted * math.max(1, tonumber(fragmentCount) or 1)
-    return targets
+    stats.chainWhispers = stats.chainWhispers + granted * frags
 end
 
 -- ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.8.0"
+Overlord.Version = "2.8.1"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -2099,6 +2099,9 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.LayerJumper and Overlord.LayerJumper.OnInstanceResume then
         pcall(Overlord.LayerJumper.OnInstanceResume, Overlord.LayerJumper)
     end
+    if Overlord.WarRoom and Overlord.WarRoom.OnInstanceResume then
+        pcall(Overlord.WarRoom.OnInstanceResume, Overlord.WarRoom)
+    end
     if Overlord.CaptorSpot and Overlord.CaptorSpot.OnInstanceResume then
         pcall(Overlord.CaptorSpot.OnInstanceResume, Overlord.CaptorSpot)
     end
@@ -2279,6 +2282,9 @@ function Overlord:SuspendForInstance()
     end
     if self.LayerJumper and self.LayerJumper.OnInstanceSuspend then
         pcall(self.LayerJumper.OnInstanceSuspend, self.LayerJumper)
+    end
+    if self.WarRoom and self.WarRoom.OnInstanceSuspend then
+        pcall(self.WarRoom.OnInstanceSuspend, self.WarRoom)
     end
     -- 2.7.0 ("Capturer spotted"): nobody followed, no banner on a nameplate, no event.
     if self.CaptorSpot and self.CaptorSpot.OnInstanceSuspend then
@@ -5317,11 +5323,18 @@ local function RunStrategicSiteTick(deltaTime)
     -- EnsureLeaderboardCampaignFresh n'etait cablee que sur OnEnterFront (transition de zone), donc
     -- un joueur qui reste plante dans le meme front toute la semaine n'avait plus aucun rattrapage
     -- si ScheduleNextReset venait a se desarmer (voir regression ladder NA non resete).
-    Overlord:EnsureLeaderboardCampaignFresh()
+    local now = GetTime()
+    if now - (Overlord._lastStrategicCampaignCheckAt or -1e9) >= 10 then
+        Overlord._lastStrategicCampaignCheckAt = now
+        Overlord:EnsureLeaderboardCampaignFresh()
+    end
     local onOutpost, curOutpostSite = false, nil
     if Overlord.Outpost and Overlord.Outpost.IsPlayerOnOutpostMap then
         onOutpost, curOutpostSite = Overlord.Outpost:IsPlayerOnOutpostMap()
-        Overlord.Outpost:TickMaintenance()
+        if onOutpost or Overlord.InActiveFront or now - (Overlord._lastOutpostMaintAt or -1e9) >= 5 then
+            Overlord._lastOutpostMaintAt = now
+            Overlord.Outpost:TickMaintenance()
+        end
     end
     if Overlord.MapMarkers and Overlord.MapMarkers.CheckOutpostMinimap
         and onOutpost ~= (Overlord.MapMarkers._mmOutpostMapActive == true) then

@@ -1261,6 +1261,10 @@ local function OutpostAlertVisible(siteKey, ...)
             end
         end
     end
+    if not always and Overlord.WarRoom and Overlord.WarRoom.IsSiteWatched
+        and Overlord.WarRoom:IsSiteWatched(siteKey) then
+        always = true
+    end
     if not always then
         local cfg = OverlordDB and OverlordDB.config
         if not (cfg and cfg.otherGuildSiteAlerts == true) then return false end

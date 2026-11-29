@@ -150,6 +150,14 @@ function MW:PayBounty(victimName)
     local now = GetTime()
     local last = self.bountyAt[entry.key]
     if last and now - last < self.BOUNTY_PER_PLAYER_SEC then return 0 end
+    -- Personal Feats (#10): credit Nemesis killing blow (per-target 30-min gate, even at 100p cap).
+    self._featCreditAt = self._featCreditAt or {}
+    local lastFeat = self._featCreditAt[entry.key]
+    if (not lastFeat or now - lastFeat >= self.BOUNTY_PER_PLAYER_SEC)
+        and Overlord.PersonalFeats and Overlord.PersonalFeats.RecordNemesisKill then
+        self._featCreditAt[entry.key] = now
+        pcall(Overlord.PersonalFeats.RecordNemesisKill, Overlord.PersonalFeats)
+    end
     local res = Overlord.Ressources
     if not res or not res.AddGold then return 0 end
     local gained = tonumber(res:AddGold(self.BOUNTY)) or 0

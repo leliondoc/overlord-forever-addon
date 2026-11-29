@@ -925,15 +925,23 @@ function Toast:Pump()
     if self.showing and not (self.frame and self.frame:IsShown()) then self.showing = false end
     if self.showing then return end
     local queue = self.queue
-    local rank = queue and table.remove(queue, 1)
-    if not rank then return end
+    local entry = queue and table.remove(queue, 1)
+    if not entry then return end
     if Overlord.InstanceSuspended then
         self.queue = nil
         return
     end
-    local ranks = Overlord.Ranks
-    local tier = ranks and ranks.TIERS[rank]
-    if not tier then return self:Pump() end
+    local iconPath, labelText, ptsText
+    if type(entry) == "table" then
+        iconPath, labelText, ptsText = entry.icon, entry.title or "", entry.points or ""
+    else
+        local ranks = Overlord.Ranks
+        local tier = ranks and ranks.TIERS[entry]
+        if not tier then return self:Pump() end
+        iconPath = ranks:GetRankIcon(entry)
+        labelText = ranks:GetRankName(entry)
+        ptsText = tier.points or ""
+    end
     if not self.frame then
         -- Un cadre qui ne se construit pas n'est pas retente a chaque rang (chaque essai
         -- en laisserait un morceau) : le bandeau est abandonne pour la session.
@@ -942,9 +950,9 @@ function Toast:Pump()
             return
         end
     end
-    self.icon:SetTexture(ranks:GetRankIcon(rank))
-    self.name:SetText(ranks:GetRankName(rank))
-    self.points:SetText(tier.points or "")
+    self.icon:SetTexture(iconPath)
+    self.name:SetText(labelText)
+    self.points:SetText(ptsText)
     self.frame:SetAlpha(0)
     self.frame:Show()
     self.showing = true
@@ -969,6 +977,27 @@ function Toast:Show(rank)
     end
     if #queue >= TOAST.MAX_QUEUE then return end
     queue[#queue + 1] = rank
+    local wait = (self.readyAt or 0) - GetTime()
+    if wait <= 0 then
+        self:Pump()
+    elseif not self.waiting then
+        self.waiting = true
+        C_Timer.After(wait, function()
+            self.waiting = false
+            self:Pump()
+        end)
+    end
+end
+
+function Toast:ShowCustom(title, icon, points)
+    if Overlord.InstanceSuspended or type(title) ~= "string" or title == "" then return end
+    local queue = self.queue
+    if not queue then
+        queue = {}
+        self.queue = queue
+    end
+    if #queue >= TOAST.MAX_QUEUE then return end
+    queue[#queue + 1] = { title = title, icon = icon, points = points }
     local wait = (self.readyAt or 0) - GetTime()
     if wait <= 0 then
         self:Pump()

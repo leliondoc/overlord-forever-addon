@@ -391,12 +391,17 @@ function Overlord.HallOfFameData:GetHonorView(categoryId, searchText)
         local ranks = Overlord.Ranks
         local ok, view = false, nil
         if ranks and ranks.GetFeatView then ok, view = pcall(ranks.GetFeatView, ranks) end
-        if ok and type(view) == "table" and type(view.rows) == "table" then
-            local rows = FilterRows(view.rows, searchText)
-            if rows == view.rows then return view end
-            return { rows = rows, stats = view.stats }
+        if not (ok and type(view) == "table" and type(view.rows) == "table") then
+            view = { rows = {}, stats = { totalCount = 0, earnedCount = 0, totalPoints = 0, donorCount = 0 } }
         end
-        return { rows = {}, stats = { totalCount = 0, earnedCount = 0, totalPoints = 0, donorCount = 0 } }
+        local pfeats = Overlord.PersonalFeats
+        if pfeats and pfeats.AppendToView then
+            local okF, merged = pcall(pfeats.AppendToView, pfeats, view)
+            if okF and type(merged) == "table" and type(merged.rows) == "table" then view = merged end
+        end
+        local rows = FilterRows(view.rows, searchText)
+        if rows == view.rows then return view end
+        return { rows = rows, stats = view.stats }
     end
     local cache = EnsureRows()
     local betaWeek = BetaWeekOf(categoryId)

@@ -439,6 +439,8 @@ local PERF_MODULES = {
     "LayerJumper",
     -- 2.7.0: the banner on the nameplate of an enemy capturer in sight.
     "CaptorSpot",
+    -- 2.8.0: Arena, ZoneDefense, MapWorldEmblems, CornerWidget, KillingBlows; 2.8.1: WarRoom, PersonalFeats.
+    "Arena", "ZoneDefense", "MapWorldEmblems", "CornerWidget", "KillingBlows", "WarRoom", "PersonalFeats",
 }
 local PERF_SPIKE_MS = 50
 local perfState = nil
@@ -881,6 +883,7 @@ local function ShowHelp()
     Overlord:PrintNotification(L.HELP_GUIDE)
     if L.HELP_GUILD_KILLS then Overlord:PrintNotification(L.HELP_GUILD_KILLS) end
     if L.HELP_GROUPS then Overlord:PrintNotification(L.HELP_GROUPS) end
+    if L.HELP_WARROOM then Overlord:PrintNotification(L.HELP_WARROOM) end
     Overlord:PrintNotification(L.HELP_FOOTER)
 end
 
@@ -1129,6 +1132,29 @@ local function CommandHandler(msg)
 
     elseif cmd == "groups" or cmd == "group" then
         if Overlord.GroupFinder then Overlord.GroupFinder:HandleCommand(args) end
+
+    elseif cmd == "war" or cmd == "warroom" then
+        if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("warroom") end
+
+    elseif cmd == "myguild" or cmd == "maguilde" then
+        if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("myguild") end
+
+    elseif cmd == "watch" then
+        local wr = Overlord.WarRoom
+        if wr then
+            local typed = args[2] and table.concat(args, " ", 2) or nil
+            if typed and typed ~= "" then
+                local key = wr.ResolveSiteKey and wr:ResolveSiteKey(typed)
+                if key then
+                    wr:ToggleWatchSite(key)
+                else
+                    Overlord:PrintNotification(string.format(wr.T("WR_WATCH_UNKNOWN"), typed,
+                        table.concat(wr:KnownSiteKeys(), ", ")))
+                end
+            else
+                wr:Show("warroom")
+            end
+        end
 
     elseif cmd == "proof" then
         if Overlord.RankProof and Overlord.RankProof.HandleCommand then Overlord.RankProof:HandleCommand() end

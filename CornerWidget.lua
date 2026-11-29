@@ -10,7 +10,9 @@ Overlord.CornerWidget = CW
 
 CW.GUILD_ROWS = 5
 CW.REPAINT_SEC = 2
-local ICON = "Interface\\AddOns\\Overlord\\Textures\\overlord_minimap"
+CW.SIZE = 34
+-- A war map: its own face, not the minimap button's emblem.
+local ICON = "Interface\\Icons\\INV_Misc_Map_01"
 -- Colours of the minimap button's tooltip (header, factions) and the activity panel (names).
 local GOLD = { 1, 0.82, 0.2 }
 local HEAD = { 1, 0.82, 0 }
@@ -195,27 +197,51 @@ function CW:Create()
     if self.button or not CreateFrame then return self.button end
     local button = CreateFrame("Button", "OverlordCornerWidget", UIParent)
     self.button = button
-    button:SetSize(33, 33)
+    button:SetSize(CW.SIZE, CW.SIZE)
     button:SetFrameStrata("MEDIUM")
     button:SetClampedToScreen(true)
     button:SetMovable(true)
     button:EnableMouse(true)
     button:RegisterForDrag("LeftButton")
     button:RegisterForClicks("LeftButtonUp")
-    -- The minimap button's look, so the player knows it at once.
-    button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-    local overlay = button:CreateTexture(nil, "OVERLAY")
-    overlay:SetSize(53, 53)
-    overlay:SetPoint("TOPLEFT")
-    overlay:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    -- A square war map, never the round minimap button (two identical buttons on screen
+    -- were mistaken for each other): dark tile, gold edge, the map, and under it the two
+    -- sides' colours, as the war it reports on.
+    local size = CW.SIZE
     local bg = button:CreateTexture(nil, "BACKGROUND")
-    bg:SetSize(20, 20)
-    bg:SetPoint("TOPLEFT", 7, -5)
-    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.04, 0.04, 0.05, 0.85)
+    local function Edge(point, w, h)
+        local t = button:CreateTexture(nil, "BORDER")
+        t:SetSize(w, h)
+        t:SetPoint(point)
+        t:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.9)
+        return t
+    end
+    Edge("TOPLEFT", size, 1)
+    Edge("BOTTOMLEFT", size, 1)
+    Edge("TOPLEFT", 1, size)
+    Edge("TOPRIGHT", 1, size)
+    local iconSize = size - 8
     local icon = button:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(20, 20)
-    icon:SetPoint("TOPLEFT", 7, -5)
+    icon:SetSize(iconSize, iconSize)
+    icon:SetPoint("TOP", 0, -2)
     icon:SetTexture(ICON)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    self.icon = icon
+    local half = (size - 6) / 2
+    local ally = button:CreateTexture(nil, "ARTWORK")
+    ally:SetSize(half, 2)
+    ally:SetPoint("BOTTOMLEFT", 3, 2)
+    ally:SetColorTexture(FACTION.Alliance[1], FACTION.Alliance[2], FACTION.Alliance[3], 1)
+    local horde = button:CreateTexture(nil, "ARTWORK")
+    horde:SetSize(half, 2)
+    horde:SetPoint("BOTTOMRIGHT", -3, 2)
+    horde:SetColorTexture(FACTION.Horde[1], FACTION.Horde[2], FACTION.Horde[3], 1)
+    button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    -- (Pressed: the map sinks a pixel, like a key.)
+    button:SetScript("OnMouseDown", function() icon:SetPoint("TOP", 1, -3) end)
+    button:SetScript("OnMouseUp", function() icon:SetPoint("TOP", 0, -2) end)
     button:SetScript("OnDragStart", function(b)
         b._dragging = true
         StopRepaint()

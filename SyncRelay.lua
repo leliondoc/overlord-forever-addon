@@ -2062,12 +2062,16 @@ local function tasksFor(p, wire)
             and not (Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup())
             and (not sync.GroupCarries or sync:GroupCarries(p.kind, p.payload))
         groupSuppressed = not p.skipGroup and not groupCopy
-        for _, fragment in ipairs(fragments) do
-            if groupCopy then
+        -- Group all GROUP fragments together before CHANNEL fragments so a multi-fragment packet
+        -- finishes one transport cleanly instead of interleaving and stalling both on the shared token.
+        if groupCopy then
+            for _, fragment in ipairs(fragments) do
                 if trim and groupAgain then trimmed = trimmed + 1
                 elseif not (trim and not IsInGroup()) then coverCarrier = "group"; add("GROUP", fragment, "BF") end
             end
-            if channelCopy then
+        end
+        if channelCopy then
+            for _, fragment in ipairs(fragments) do
                 if trim and channelAgain then trimmed = trimmed + 1
                 elseif not (trim and sync.GetChannelId and not sync:GetChannelId()) then
                     coverCarrier = "channel"
@@ -2220,13 +2224,15 @@ local function tasksFor(p, wire)
         end
         coverId = nil
         -- 2.2.0: the channel does not work here: a live fact goes from hand to hand along its
-        -- member list, by whisper (SyncDirectory.lua, ChainTargets).
+        -- member list, by whisper (SyncDirectory.lua, ChainTargets). Deferred commit avoids
+        -- leaking chain tokens or poisoning chain.cover if net:Queue later rejects the packet.
         local directory = addon.ChannelDirectory
         if directory and directory.ChainTargets and not p.crossOnly then
-            local okChain, chainTargets = pcall(directory.ChainTargets, directory, p, count)
+            local okChain, chainTargets, chainPlan = pcall(directory.ChainTargets, directory, p, count, true)
             if not okChain then
                 directory.lastError = tostring(chainTargets)
             elseif chainTargets then
+                tasks.chainPlan = chainPlan
                 for _, name in ipairs(chainTargets) do
                     for _, fragment in ipairs(fragments) do add("WHISPER", fragment, "BF", name, name).chain = true end
                 end
@@ -2499,6 +2505,10 @@ function net:Queue(p, immediate)
     if replace then
         dedup.abandon(previous.tasks)
         dedup.commit(item.tasks)
+        if item.tasks.chainPlan and addon.ChannelDirectory and addon.ChannelDirectory.CommitChain then
+            addon.ChannelDirectory:CommitChain(item.tasks.chainPlan)
+            item.tasks.chainPlan = nil
+        end
         previous.p, previous.tasks = p, item.tasks
         if requestPrevious then
             if mapControl then previous.protected = true end
@@ -2523,6 +2533,10 @@ function net:Queue(p, immediate)
     if presenceKey then pendingPresence[presenceKey] = item end
     item.queuedAt = GetTime()
     dedup.commit(item.tasks)
+    if item.tasks.chainPlan and addon.ChannelDirectory and addon.ChannelDirectory.CommitChain then
+        addon.ChannelDirectory:CommitChain(item.tasks.chainPlan)
+        item.tasks.chainPlan = nil
+    end
     countKind(p.kind, "queued")
     -- A lease release may use the currently available budget synchronously before
     -- entering an instance, but never bypasses that budget.
@@ -2599,6 +2613,54 @@ end
 function net._pumpIsMapPage(p) return isMapCatchup(p) and not isTargetedMapControl(p) end
 function net._pumpIsPagedPage(p) return isPagedCatchup(p) and not isPagedControl(p) end
 function net._pumpIsLegacy(p) return not isMapCatchup(p) and not isPagedCatchup(p) end
+-- Hoisted out of pump() to avoid allocating a closure every 0.1 s tick, and checks both
+-- CHANNEL and GROUP (which share TakeChannelToken) so deferred GROUP tasks never HoL-block.
+function net._taskReady(it, channelReady, now, criticalReady)
+    local task = it.tasks[it.index]
+    return channelReady or now - it.p.at > TTL or not task
+        or (task.transport ~= "CHANNEL" and task.transport ~= "GROUP") or not task.defers
+        or (task.critical == true and criticalReady)
+end
+function net._readyIndex(lane, predicate, channelReady, now, criticalReady)
+    local firstReady, firstTerminal
+    for i = lane.head, #lane.items do
+        local it = lane.items[i]
+        if (not predicate or predicate(it.p)) and net._taskReady(it, channelReady, now, criticalReady) then
+            if lane ~= urgentLane then return i end
+            if net.IsCaptureEnd(it.p) then return i end
+            if it.index > 1 or isTerminal(it.p) then firstTerminal = firstTerminal or i end
+            firstReady = firstReady or i
+        end
+    end
+    return firstTerminal or firstReady
+end
+-- Single-pass scan over catchupLane (replaces 5 separate linear scans per pump tick).
+function net._scanCatchupLane(channelReady, now, criticalReady)
+    local mapControlIdx, mapPageIdx, pagedControlIdx, pagedPageIdx, legacyIdx
+    for i = catchupLane.head, #catchupLane.items do
+        local it = catchupLane.items[i]
+        if net._taskReady(it, channelReady, now, criticalReady) then
+            local p = it.p
+            if isMapCatchup(p) then
+                if isTargetedMapControl(p) then
+                    if not mapControlIdx then mapControlIdx = i end
+                elseif not mapPageIdx then
+                    mapPageIdx = i
+                end
+            elseif isPagedCatchup(p) then
+                if isPagedControl(p) then
+                    if not pagedControlIdx then pagedControlIdx = i end
+                elseif not pagedPageIdx then
+                    pagedPageIdx = i
+                end
+            elseif not legacyIdx then
+                legacyIdx = i
+            end
+            if mapControlIdx and mapPageIdx and pagedControlIdx and pagedPageIdx and legacyIdx then break end
+        end
+    end
+    return mapControlIdx, mapPageIdx, pagedControlIdx, pagedPageIdx, legacyIdx
+end
 pump = function()
     pumping = false
     if not active() then
@@ -2617,38 +2679,13 @@ pump = function()
     -- game: 14 of 55 capture ends expired on the only bridge of a faction, whose channel
     -- then never heard them).
     local criticalReady = GetTime() - (net._lastRelayCriticalAt or -10) >= 1.25
-    local function readyIndex(lane, predicate)
-        local firstReady, firstTerminal
-        for i = lane.head, #lane.items do
-            local it = lane.items[i]
-            local task = it.tasks[it.index]
-            -- A fragment never tried is tried (refused, it takes its place among the
-            -- waiting ones, in arrival order, and the item's Battle.net copies leave in
-            -- the same tick); one that waited is ready with the priority token.
-            if (not predicate or predicate(it.p)) and (channelReady or now - it.p.at > TTL or not task
-                or task.transport ~= "CHANNEL" or not task.defers
-                or (task.critical == true and criticalReady)) then
-                if lane ~= urgentLane then return i end
-                -- A capture's end first (C, final ZS, release), in their own order, then
-                -- the other terminals (front resets, victories, keeps: a truce end
-                -- queues dozens of them at once), then anything already started.
-                if net.IsCaptureEnd(it.p) then return i end
-                if it.index > 1 or isTerminal(it.p) then firstTerminal = firstTerminal or i end
-                firstReady = firstReady or i
-            end
-        end
-        return firstTerminal or firstReady
-    end
-    local urgentIndex = readyIndex(urgentLane)
-    local bulkIndex = readyIndex(bulkLane, notArena)
-    local stateIndex = readyIndex(stateLane)
-    local mapControlIndex = readyIndex(catchupLane, isTargetedMapControl)
-    local mapPageIndex = readyIndex(catchupLane, net._pumpIsMapPage)
+    local urgentIndex = net._readyIndex(urgentLane, nil, channelReady, now, criticalReady)
+    local bulkIndex = net._readyIndex(bulkLane, notArena, channelReady, now, criticalReady)
+    local stateIndex = net._readyIndex(stateLane, nil, channelReady, now, criticalReady)
+    local mapControlIndex, mapPageIndex, pagedControlIndex, pagedPageIndex, legacyIndex =
+        net._scanCatchupLane(channelReady, now, criticalReady)
     local mapIndex = mapControlIndex and (not mapPageIndex or mapControlCooldown == 0)
         and mapControlIndex or mapPageIndex or mapControlIndex
-    local pagedControlIndex = readyIndex(catchupLane, isPagedControl)
-    local pagedPageIndex = readyIndex(catchupLane, net._pumpIsPagedPage)
-    local legacyIndex = readyIndex(catchupLane, net._pumpIsLegacy)
     local rankingIndex = pagedControlIndex
         or (pagedPageIndex and (not legacyIndex or pagedServiceRun < 3)
             and pagedPageIndex or legacyIndex or pagedPageIndex)
@@ -2699,7 +2736,7 @@ pump = function()
     -- They never delay a ready request, ranking row, map page or live state.
     -- The arena only when nothing else waits at all (see isArena).
     if not index and queuedCount() == queuedArenaCount() then
-        index = readyIndex(bulkLane, isArena)
+        index = net._readyIndex(bulkLane, isArena, channelReady, now, criticalReady)
         if index then lane = bulkLane end
     end
     if not index then
@@ -2868,17 +2905,17 @@ function net:Send(kind, payload, target, immediate)
         -- presence still does (the channel's member list, the guild), at no extra message.
         local layerToken, shard = "", addon.Shard
         if shard and shard.GetCurrentShardID and addon.IsShardHelperActive then
-            local okLayer, layer = pcall(function()
-                return addon:IsShardHelperActive() and tonumber(shard:GetCurrentShardID()) or nil
-            end)
-            if okLayer and layer and layer >= 0 and layer < 1e9 and layer == math.floor(layer) then
+            local okActive, activeHere = pcall(addon.IsShardHelperActive, addon)
+            local okLayer, rawLayer = false, nil
+            if okActive and activeHere then okLayer, rawLayer = pcall(shard.GetCurrentShardID, shard) end
+            local layer = okLayer and tonumber(rawLayer) or nil
+            if layer and layer >= 0 and layer < 1e9 and layer == math.floor(layer) then
                 layerToken = "~s" .. string.format("%d", layer)
-                -- "~h" (2.5.1): "Help others change layer" is on here. Right after the layer,
-                -- whose readers look for "~s<digits>~"; the Layers window of those who hear
-                -- this presence first-hand marks us as a helper. Never without the option.
                 local jumper = addon.LayerJumper
-                local okHelp, mode = pcall(function() return jumper and jumper.GetHelpMode and jumper:GetHelpMode() end)
-                if okHelp and mode == "auto" then layerToken = layerToken .. "~h" end
+                if jumper and jumper.GetHelpMode then
+                    local okHelp, mode = pcall(jumper.GetHelpMode, jumper)
+                    if okHelp and mode == "auto" then layerToken = layerToken .. "~h" end
+                end
             end
         end
         payload = payload .. (self:HasLiveEnemyBridge() and "~b" or "") .. "~t0~y" .. net.LocalMapLayout()

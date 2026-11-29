@@ -490,11 +490,13 @@ Overlord.Combat.GROUP_UNITS = { raid = {}, party = {} }
 for i = 1, 40 do Overlord.Combat.GROUP_UNITS.raid[i] = "raid" .. i end
 for i = 1, 4 do Overlord.Combat.GROUP_UNITS.party[i] = "party" .. i end
 
--- Reconstruit le cache GUID -> faction du raid/groupe
+-- Reconstruit le cache GUID -> faction/classe/guilde/nom du raid/groupe
 function Overlord.Combat:RefreshGUIDCache()
     wipe(guidFactionCache)
     wipe(guidAllyClassCache)
     wipe(guidAllyGuildCache)
+    local allyNames = self._guidAllyNameCache
+    if allyNames then wipe(allyNames) else allyNames = {}; self._guidAllyNameCache = allyNames end
     local guid = UnitGUID("player")
     if guid then
         guidFactionCache[guid] = UnitFactionGroup("player")
@@ -503,6 +505,10 @@ function Overlord.Combat:RefreshGUIDCache()
         if Overlord.SafeGetGuildInfo then
             local guild = Overlord:SafeGetGuildInfo("player")
             if guild and guild ~= "" then guidAllyGuildCache[guid] = guild end
+        end
+        if Overlord.SafeGetUnitName then
+            local pname = Overlord:SafeGetUnitName("player", true)
+            if pname and IsValidPlayerName(pname) then allyNames[guid] = pname end
         end
     end
 
@@ -523,6 +529,11 @@ function Overlord.Combat:RefreshGUIDCache()
                 if Overlord.SafeGetGuildInfo then
                     local guild = Overlord:SafeGetGuildInfo(unit)
                     if guild and guild ~= "" then guidAllyGuildCache[g] = guild end
+                end
+                if Overlord.SafeGetUnitName then
+                    local uname = Overlord:SafeGetUnitName(unit, true)
+                    -- (Only a resolved name: an "Unknown" kept here would hide the name read at the kill.)
+                    if uname and IsValidPlayerName(uname) then allyNames[g] = uname end
                 end
             end
         end
@@ -777,12 +788,16 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
     if isGUIDFormat then
         safeAttacker = SafeGUID(arg1)
         safeTarget = SafeGUID(arg2)
-        dbg("  Format GUID: attacker=", tostring(safeAttacker or "[secret]"),
-            "target=", tostring(safeTarget or "[secret]"))
+        if debugKillMode then
+            dbg("  Format GUID: attacker=", tostring(safeAttacker or "[secret]"),
+                "target=", tostring(safeTarget or "[secret]"))
+        end
     else
         -- Format legacy : arg1 = unitTarget (token de l'ennemi tue), pas de GUID
         -- Le tueur est forcement quelqu'un de notre groupe (c'est la semantique de PARTY_KILL)
-        dbg("  Format legacy/unit: arg1=", tostring(safeArg1 or arg1))
+        if debugKillMode then
+            dbg("  Format legacy/unit: arg1=", tostring(safeArg1 or arg1))
+        end
     end
 
     local playerGUID = UnitGUID("player")
@@ -799,7 +814,8 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
                 killerName = Overlord:SafeUnitName("player") or "?"
             elseif guidFactionCache[safeAttacker] then
                 isOurKill = true
-                killerName = self:FindGroupMemberName(safeAttacker)
+                killerName = (self._guidAllyNameCache and self._guidAllyNameCache[safeAttacker])
+                    or self:FindGroupMemberName(safeAttacker)
             end
         else
             -- Pas de GUID attaquant : verifier via KB (API achievement)
@@ -1108,6 +1124,10 @@ function Overlord.Combat:ProcessKill(killerGUID, killerName, victimGUID, victimN
     if playerFullName and not proofOnly and Overlord.KillingBlows then
         Overlord.KillingBlows:NoteOwnBlow(eventAt)
     end
+    -- (Personal feats: the proof a General's fall was our blow.)
+    if playerFullName and not proofOnly and Overlord.PersonalFeats and Overlord.PersonalFeats.NoteOwnBlowOn then
+        pcall(Overlord.PersonalFeats.NoteOwnBlowOn, Overlord.PersonalFeats, enrichedVictimName or victimName)
+    end
     if not proofOnly and Overlord.InActiveFront and victimName and victimName ~= "?" then
         local zone = Overlord.Zones:GetCurrentPlayerZone()
         if zone and zone.status ~= "locked" then
@@ -1210,13 +1230,17 @@ function Overlord.Combat:OnPlayerDead()
     end
 
     local enemyFaction = Overlord.Zones:GetEnemyFaction()
-    local killerClass, killerRace, killerRaceSex = self:GetEnemyClassFromNameplate(killerName)
     local cachedKiller = killerGUID and guidPlayerInfoCache[killerGUID]
-    if cachedKiller then
-        killerClass = killerClass or cachedKiller.class
-        killerRace = killerRace or cachedKiller.race
+    -- (The cache stores "" for an unread class or race: the nameplate then gives it.)
+    local killerClass = cachedKiller and cachedKiller.class ~= "" and cachedKiller.class or nil
+    local killerRace = cachedKiller and cachedKiller.race ~= "" and cachedKiller.race or nil
+    local killerRaceSex = cachedKiller and cachedKiller.raceSex or 0
+    if not killerClass or not killerRace or (killerRaceSex ~= 2 and killerRaceSex ~= 3) then
+        local npClass, npRace, npSex = self:GetEnemyClassFromNameplate(killerName)
+        killerClass = killerClass or npClass
+        killerRace = killerRace or npRace
         if killerRaceSex ~= 2 and killerRaceSex ~= 3 then
-            killerRaceSex = cachedKiller.raceSex or 0
+            killerRaceSex = npSex or 0
         end
     end
     local currentZoneOnDeath = Overlord.Zones:GetCurrentPlayerZone()

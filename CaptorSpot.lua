@@ -197,6 +197,20 @@ function Spot:Say(row, key)
     return true
 end
 
+-- Personal feats: each capturer seen counts once per half hour, chat line printed or not.
+Spot.FEAT_PER_PLAYER_SEC = 1800
+Spot.featAt = Spot.featAt or {}
+
+function Spot:CreditSeen(key)
+    local now = GetTime()
+    if now - (self.featAt[key] or -1e9) < self.FEAT_PER_PLAYER_SEC then return end
+    local pf = Overlord.PersonalFeats
+    if not (pf and pf.RecordCaptorSpotted) then return end
+    -- The 30 min gate starts only once the sighting counted (none before our full name is known).
+    local ok, counted = pcall(pf.RecordCaptorSpotted, pf)
+    if ok and counted then self.featAt[key] = now end
+end
+
 -- ============================================================
 -- Who is followed, who is seen
 -- ============================================================
@@ -206,8 +220,13 @@ function Spot:OnUnit(unit, isPlate)
     local row, key = RowForUnit(unit)
     if not row then return false end
     if isPlate then self:ShowIcon(unit) end
+    self:CreditSeen(key)
     self:Say(row, key)
     return true
+end
+
+local function ReadSpotPlateUnit(plate)
+    return plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
 end
 
 -- Every nameplate shown and our target, looked at: shortly after a capturer starts being followed
@@ -220,12 +239,12 @@ function Spot:LookAround()
         local ok, plates = pcall(C_NamePlate.GetNamePlates)
         if ok and type(plates) == "table" then
             for _, plate in ipairs(plates) do
-                local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
-                if unit then self:OnUnit(unit, true) end
+                local okUnit, unit = pcall(ReadSpotPlateUnit, plate)
+                if okUnit and unit then pcall(self.OnUnit, self, unit, true) end
             end
         end
     end
-    self:OnUnit("target", false)
+    pcall(self.OnUnit, self, "target", false)
 end
 
 local function LookTick()
@@ -270,6 +289,9 @@ function Spot:Sweep(now, noLook)
             self.byKey[key] = nil
             self.count = self.count - 1
         end
+    end
+    for key, at in pairs(self.featAt) do
+        if now - at >= self.FEAT_PER_PLAYER_SEC then self.featAt[key] = nil end
     end
     for key, at in pairs(self.saidAt) do
         if now - at >= self.SAY_PER_PLAYER_SEC then self.saidAt[key] = nil end

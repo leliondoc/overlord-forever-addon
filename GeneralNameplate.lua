@@ -319,11 +319,16 @@ end
 local function ResolveTagFaction(unitName)
     RefreshHolderCache()
     if not unitName or unitName == "" then return nil end
+    if not allyHolderKey and not enemyHolderKey then return nil end
 
-    if allyHolderName and HolderMatchesUnit(allyHolderName, unitName) then
+    -- Fast O(1) compare against pre-cached holder keys before falling back to SenderMatches.
+    local uk = NameKey(unitName)
+    if allyHolderName and ((uk and allyHolderKey and uk == allyHolderKey)
+        or (not allyHolderKey and HolderMatchesUnit(allyHolderName, unitName))) then
         return allyHolderFaction
     end
-    if enemyHolderName and HolderMatchesUnit(enemyHolderName, unitName) then
+    if enemyHolderName and ((uk and enemyHolderKey and uk == enemyHolderKey)
+        or (not enemyHolderKey and HolderMatchesUnit(enemyHolderName, unitName))) then
         local gen = Overlord.General
         if gen and gen.IsLocalHolder and gen:IsLocalHolder() then
             return enemyHolderFaction
