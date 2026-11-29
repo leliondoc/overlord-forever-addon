@@ -2387,6 +2387,10 @@ function Overlord.Sync:Send(msgType, data, groupOnly)
     -- WoW 12.0.5 : securecall (evite taint ChatFrame_MessageEventFilters)
     local raidOk = IsInRaid() and UnitInRaid("player")
         and (not self._instanceResumeTime or GetTime() - self._instanceResumeTime > 5)
+    if not raidOk and IsInGroup()
+        and Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup() then
+        return true
+    end
     -- 2.3.0: the group shares the channel's message token (Blizzard counts group, raid and channel
     -- together, about one a second; seen live: 9 of 22 group messages refused, code 3, in bursts).
     -- Held here, a relayed copy waits in the relay queue instead of being refused by the server.
@@ -2397,9 +2401,6 @@ function Overlord.Sync:Send(msgType, data, groupOnly)
         return self:SendAddonChecked(msg, "RAID")
     end
     if IsInGroup() then
-        -- 2.5.0: the two-player group of a layer change (LayerJumper): the partner is a stranger
-        -- for a few seconds, nothing is sent to it.
-        if Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup() then return true end
         return self:SendAddonChecked(msg, "PARTY")
     end
 
@@ -2448,7 +2449,10 @@ function Overlord.Sync:SendAddonChecked(msg, chatType, target, prefix)
         row.refused = row.refused + 1
         row.lastCode, row.lastCodeAt = result, GetTime()
         -- 2.2.0: a whisper refused (the server's throttle): the chain waits for its tokens to refill.
-        local directory = chatType == "WHISPER" and Overlord.ChannelDirectory
+        -- Only zero the main OverlordF chain on main-prefix refusals or an explicit Blizzard throttle (code 3).
+        local directory = chatType == "WHISPER"
+            and (not prefix or prefix == PREFIX or result == 3)
+            and Overlord.ChannelDirectory
         if directory and directory.chain then directory.chain.tokens, directory.chain.at = 0, GetTime() end
     end
     if chatType == "CHANNEL" then
@@ -11166,6 +11170,10 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     end
 
     sendCapturePayload()
+    if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordFrontCapture then
+        local fid = Overlord.Fronts and Overlord.Fronts.activeFrontId
+        if fid then pcall(Overlord.PersonalFeats.RecordFrontCapture, Overlord.PersonalFeats, fid) end
+    end
 
     local function retryFinalCaptureState()
         local z = Overlord.Zones and Overlord.Zones:GetZone(zoneId)
@@ -12448,11 +12456,18 @@ end
 function Overlord.Sync:ProximitySync()
     if not Overlord.IsInitialized or not Overlord.InActiveFront then return end
     if Overlord.InstanceSuspended then return end
+    if self.IsLargeEvent and self:IsLargeEvent() then return end
     if self._proximityScanTicker then
         self._proximityScanTicker:Cancel()
         self._proximityScanTicker = nil
     end
-    self:OnNameplateAdded("nameplate1")
+    local tokens = self._proximityNameplateTokens
+    if not tokens then
+        tokens = {}
+        for i = 1, 40 do tokens[i] = "nameplate" .. i end
+        self._proximityNameplateTokens = tokens
+    end
+    self:OnNameplateAdded(tokens[1])
     local index = 1
     self._proximityScanTicker = C_Timer.NewTicker(0.5, function()
         index = index + 1
@@ -12464,7 +12479,7 @@ function Overlord.Sync:ProximitySync()
             end
             return
         end
-        Overlord.Sync:OnNameplateAdded("nameplate" .. index)
+        Overlord.Sync:OnNameplateAdded(tokens[index])
     end, 39)
 end
 

@@ -815,6 +815,8 @@ function Overlord.General:ApplyRemoteDown(sender, faction, pool, claimTs, killer
     end
 
     if not AddTombstone(pool, faction, sender, claimTs) then return false end
+    -- The feat needs the General we knew: a down for a name that held no slot here credits nothing.
+    local wasHolder = slot ~= nil
     if slot then
         ClearSlot(pool, faction)
     end
@@ -827,6 +829,10 @@ function Overlord.General:ApplyRemoteDown(sender, faction, pool, claimTs, killer
         self:ClearPersistedSession()
     end
     NotifyGeneralFallen(sender, killerName, faction, claimTs)
+    if wasHolder and faction ~= Overlord.PlayerFaction and killerName and SenderMatches(killerName, GetLocalFullName())
+        and Overlord.PersonalFeats and Overlord.PersonalFeats.RecordGeneralSlay then
+        pcall(Overlord.PersonalFeats.RecordGeneralSlay, Overlord.PersonalFeats, sender)
+    end
     OnGeneralSlotCleared()
     -- 1.7.7 : le role de general est uniquement volontaire (bouton). Avant, chaque chef
     -- de groupe de la faction sur le front reprenait le slot a la mort du general, puis
@@ -1197,6 +1203,9 @@ function Overlord.General:TryClaim(silentFail)
     localHolderFaction = faction
     ResetGpBroadcastCache()
     self:SetActive(myName, faction, claimTs, mx, my, mapID, GetTime(), pool)
+    if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordGeneralClaim then
+        pcall(Overlord.PersonalFeats.RecordGeneralClaim, Overlord.PersonalFeats)
+    end
 
     if Overlord.GeneralSync then
         Overlord.GeneralSync:BroadcastClaim(mx, my, mapID, claimTs)

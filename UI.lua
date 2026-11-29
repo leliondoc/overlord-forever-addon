@@ -23,7 +23,7 @@ local activeZoneFrame = nil
 -- que leurs lecteurs. Une declaration tardive creerait deux caches distincts
 -- (global accidentel et upvalue locale), donc une invalidation sans effet.
 local lastPanelLayoutKey = nil
-local lastForcesOffZone = false
+local lastForcesOffZone = nil -- nil: unknown, so the first refresh always paints one of the two styles
 local lastForcesDisplayKey = nil
 local lastHeaderBandHeight = nil
 local lastDominationPaintKey = nil
@@ -688,6 +688,94 @@ function Overlord.UI:LayoutFrontPickerButton()
     btn:SetPoint("TOPLEFT", band, "TOPLEFT", math.floor(centerX - btnW / 2), fpTopY)
 end
 
+-- Bouton Salle de Guerre (miroir exact du selecteur de front, a droite du portrait Horde).
+function Overlord.UI:LayoutWarRoomButton()
+    local btn = self.warRoomBtn
+    local band = self.headerBand
+    if not btn or not band or not btn.label then return end
+    local bandW = (band.GetWidth and band:GetWidth()) or 312
+    local emblemSize, emblemGap = 48, 6
+    local zoneLeft = (bandW / 2) + emblemGap + emblemSize
+    local zoneRight = bandW
+    local maxW = math.max(FRONT_PICKER_MIN_W, math.floor(zoneRight - zoneLeft - 4))
+    local btnH = FRONT_PICKER_SINGLE_H
+    local iconSize = math.min(btnH - 4, 22)
+    local padLeft, textGap, padRight = 2, 5, 6
+    local fixedW = padLeft + iconSize + textGap + padRight
+    local textMaxW = math.max(FRONT_PICKER_TEXT_MIN_W, maxW - fixedW)
+
+    local wr = Overlord.WarRoom
+    local rawLabel = (wr and wr.T and wr.T("WR_BUTTON_LABEL"))
+        or ((GetLocale and GetLocale() == "frFR") and "Salle de Guerre" or "War Room")
+    local fontPath, baseSize, fontFlags
+    if btn.label.GetFont then
+        fontPath, baseSize, fontFlags = btn.label:GetFont()
+    end
+    if not btn._baseFontSize then btn._baseFontSize = baseSize or 10 end
+    if fontPath and btn.label.SetFont then btn.label:SetFont(fontPath, btn._baseFontSize, fontFlags) end
+    if btn.label.SetWordWrap then btn.label:SetWordWrap(false) end
+    if btn.label.SetMaxLines then btn.label:SetMaxLines(1) end
+    if btn.label.SetSpacing then btn.label:SetSpacing(0) end
+    if btn.label.SetJustifyH then btn.label:SetJustifyH("LEFT") end
+    if btn.label.SetJustifyV then btn.label:SetJustifyV("MIDDLE") end
+    if btn.label.SetText then btn.label:SetText(rawLabel) end
+
+    local textW = (btn.label.GetStringWidth and btn.label:GetStringWidth()) or 0
+    local isTwoLine = false
+    if textW > textMaxW and rawLabel:find(" ", 1, true) then
+        -- Coupe au meilleur espace pour deux lignes equilibrees (ex. "Salle de\nGuerre") sans tronquer.
+        local bestPos, bestMax = nil, #rawLabel
+        local pos = 1
+        while true do
+            local sp = rawLabel:find(" ", pos, true)
+            if not sp then break end
+            local m = math.max(sp - 1, #rawLabel - sp)
+            if m < bestMax then
+                bestMax = m
+                bestPos = sp
+            end
+            pos = sp + 1
+        end
+        if bestPos then
+            local twoLine = rawLabel:sub(1, bestPos - 1) .. "\n" .. rawLabel:sub(bestPos + 1)
+            local smallSize = math.max(8, math.floor(btn._baseFontSize * 0.80))
+            if fontPath and btn.label.SetFont then
+                btn.label:SetFont(fontPath, smallSize, fontFlags)
+            end
+            if btn.label.SetWordWrap then btn.label:SetWordWrap(true) end
+            if btn.label.SetMaxLines then btn.label:SetMaxLines(2) end
+            if btn.label.SetSpacing then btn.label:SetSpacing(-1) end
+            if btn.label.SetJustifyH then btn.label:SetJustifyH("CENTER") end
+            if btn.label.SetText then btn.label:SetText(twoLine) end
+            isTwoLine = true
+            textW = (btn.label.GetStringWidth and btn.label:GetStringWidth()) or 0
+        end
+    end
+    if not isTwoLine and textW > textMaxW and btn.label.GetStringWidth then
+        btn.label._fullText = rawLabel
+        btn.label._truncKey = nil
+        TruncateFontStringToWidth(btn.label, textMaxW)
+        textW = btn.label:GetStringWidth() or 0
+    end
+
+    local btnW = math.min(maxW, math.max(FRONT_PICKER_MIN_W, fixedW + math.ceil(textW) + (isTwoLine and 4 or 0)))
+    btn:SetSize(btnW, btnH)
+
+    if btn.icon then
+        btn.icon:SetSize(iconSize, iconSize)
+        if btn.icon.ClearAllPoints then btn.icon:ClearAllPoints() end
+        btn.icon:SetPoint("LEFT", btn, "LEFT", padLeft, 0)
+    end
+    if btn.label.ClearAllPoints then btn.label:ClearAllPoints() end
+    btn.label:SetPoint("LEFT", btn.icon or btn, btn.icon and "RIGHT" or "LEFT", btn.icon and textGap or padLeft, 0)
+    btn.label:SetPoint("RIGHT", btn, "RIGHT", -padRight, 0)
+
+    local fpTopY = -5 - math.floor((emblemSize - btnH) / 2)
+    local centerX = (zoneLeft + zoneRight) / 2
+    if btn.ClearAllPoints then btn:ClearAllPoints() end
+    btn:SetPoint("TOPLEFT", band, "TOPLEFT", math.floor(centerX - btnW / 2), fpTopY)
+end
+
 -- Indique si le joueur a manuellement deplace le panel (= position custom a respecter)
 local userMovedPanel = false
 
@@ -990,6 +1078,48 @@ function Overlord.UI:CreateMainFrame()
         Overlord.UI:ApplyFrontPickerChrome(btn, btn._readonlyChrome, btn._olPanelOpenState)
         GameTooltip_Hide()
     end)
+
+    -- Acces rapide Salle de Guerre / Ma Guilde : miroir du selecteur de front, a droite du portrait Horde.
+    local warRoomBtn = CreateFrame("Button", nil, headerBand, "BackdropTemplate")
+    warRoomBtn:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 8,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    warRoomBtn:SetBackdropColor(0.06, 0.06, 0.10, 0.72)
+    warRoomBtn:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.38)
+    local wrHl = warRoomBtn:CreateTexture(nil, "HIGHLIGHT")
+    wrHl:SetAllPoints()
+    wrHl:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 0.12)
+    warRoomBtn:SetHighlightTexture(wrHl)
+    warRoomBtn.icon = warRoomBtn:CreateTexture(nil, "ARTWORK")
+    warRoomBtn.icon:SetTexture("Interface\\Icons\\INV_Misc_Map02")
+    warRoomBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    warRoomBtn.label = warRoomBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    warRoomBtn.label:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+    warRoomBtn:SetScript("OnClick", function()
+        if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle() end
+    end)
+    warRoomBtn:SetScript("OnEnter", function(btn)
+        btn:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 0.75)
+        if btn.label then btn.label:SetTextColor(C.white[1], C.white[2], C.white[3]) end
+        if not GameTooltip then return end
+        local wr = Overlord.WarRoom
+        GameTooltip:SetOwner(btn, "ANCHOR_NONE")
+        GameTooltip:ClearAllPoints()
+        GameTooltip:SetPoint("BOTTOMRIGHT", btn, "TOPRIGHT", 0, 8)
+        GameTooltip:SetText(wr and wr.T and wr.T("WR_BUTTON_LABEL") or "War Room", 1, 1, 1)
+        GameTooltip:AddLine(wr and wr.T and wr.T("WR_BUTTON_TIP") or "Open War Room, My Guild & Site Watchlist (/ov war).", nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    warRoomBtn:SetScript("OnLeave", function(btn)
+        btn:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.38)
+        if btn.label then btn.label:SetTextColor(C.gold[1], C.gold[2], C.gold[3]) end
+        GameTooltip_Hide()
+    end)
+    self.warRoomBtn = warRoomBtn
+    self:LayoutWarRoomButton()
 
     self.frontReadOnlyLabel = headerBand:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     self.frontReadOnlyLabel:SetPoint("TOP", emblemCluster, "BOTTOM", 0, -2)
@@ -2841,9 +2971,15 @@ local lastForcesButtonRefreshCount = nil
 local function CountVisibleEnemyNameplates()
     local ef = Overlord.Zones and Overlord.Zones:GetEnemyFaction()
     if not ef then return 0 end
+    local tokens = Overlord.UI._enemyPlateTokens
+    if not tokens then
+        tokens = {}
+        for i = 1, 40 do tokens[i] = "nameplate" .. i end
+        Overlord.UI._enemyPlateTokens = tokens
+    end
     local n = 0
     for i = 1, 40 do
-        local unit = "nameplate" .. i
+        local unit = tokens[i]
         if UnitExists(unit) and UnitIsPlayer(unit)
             and not UnitIsDead(unit) and not UnitIsGhost(unit)
             and UnitFactionGroup(unit) == ef then
@@ -2880,6 +3016,8 @@ function Overlord.UI:RefreshForces()
         if not lastForcesOffZone then
             lastForcesOffZone = true
             lastForcesDisplayKey = nil
+            self._lastForcesNearby = nil
+            self._lastForcesEF = nil
             self.forcesText:SetText(L.NOT_IN_WARZONE)
             self.forcesText:SetTextColor(0.58, 0.58, 0.58, 0.85)
             if self.knightTex then self.knightTex:SetAlpha(0.6) end
@@ -2891,16 +3029,19 @@ function Overlord.UI:RefreshForces()
         end
         return
     end
-    lastForcesOffZone = false
-    if self.knightTex then self.knightTex:SetAlpha(0.85) end
-    if self.gruntTex then self.gruntTex:SetAlpha(0.85) end
-    self.forcesText:SetTextColor(0.88, 0.78, 0.48, 0.95)
+    if lastForcesOffZone ~= false then
+        lastForcesOffZone = false
+        if self.knightTex then self.knightTex:SetAlpha(0.85) end
+        if self.gruntTex then self.gruntTex:SetAlpha(0.85) end
+        self.forcesText:SetTextColor(0.88, 0.78, 0.48, 0.95)
+    end
     local nearby = self:GetDisplayedNearbyEnemyCount(false)
-    local ef = Overlord.Zones:GetEnemyFaction()
-    local displayKey = tostring(nearby) .. "|" .. tostring(ef or "")
-    if displayKey ~= lastForcesDisplayKey then
-        lastForcesDisplayKey = displayKey
-        self.forcesText:SetText(string.format(L.FORCES_PRESENT, nearby, ef or ""))
+    local ef = Overlord.Zones:GetEnemyFaction() or ""
+    if nearby ~= self._lastForcesNearby or ef ~= self._lastForcesEF then
+        self._lastForcesNearby = nearby
+        self._lastForcesEF = ef
+        lastForcesDisplayKey = nearby
+        self.forcesText:SetText(string.format(L.FORCES_PRESENT, nearby, ef))
     end
     -- The button reads no enemy count: refresh it on front entry and when the shown count changes.
     if Overlord.Button and Overlord.Button.Refresh and lastForcesButtonRefreshCount ~= nearby then

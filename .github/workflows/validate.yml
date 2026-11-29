@@ -284,6 +284,8 @@ jobs:
           lua5.1 tests/forever_group_capture_final.test.lua
           lua5.1 tests/forever_front_mark.test.lua
           lua5.1 tests/forever_map_arc_names.test.lua
+          lua5.1 tests/forever_warroom_feats.test.lua
+          lua5.1 tests/forever_abc_hardening.test.lua
 
           mapfile -t TEST_FILES < <(find tests -maxdepth 1 -type f -name '*.test.mjs' -print | sort)
           node --test "${TEST_FILES[@]}"

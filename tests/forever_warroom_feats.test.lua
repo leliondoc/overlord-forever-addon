@@ -1,0 +1,529 @@
+-- Tests for #6 (War Room), #9 (My Guild & Site Watchlist), and #10 (Sealed Personal PvP Feats in Hall of Fame).
+local now = 1000
+function GetTime() return now end
+function time() return 1795000000 + math.floor(now) end
+function GetServerTime() return time() end
+function GetLocale() return "frFR" end
+function IsInInstance() return false end
+function IsInGuild() return true end
+function GetGuildInfo() return "Iron Vanguard" end
+function wipe(t) for k in pairs(t) do t[k] = nil end; return t end
+function strsplit(sep, value, limit)
+    local fields, start = {}, 1
+    while not limit or #fields < limit - 1 do
+        local at = value:find(sep, start, true)
+        if not at then break end
+        fields[#fields + 1] = value:sub(start, at - 1)
+        start = at + #sep
+    end
+    fields[#fields + 1] = value:sub(start)
+    return (unpack or table.unpack)(fields)
+end
+
+local printed, toasts = {}, {}
+OverlordDB = {}
+OverlordCharDB = {}
+Overlord = {
+    L = {},
+    PlayerFaction = "Alliance",
+    PrintNotification = function(_, msg) printed[#printed + 1] = msg end,
+    RankToast = {
+        ShowCustom = function(_, title, icon, points)
+            toasts[#toasts + 1] = { title = title, icon = icon, points = points }
+        end,
+    },
+    Sync = {
+        GetPlayerFullName = function() return "Troma Hero" end,
+        CanonicalForeverName = function(_, n) return n end,
+    },
+}
+
+assert(loadfile("PersonalFeats.lua"))()
+assert(loadfile("WarRoom.lua"))()
+local PF = Overlord.PersonalFeats
+local WR = Overlord.WarRoom
+
+-- ============================================================
+-- 1. Personal Feats (#10): progression, seal, restore, instance guard, toast, HallOfFame merge
+-- ============================================================
+assert(PF:GetRecord(false) == nil, "read alone must not create a record")
+
+-- Instance suspension blocks crediting
+Overlord.InstanceSuspended = true
+assert(PF:RecordNemesisKill() == false)
+assert(PF:GetRecord(false) == nil, "instance credit must be ignored")
+Overlord.InstanceSuspended = false
+
+-- Credit Nemesis kill -> unlocks nemesis_1 (+10 pts) with toast & chat line
+assert(PF:RecordNemesisKill() == true)
+assert(#toasts == 1 and toasts[1].points == 10, "nemesis_1 should fire RankToast.ShowCustom")
+assert(#printed == 1, "nemesis_1 should print unlock notice")
+
+-- Fronts (8 distinct -> fronts_3, fronts_6, fronts_8)
+for _, fid in ipairs({ "arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris" }) do
+    PF:RecordFrontCapture(fid)
+end
+-- Duplicate front capture does not re-unlock
+PF:RecordFrontCapture("arathi")
+
+-- Keeps & Sites (5 distinct keeps -> sites_5 + keeps_5)
+for i = 1, 5 do PF:RecordSiteCapture("keep_" .. i, true) end
+-- Arena, CaptorSpot, General, Mining
+PF:RecordArenaCapture()
+PF:RecordCaptorSpotted()
+PF:RecordGeneralClaim()
+-- General slain: the down message's killer name is no proof; only our own blow on him is.
+assert(PF:RecordGeneralSlay("Enemy General") == false, "a General's fall without our blow must not credit")
+PF:NoteOwnBlowOn("Enemy General")
+assert(PF:RecordGeneralSlay("Other General") == false, "our blow on somebody else proves nothing")
+assert(PF:RecordGeneralSlay("Enemy General") == true, "our blow on the fallen General credits")
+assert(PF:RecordGeneralSlay("Enemy General") == false, "one blow credits one fall")
+PF:NoteOwnBlowOn("Late General")
+now = now + PF.OWN_BLOW_SEC + 1
+assert(PF:RecordGeneralSlay("Late General") == false, "an old blow is no proof")
+PF:RecordMinePlatinum(100)
+
+local rec, name = PF:GetRecord(false)
+assert(rec and PF:IsValidRecord(name, rec), "saved feats record must carry valid seal")
+assert(rec.unlocked.fronts_3 and rec.unlocked.fronts_6 and rec.unlocked.fronts_8, "all 3 front feats unlocked")
+assert(rec.unlocked.sites_5 and rec.unlocked.keeps_5, "site and 5-keep feats unlocked")
+assert(rec.unlocked.arena_1 and rec.unlocked.captor_1 and rec.unlocked.general_claim and rec.unlocked.general_slay and rec.unlocked.miner_100,
+    "core PvP feats unlocked")
+
+-- Tamper resistance: corrupt OverlordDB record -> automatically restored from OverlordCharDB.feats
+OverlordDB.featsByCharacter[name].nemesis = 9999
+assert(not PF:IsValidRecord(name, OverlordDB.featsByCharacter[name]), "tampered record must fail seal check")
+local restored = PF:GetRecord(false)
+assert(restored and restored.nemesis == 1 and PF:IsValidRecord(name, restored),
+    "corrupted OverlordDB record should restore from intact OverlordCharDB.feats")
+
+-- Before the full name is known nothing is credited (never a first name alone)
+Overlord.Sync.GetPlayerFullName = function() return "" end
+assert(PF:RecordNemesisKill() == false, "no credit before the full name is known")
+Overlord.Sync.GetPlayerFullName = function() return "Troma Hero" end
+
+-- If BOTH DB and CharDB are tampered, record is treated as invalid (returns nil on read, fresh on write)
+OverlordDB.featsByCharacter[name].nemesis = 9999
+OverlordCharDB.feats.nemesis = 9999
+assert(PF:GetRecord(false) == nil, "double-tampered record must not be trusted")
+OverlordCharDB.feats = nil
+OverlordDB.featsByCharacter = {}
+PF:RecordNemesisKill()
+
+-- HallOfFameData integration ("lifetime" merges 15 ranks + 17 personal feats = 32 rows)
+Overlord.Ranks = {
+    GetFeatView = function()
+        local r = {}
+        for i = 1, 15 do
+            r[i] = { kind = "lifetime", title = "Rank " .. i, subtitle = "Desc", points = 10, earned = i == 1, searchHaystack = "rank " .. i }
+        end
+        return { rows = r, stats = { totalCount = 15, earnedCount = 1, totalPoints = 10, donorCount = 0 } }
+    end,
+}
+assert(loadfile("HallOfFameData.lua"))()
+local view = Overlord.HallOfFameData:GetHonorView("lifetime")
+assert(#view.rows == 15 + #PF.DEFS, "lifetime view must include 15 ranks + all Personal Feats: " .. #view.rows)
+assert(view.stats.earnedCount == 2 and view.stats.totalPoints == 20,
+    "lifetime stats must sum rank + personal feat counts/points: " .. tostring(view.stats.earnedCount) .. "/" .. tostring(view.stats.totalPoints))
+local filtered = Overlord.HallOfFameData:GetHonorView("lifetime", "mineur")
+assert(#filtered.rows >= 1, "search inside lifetime must find French Personal Feats")
+
+-- ============================================================
+-- 2. War Room: threats, openings, this week's victories (real Outpost/Zones API shapes)
+-- ============================================================
+Overlord.L = {
+    GUILD_KEEP_WETLANDS = "Donjon de Menethil",
+    OUTPOST_ARATHI_NAME = "Avant-poste d'Arathi",
+    OUTPOST_SILVERPINE_NAME = "Avant-poste des Pins-Argent",
+}
+local zonesByFront = {
+    arathi = {
+        { id = "farm", name = "Farm", owner = "Alliance", status = "captured" },
+        -- Horde attacks the mine the Alliance holds: the owner is the attacker while in progress.
+        { id = "mine", name = "Mine", owner = "Horde", previousOwner = "Alliance", status = "in_progress",
+            holdTimeElapsed = 60, holdTimeRequired = 120 },
+        { id = "refuge", name = "Refuge", owner = "Alliance", status = "captured" },
+        { id = "hammerfall", name = "Hammerfall", owner = "Horde", status = "captured" },
+    },
+    hillsbrad = {
+        { id = "southshore", name = "Southshore", owner = "Alliance", status = "captured" },
+        { id = "tarren", name = "Tarren Mill", owner = "Horde", status = "captured", attackable = true },
+        { id = "durnholde", name = "Durnholde", owner = "Alliance", previousOwner = "Horde", status = "in_progress",
+            holdTimeElapsed = 30, holdTimeRequired = 120 },
+        -- The Horde holding its own point (a defence): no threat, no opening.
+        { id = "hold", name = "Hold", owner = "Horde", previousOwner = "Horde", status = "in_progress",
+            holdTimeElapsed = 10, holdTimeRequired = 100 },
+    },
+}
+local capitals = { refuge = "Alliance", hammerfall = "Horde" }
+Overlord.Fronts = {
+    Order = { "arathi", "hillsbrad" },
+    GetFeaturedFrontId = function() return "hillsbrad" end,
+    GetFeaturedFrontDisplayName = function(_, id) return id == "arathi" and "Arathi" or "Hillsbrad" end,
+    GetFront = function(_, id)
+        return { id = id, preferredMapID = id == "arathi" and 1417 or 1424, zones = zonesByFront[id] }
+    end,
+    GetEnemyCapitalId = function(_, side, fid)
+        if fid ~= "arathi" then return nil end
+        return side == "Alliance" and "hammerfall" or "refuge"
+    end,
+    GetZone = function(_, zid, fid)
+        for _, z in ipairs(zonesByFront[fid] or {}) do if z.id == zid then return z end end
+    end,
+}
+local victoryAllowedFrom = {}
+Overlord.Zones = {
+    GetInterruptedCaptureRevertOwner = function(_, z) return z.previousOwner end,
+    IsZoneAttackable = function(_, z) return z.attackable == true end,
+    GetBaseZoneFixedOwner = function(_, zid) return capitals[zid] end,
+    IsFrontVictoryAllowed = function(_, fid, ts)
+        local from = victoryAllowedFrom[fid]
+        if from and from > ts then return false, from end
+        return true
+    end,
+}
+local activity = { { frontId = "arathi", active = true, kills = 200, captures = 2, ageSeconds = 10 } }
+Overlord.FrontActivity = { GetActivityRows = function() return activity end }
+local victories = {
+    { frontId = "arathi", faction = "Alliance" }, { frontId = "arathi", faction = "Horde" },
+    { frontId = "hillsbrad", faction = "Alliance" }, { frontId = "hillsbrad", faction = "Alliance" },
+    { frontId = "hillsbrad", faction = "Neutral" },
+}
+Overlord.GetDominationVictoryList = function() return victories end
+-- Real keys and fields: displayNameKey, no name; fortresses flagged as GuildKeepSites does.
+Overlord.OutpostSites = {
+    wetlands = { id = "wetlands_guild_keep", siteKey = "wetlands", displayNameKey = "GUILD_KEEP_WETLANDS", isFortress = true, mapID = 1437 },
+    arathi = { id = "arathi_outpost", siteKey = "arathi", displayNameKey = "OUTPOST_ARATHI_NAME", frontId = "arathi", mapID = 1417 },
+    silverpine = { id = "silverpine_outpost", siteKey = "silverpine", displayNameKey = "OUTPOST_SILVERPINE_NAME", standaloneOpenWorld = true, mapID = 1421 },
+}
+local opStates = {
+    wetlands = { status = "held", ownerGuild = "Iron Vanguard", ownerFaction = "Alliance", heldCapturerName = "Troma Hero" },
+    arathi = { status = "held", ownerGuild = "Blood Oath", ownerFaction = "Horde" },
+    -- Under assault by the Horde: the shown tenant is still the guild holding it (ours).
+    silverpine = { status = "in_progress", ownerGuild = "Blood Oath", ownerFaction = "Horde",
+        previousOwnerGuild = "Iron Vanguard", previousOwnerFaction = "Alliance", holdTimeElapsed = 90, holdTimeRequired = 100 },
+}
+local L = Overlord.L
+Overlord.Outpost = {
+    GetLocalPlayerGuild = function() return "Iron Vanguard" end,
+    GetSite = function(_, k) return Overlord.OutpostSites[k] end,
+    GetState = function(_, k) return opStates[k] end,
+    GetDisplayName = function(_, site)
+        if site and site.displayNameKey and L[site.displayNameKey] then return L[site.displayNameKey] end
+        return "Outpost"
+    end,
+    -- (The real one: held -> owner; in_progress -> the previous owner.)
+    GetOutpostDisplayTenant = function(_, st)
+        if not st then return "", nil end
+        if st.status == "held" then return st.ownerGuild or "", st.ownerFaction end
+        if st.status == "in_progress" then return st.previousOwnerGuild or "", st.previousOwnerFaction end
+        return "", nil
+    end,
+    IsOutpostCaptureLive = function(_, st) return st and st.status == "in_progress" or false end,
+}
+local arenaFold = {
+    holder = { guild = "Iron Vanguard", faction = "Alliance", capturer = "Troma Hero", ts = time() },
+    recent = {
+        { guild = "Iron Vanguard", faction = "Alliance", previous = "Shadow Clan", previousFaction = "Horde" },
+        { guild = "Shadow Clan", faction = "Horde", previous = "Iron Vanguard", previousFaction = "Alliance" },
+        { guild = "Shadow Clan", faction = "Horde" },
+    },
+}
+Overlord.Arena = { MAP_SITE = { mapID = 1434, center = { 30.6, 47.3 } }, Fold = function() return arenaFold end }
+
+-- 2a. Right now: threats first our guild's site, then our points; openings wait 5 minutes online.
+WR._loadAt = now
+local nowView = WR:BuildNow()
+assert(#nowView.threats == 2, "two enemy captures expected: " .. #nowView.threats)
+local t1, t2 = nowView.threats[1], nowView.threats[2]
+assert(t1.kind == "site" and t1.siteKey == "silverpine" and t1.ours and t1.pct == 90
+    and t1.attacker == "Blood Oath" and t1.holder == "Iron Vanguard", "our guild's site comes first")
+assert(t2.kind == "zone" and t2.name == "Mine" and t2.pct == 50 and t2.holderFaction == "Alliance"
+    and t2.attackerFaction == "Horde" and t2.prio == 3, "then our faction's point")
+assert(nowView.waiting and #nowView.chances == 1 and nowView.chances[1].name == "Durnholde"
+    and nowView.chances[1].ally and nowView.chances[1].pct == 25,
+    "before 5 minutes online, only allied captures to finish")
+now = now + WR.QUIET_SEC + 1
+nowView = WR:BuildNow()
+assert(not nowView.waiting and #nowView.chances == 2, "a quiet front shows after 5 minutes")
+local quiet = nowView.chances[2]
+assert(quiet.kind == "front" and quiet.frontId == "hillsbrad" and quiet.points == 1 and quiet.sites == 0,
+    "Hillsbrad is quiet with one point to attack (Arathi is fighting)")
+activity = {}
+now = now + 1 -- (activity is read once per refresh: a new frame)
+nowView = WR:BuildNow()
+local arathiQuiet
+for _, c in ipairs(nowView.chances) do if c.frontId == "arathi" and c.kind == "front" then arathiQuiet = c end end
+assert(arathiQuiet and arathiQuiet.points == 0 and arathiQuiet.sites == 1,
+    "a quiet Arathi offers its outpost held by the Horde")
+zonesByFront.arathi[1]._loginSyncUnconfirmed = true
+for _, c in ipairs(WR:BuildNow().chances) do
+    assert(c.frontId ~= "arathi" or c.kind ~= "front", "a front not confirmed since login is never called quiet")
+end
+zonesByFront.arathi[1]._loginSyncUnconfirmed = nil
+activity = { { frontId = "arathi", active = true, kills = 200, captures = 2, ageSeconds = 10 } }
+now = now + 1
+
+-- 2b. Victories: a point under capture counts for its defender; points before the assault.
+victoryAllowedFrom.arathi = time() + 3600
+local vic = WR:BuildVictoryRows()
+assert(#vic == 2, "one row per front")
+local ar, hb = vic[1], vic[2]
+assert(ar.alliance == 3 and ar.horde == 1 and ar.total == 4, "the mine counts for the Alliance while taken")
+assert(ar.missing.Alliance == 0 and ar.missing.Horde == 2, "points before the assault: " .. ar.missing.Horde)
+assert(ar.open and ar.open.faction == "Alliance" and ar.open.capital == "Hammerfall" and not ar.assault,
+    "the Alliance may assault Hammerfall")
+assert(ar.wins.Alliance == 1 and ar.wins.Horde == 1 and ar.nextWinIn == 3600, "wins and the 6 h spacing")
+assert(ar.activity and ar.activity.kills == 200, "the front's fighting")
+assert(hb.featured and hb.wins.Alliance == 2 and hb.wins.Horde == 0 and hb.nextWinIn == nil,
+    "Hillsbrad: featured, two Alliance wins, a neutral entry ignored")
+assert(hb.alliance == 1 and hb.horde == 3, "Durnholde counts for the Horde while the Alliance takes it")
+zonesByFront.arathi[4].status, zonesByFront.arathi[4].owner = "in_progress", "Alliance"
+zonesByFront.arathi[4].previousOwner, zonesByFront.arathi[4].holdTimeElapsed = "Horde", 30
+zonesByFront.arathi[4].holdTimeRequired = 60
+ar = WR:BuildVictoryRows()[1]
+assert(ar.assault and ar.assault.faction == "Alliance" and ar.assault.pct == 50, "the capital assault under way")
+zonesByFront.arathi[4].status, zonesByFront.arathi[4].owner = "captured", "Alliance"
+ar = WR:BuildVictoryRows()[1]
+assert(ar.fallen and ar.fallen.faction == "Alliance" and ar.fallen.capital == "Hammerfall", "Hammerfall held by the Alliance")
+zonesByFront.arathi[4].owner, zonesByFront.arathi[4].previousOwner = "Horde", nil
+
+-- 2c. Watchlist: shown names, known keys only.
+assert(WR:IsSiteWatched("wetlands") == false and WR:GetWatchedCount() == 0)
+assert(WR:ToggleWatchSite("nowhere", true) == false, "an unknown key must not be watched")
+assert(WR:ToggleWatchSite("wetlands", true) == true)
+assert(WR:ToggleWatchSite(WR.ARENA_SITE_KEY, true) == true)
+assert(WR:IsSiteWatched("wetlands") and WR:IsSiteWatched(WR.ARENA_SITE_KEY) and WR:GetWatchedCount() == 2)
+assert(WR:ResolveSiteKey("Donjon de Menethil") == "wetlands", "a shown name resolves to its key")
+assert(WR:ResolveSiteKey("ARATHI") == "arathi" and WR:ResolveSiteKey("arena") == WR.ARENA_SITE_KEY)
+assert(WR:ResolveSiteKey("nowhere") == nil)
+assert(WR:GetSiteDisplayName("arathi") == "Avant-poste d'Arathi")
+local keys = WR:KnownSiteKeys()
+assert(#keys == 4 and keys[#keys] == WR.ARENA_SITE_KEY, "every site and the arena in the watch menu")
+
+-- 2d. My Guild: ranks, the captures that pass the guild above or let the one below pass.
+local memberWalks = 0
+local weekly = {
+    rivalries = {
+        { taker = "Iron Vanguard", takerFaction = "Alliance", victim = "Blood Oath", victimFaction = "Horde", count = 3 },
+        { taker = "Blood Oath", takerFaction = "Horde", victim = "Iron Vanguard", victimFaction = "Alliance", count = 1 },
+        { taker = "Apex Horde", takerFaction = "Horde", victim = "Other Lions", victimFaction = "Alliance", count = 5 },
+    },
+    hours = {}, lossHours = { ["iron vanguard"] = {} },
+}
+-- (Index 22 = 21:00: the ledger counts hours from 1.)
+for h = 1, 24 do weekly.hours[h] = h == 22 and 6 or 0; weekly.lossHours["iron vanguard"][h] = h == 22 and 2 or 0 end
+Overlord.Leaderboard = {
+    GUILD_RATING_POINTS = { zone = 100, outpost = 150, keep = 200 },
+    _displayCache = {
+        sortedGuilds = {
+            { guild = "Apex Horde", faction = "Horde", kills = 1500 },
+            { guild = "Iron Vanguard", faction = "Alliance", kills = 1080 },
+        },
+        sortedGuildRating = {
+            { guild = "Apex Horde", faction = "Horde", points = 420 },
+            { guild = "Iron Vanguard", faction = "Alliance", points = 400 },
+            { guild = "Low Guild", faction = "Horde", points = 250 },
+        },
+    },
+    playerInfo = { ["Troma Hero"] = { class = "WARRIOR" }, ["Ally Two"] = { class = "MAGE" } },
+    GetGuildMembers = function()
+        memberWalks = memberWalks + 1
+        return { { name = "Troma Hero", kills = 600 }, { name = "Ally Two", kills = 480 } }
+    end,
+    PeekOutpostWeeklyStats = function() return weekly end,
+}
+local snap = WR:BuildMyGuildSnapshot()
+assert(snap.guild == "Iron Vanguard", "guild name")
+assert(snap.killsRank == 2 and snap.killsGap == 421 and snap.killsAboveGuild == "Apex Horde",
+    "kills gap mismatch: " .. tostring(snap.killsGap))
+assert(snap.ratingRank == 2 and snap.ratingGap == 21 and snap.ratingAboveGuild == "Apex Horde",
+    "rating gap mismatch: " .. tostring(snap.ratingGap))
+assert(snap.ratingBelowGuild == "Low Guild" and snap.ratingBelowGap == 151, "the guild below: " .. tostring(snap.ratingBelowGap))
+local k, o, z = WR:CapturesForGap(snap.ratingGap)
+assert(k == 1 and o == 1 and z == 1, "21 points: one keep, one outpost or one point")
+k, o, z = WR:CapturesForGap(snap.ratingBelowGap)
+assert(k == 1 and o == 2 and z == 2, "151 points: one keep, two outposts or two points")
+assert(#snap.holdings == 3, "keep + besieged outpost + arena in holdings: " .. #snap.holdings)
+assert(#snap.members == 2 and snap.members[1].name == "Troma Hero" and snap.members[1].share == 56,
+    "top member mismatch: " .. tostring(snap.members[1] and snap.members[1].share))
+-- Guild against guild: the ledger (our pairs only) and the arena (any guild).
+assert(#snap.vs == 2, "Blood Oath and Shadow Clan, not Apex Horde's own fights: " .. #snap.vs)
+assert(snap.vs[1].guild == "Blood Oath" and snap.vs[1].took == 3 and snap.vs[1].lost == 1, "Blood Oath 3 / 1")
+assert(snap.vs[2].guild == "Shadow Clan" and snap.vs[2].took == 1 and snap.vs[2].lost == 1, "Shadow Clan 1 / 1 at the arena")
+assert(snap.hours == weekly.hours and snap.lossHours == weekly.lossHours["iron vanguard"], "our hours")
+-- Members: one walk of the kill index per 30 s, not per refresh.
+local walks = memberWalks
+WR:BuildMyGuildSnapshot()
+assert(memberWalks == walks, "a refresh within 30 s must reuse the member list")
+now = now + WR.MEMBERS_TTL + 1
+WR:BuildMyGuildSnapshot()
+assert(memberWalks == walks + 1, "the member list refreshes after 30 s")
+-- First in the rating: no guild above.
+Overlord.Leaderboard._displayCache.sortedGuildRating[1].points = 100
+table.sort(Overlord.Leaderboard._displayCache.sortedGuildRating, function(a, b) return a.points > b.points end)
+snap = WR:BuildMyGuildSnapshot()
+assert(snap.ratingRank == 1 and snap.ratingGap == nil and snap.ratingBelowGuild == "Low Guild", "first in the rating")
+
+-- 2e. Arena watchlist alert fires when another guild takes Gurubashi Arena.
+local arenaPrints = {}
+Overlord.PrintNotification = function(_, msg) arenaPrints[#arenaPrints + 1] = msg end
+assert(loadfile("Arena.lua"))()
+Overlord.Arena:TellGuild(
+    { guild = "Blood Oath", capturer = "Orc One" },
+    { guild = "Shadow Clan", capturer = "Orc Two" }
+)
+assert(#arenaPrints == 1 and arenaPrints[1]:find("Shadow Clan", 1, true),
+    "Watched Gurubashi Arena should notify when another guild takes it")
+-- (Arena.lua fills the table it finds: a fresh mock again.)
+Overlord.Arena = { MAP_SITE = { mapID = 1434, center = { 30.6, 47.3 } }, Fold = function() return arenaFold end }
+
+-- ============================================================
+-- 3. The window: built once, both tabs painted, clicks and tooltips, no stray global
+-- ============================================================
+local function noop() end
+local frames = {}
+local Frame = {}
+Frame.__index = function(_, key)
+    local m = rawget(Frame, key)
+    if m ~= nil then return m end
+    -- (Methods only: a field the code set itself, or never set, stays nil.)
+    if type(key) == "string" and key:match("^%u") then return noop end
+    return nil
+end
+function Frame:Show() self.shown = true end
+function Frame:Hide() self.shown = false end
+function Frame:SetShown(v) self.shown = v and true or false end
+function Frame:IsShown() return self.shown == true end
+function Frame:SetText(t) self.text = t end
+function Frame:GetText() return self.text end
+function Frame:SetScript(name, fn) self.scripts[name] = fn end
+function Frame:GetScript(name) return self.scripts[name] end
+function Frame:SetSize(w, h) self.w, self.h = w, h end
+function Frame:SetWidth(w) self.w = w end
+function Frame:SetHeight(h) self.h = h end
+function Frame:GetWidth() return self.w or 0 end
+function Frame:GetHeight() return self.h or 0 end
+function Frame:GetFrameLevel() return self.level or 1 end
+function Frame:SetFrameLevel(l) self.level = l end
+function Frame:GetParent() return self.parent end
+local function NewObject(kind, parent)
+    local o = setmetatable({ kind = kind, parent = parent, scripts = {}, shown = kind ~= "Frame" and kind ~= "Button" }, Frame)
+    frames[#frames + 1] = o
+    return o
+end
+function Frame:CreateTexture() return NewObject("Texture", self) end
+function Frame:CreateFontString() return NewObject("FontString", self) end
+function CreateFrame(kind, _, parent) local f = NewObject(kind, parent); f.shown = true; return f end
+UIParent = NewObject("Frame")
+UISpecialFrames = {}
+tinsert = table.insert
+function BreakUpLargeNumbers(n) return tostring(n) end
+function InCombatLockdown() return false end
+RAID_CLASS_COLORS = { WARRIOR = { r = 0.78, g = 0.61, b = 0.43 }, MAGE = { r = 0.41, g = 0.8, b = 0.94 } }
+local tickers = {}
+C_Timer = { NewTicker = function(sec, fn)
+    local t = { fn = fn }
+    function t:Cancel() self.cancelled = true end
+    tickers[#tickers + 1] = t
+    return t
+end }
+local tipLines = {}
+GameTooltip = {
+    SetOwner = noop, Show = noop, Hide = noop,
+    AddLine = function(_, text) tipLines[#tipLines + 1] = text end,
+}
+local mapOpened, waypoints, groupsShown = {}, 0, {}
+function OpenWorldMap(id) mapOpened[#mapOpened + 1] = id end
+Overlord.MapMarkers = { SetUserWaypointForOutpostSite = function() waypoints = waypoints + 1 end }
+Overlord.GroupFinder = { IsValidTarget = function() return true end }
+Overlord.GroupFinderUI = {
+    form = {},
+    Show = function() groupsShown[#groupsShown + 1] = "show" end,
+    SetFormTarget = function(_, kindArg, target) groupsShown[#groupsShown + 1] = kindArg .. ":" .. tostring(target) end,
+}
+Overlord.UI = { SetClassIcon = noop }
+-- A paint error is raised, never swallowed.
+function geterrorhandler() return function(e) error(e, 0) end end
+
+-- Every global the window reads must be a known one (a typo reads as a global and fails silently).
+local known = {
+    Overlord = true, OverlordDB = true, OverlordCharDB = true, CreateFrame = true, UIParent = true,
+    UISpecialFrames = true, tinsert = true, BreakUpLargeNumbers = true, InCombatLockdown = true,
+    RAID_CLASS_COLORS = true, C_Timer = true, GameTooltip = true, OpenWorldMap = true, GetTime = true,
+    time = true, GetLocale = true, IsInInstance = true, IsInGuild = true, GetGuildInfo = true,
+    C_Texture = true, Fancy24Font = true, C_Map = true, UiMapPoint = true, C_SuperTrack = true,
+    FACTION_ALLIANCE = true, FACTION_HORDE = true, geterrorhandler = true,
+    math = true, string = true, table = true, pairs = true, ipairs = true, type = true, tostring = true,
+    tonumber = true, pcall = true, next = true, select = true, unpack = true, error = true,
+}
+local unknown = {}
+setmetatable(_G, { __index = function(_, name)
+    if not known[name] then unknown[#unknown + 1] = tostring(name) end
+    return nil
+end })
+
+WR._loadAt = now - WR.QUIET_SEC - 1
+victoryAllowedFrom.arathi = time() + 3600
+WR:Show("warroom")
+local f = WR.frame
+assert(f and f.shown and #tickers == 1, "the window opens with its 2 s ticker")
+local built = #frames
+local function rowsShown(list)
+    local n = 0
+    for _, r in ipairs(list) do if (r.frame or r).shown then n = n + 1 end end
+    return n
+end
+local pane = f.warPane
+assert(rowsShown(pane.threats.rows) == 2 and not pane.threats.empty.shown, "two threats painted")
+assert(pane.threats.rows[1].rightFS.text == "90%", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].rightFS.text))
+assert(rowsShown(pane.vicRows) == 2, "one victory row per front")
+assert(pane.vicRows[1].line2.text:find("1h00", 1, true), "the next win in 1h00: " .. tostring(pane.vicRows[1].line2.text))
+pane.vicRows[1].scripts.OnEnter(pane.vicRows[1])
+pane.threats.rows[1].scripts.OnEnter(pane.threats.rows[1])
+assert(#tipLines > 4, "tooltips filled")
+pane.threats.rows[1].scripts.OnClick(pane.threats.rows[1], "LeftButton")
+assert(waypoints == 1, "a click on a site sets its waypoint")
+pane.threats.rows[2].scripts.OnClick(pane.threats.rows[2], "RightButton")
+assert(groupsShown[1] == "show" and groupsShown[2] == "z:mine", "a right-click opens PvP Groups on that point")
+pane.vicRows[2].scripts.OnClick(pane.vicRows[2], "LeftButton")
+assert(mapOpened[#mapOpened] == 1424, "a click on a front shows it on the map")
+for _, t in ipairs(tickers) do t.fn() end
+assert(#frames == built, "a refresh makes no frame")
+
+-- Watch menu: a click on a row watches or unwatches the site, the counter follows.
+f.watchMenu.shown = false
+WR:ToggleWatchMenu()
+assert(f.watchMenu.shown and #f.watchMenu.rows == 4, "the watch menu lists every site")
+local silverRow
+for _, r in ipairs(f.watchMenu.rows) do if r.siteKey == "silverpine" then silverRow = r end end
+assert(silverRow.holderFS.text == "Iron Vanguard", "the shown tenant of the besieged outpost")
+silverRow.scripts.OnClick(silverRow)
+assert(WR:IsSiteWatched("silverpine") and f.watchBadge.text:find("3", 1, true), "watched from the menu")
+
+WR:SelectTab("myguild")
+assert(not f.watchMenu.shown, "a tab change closes the menu")
+local gp = f.guildPane
+assert(gp.shown and not pane.shown, "My Guild shown")
+assert(gp.titleFS.text == "<Iron Vanguard>" and gp.lines[2].text:find("Premi", 1, true), "first in the rating")
+assert(gp.lines[3].text:find("Low Guild", 1, true), "the guild below and what it needs")
+assert(rowsShown(gp.memRows) == 2 and rowsShown(gp.vsRows) == 2 and not gp.vsEmpty.shown,
+    "members and rivals: " .. rowsShown(gp.memRows) .. " " .. rowsShown(gp.vsRows) .. " " .. tostring(gp.vsEmpty.shown))
+assert(gp.hourBars[22].all.shown and gp.hourBars[22].lost.shown and not gp.hourBars[1].all.shown,
+    "busy hours: 21:00 only")
+gp.hourBars[22].slot.scripts.OnEnter(gp.hourBars[22].slot)
+assert(tipLines[#tipLines]:find("21", 1, true), "the hour's tooltip")
+-- No guild: a plain line, nothing stale.
+local savedGuild = Overlord.Outpost.GetLocalPlayerGuild
+Overlord.Outpost.GetLocalPlayerGuild = function() return "" end
+IsInGuild = function() return false end
+WR:RefreshUI()
+assert(gp.lines[1].text == WR.T("WR_NO_GUILD") and rowsShown(gp.memRows) == 0 and rowsShown(gp.vsRows) == 0,
+    "no guild: no stale rows")
+Overlord.Outpost.GetLocalPlayerGuild = savedGuild
+WR:Hide()
+assert(not f.shown and tickers[1].cancelled, "closing stops the ticker")
+setmetatable(_G, nil)
+assert(#unknown == 0, "the window read unknown globals: " .. table.concat(unknown, ", "))
+
+print("War Room (threats, openings, victories), My Guild (objective, guild against guild, hours), watch menu and Personal Feats OK")

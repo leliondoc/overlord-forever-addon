@@ -6,8 +6,8 @@
 assert(loadfile("tests/forever_leaderboard.test.lua"))()
 local lb = Overlord.Leaderboard
 local worth = lb.GUILD_RATING_POINTS
-assert(worth.zone == 50 and worth.outpost == 75 and worth.keep == 100,
-    "the values of the captures changed: they are the author's choice (2026-10-12)")
+assert(worth.zone == 100 and worth.outpost == 150 and worth.keep == 200,
+    "the values of the captures changed: they are the author's choice")
 -- The display cache is built in slices on timers: run them all, clock included.
 local timers = {}
 local timerNow = GetTime()
@@ -101,13 +101,13 @@ local function describe(rows)
     return table.concat(out, " ")
 end
 -- Red: 500 HK, 3 front points, 1 outpost, 1 keep. Blue: 450 HK and 2 outposts. Quiet: 4
--- front points and no kill. Late and List: 100 each, by name.
-assert(describe(rating) == "Red Guild=825(500+3z+1o+1k,Horde) Blue Guild=600(450+0z+2o+0k,Alliance) "
-    .. "Quiet Guild=200(0+4z+0o+0k,Alliance) Late Guild=100(0+0z+0o+1k,Horde) "
-    .. "List Guild=100(0+2z+0o+0k,Horde)", describe(rating))
+-- front points and no kill. Late and List: 200 each, by name.
+assert(describe(rating) == "Red Guild=1150(500+3z+1o+1k,Horde) Blue Guild=750(450+0z+2o+0k,Alliance) "
+    .. "Quiet Guild=400(0+4z+0o+0k,Alliance) Late Guild=200(0+0z+0o+1k,Horde) "
+    .. "List Guild=200(0+2z+0o+0k,Horde)", describe(rating))
 -- The guild table sorted by kills reads a guild's rating by its name, in any case.
 local red = assert(lb:GetGuildRating("RED GUILD"), "no rating row by guild name")
-assert(red == rating[1] and red.points == 825 and lb:GetGuildRating("No Such Guild") == nil
+assert(red == rating[1] and red.points == 1150 and lb:GetGuildRating("No Such Guild") == nil
     and lb:GetGuildRating("") == nil, "rating lookup by guild name")
 assert(OverlordDB.leaderboardDisplayCache.guildRatingByKey == nil, "the lookup table leaked into the saved preview")
 -- A player without a guild rates no guild.
@@ -124,13 +124,13 @@ drain()
 lb:EnsureDisplayCache()
 drain()
 rating = lb._displayCache.sortedGuildRating
--- His four captures now hold one signed keep: 3 front points + 1 keep = 250.
-assert(rating[3].guild == "Quiet Guild" and rating[3].points == 250 and rating[3].zones == 3
+-- His four captures now hold one signed keep: 3 front points + 1 keep = 500.
+assert(rating[3].guild == "Quiet Guild" and rating[3].points == 500 and rating[3].zones == 3
     and rating[3].keeps == 1, describe(rating))
 
 -- The login preview keeps the rating; a preview saved before it existed has none.
 local saved = assert(OverlordDB.leaderboardDisplayCache, "no saved preview")
-assert(#saved.sortedGuildRating == 5 and saved.sortedGuildRating[1].points == 825, "rating missing from the preview")
+assert(#saved.sortedGuildRating == 5 and saved.sortedGuildRating[1].points == 1150, "rating missing from the preview")
 local restored = assert(lb:RestoreDisplayCache(), "the saved preview was refused")
 assert(describe(restored.sortedGuildRating) == describe(rating), describe(restored.sortedGuildRating))
 -- (The preview holds the live rows themselves: put the value back.)
@@ -141,12 +141,12 @@ saved.sortedGuildRating[2].keeps = keepsBefore
 saved.sortedGuildRating = nil
 restored = assert(lb:RestoreDisplayCache(), "a preview without rating was refused")
 -- On a restored preview the guild table sorted by kills still reads a guild's rating.
-saved.sortedGuildRating = { { guild = "Red Guild", points = 825, kills = 500, zones = 3, outposts = 1,
+saved.sortedGuildRating = { { guild = "Red Guild", points = 1150, kills = 500, zones = 3, outposts = 1,
     keeps = 1, faction = "Horde" } }
 local liveCache = lb._displayCache
 lb._displayCache = assert(lb:RestoreDisplayCache(), "the preview with one rating row was refused")
 local previewRating = assert(lb:GetGuildRating("red guild"), "no rating by name on the login preview")
-assert(previewRating.points == 825 and previewRating.keeps == 1 and lb:GetGuildRating("Nobody") == nil)
+assert(previewRating.points == 1150 and previewRating.keeps == 1 and lb:GetGuildRating("Nobody") == nil)
 lb._displayCache = liveCache
 saved.sortedGuildRating = nil
 assert(#restored.sortedGuildRating == 0 and #restored.sortedGuilds == 2)

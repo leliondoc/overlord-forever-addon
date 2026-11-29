@@ -3778,10 +3778,10 @@ function Overlord.MapMarkers:InitializeMinimap()
             Overlord.MapMarkers:UpdateMinimapMinePins(fullRefresh)
         end
         if Overlord.MapMarkers._mmKeepMapActive then
-            Overlord.MapMarkers:UpdateMinimapKeepPin()
+            Overlord.MapMarkers:UpdateMinimapKeepPin(fullRefresh)
         end
         if Overlord.MapMarkers._mmOutpostMapActive then
-            Overlord.MapMarkers:UpdateMinimapOutpostPin()
+            Overlord.MapMarkers:UpdateMinimapOutpostPin(fullRefresh)
         end
     end)
 

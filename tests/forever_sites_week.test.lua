@@ -123,4 +123,34 @@ do
     for _, cap in ipairs(final.capturers) do if cap.name == "Rexxar-Realm" then rexxar = cap end end
     assert(rexxar and rexxar.total == 2 and rexxar.keeps == 1, "the capture heard during the rebuild is missing")
 end
-print("Sites week: capturers per character, cross-faction rivalries, cache by ledger OK")
+-- War Room (2.8.1): captures per hour of the day, all of them and per guild that lost the site.
+do
+    local final = lb:GetOutpostWeeklyStats()
+    local all, events = 0, 0
+    for h = 1, 24 do all = all + final.hours[h] end
+    for _, row in pairs(lb:GetOutpostCaptureCountsTable()) do
+        for _ in pairs(row.events or {}) do events = events + 1 end
+    end
+    assert(all == events and events > 0, "every capture counts in one hour: " .. all .. "/" .. events)
+    local lost, expected = 0, 0
+    for h = 1, 24 do lost = lost + ((final.lossHours.lions or {})[h] or 0) end
+    for _, riv in ipairs(final.rivalries) do
+        if riv.victim:lower() == "lions" then expected = expected + riv.count end
+    end
+    assert(expected > 0 and lost == expected, "the Lions' losses by hour match their rivalries: " .. lost)
+    local wolves = 0
+    for h = 1, 24 do wolves = wolves + ((final.lossHours.wolves or {})[h] or 0) end
+    assert(wolves == 1, "Wolves lost the outpost once (to the Lions): " .. wolves)
+    -- Peek: the cache as it is; a stale one starts the sliced rebuild and is read meanwhile.
+    assert(lb:PeekOutpostWeeklyStats() == final, "a fresh cache is read as is")
+    take(outpost, "Orcs", "Horde", 100, "Thrall-Realm")
+    now = now + 5
+    assert(lb:PeekOutpostWeeklyStats() == final, "a stale cache is still read while it rebuilds")
+    runTimers()
+    local rebuilt = lb:PeekOutpostWeeklyStats()
+    assert(rebuilt ~= final, "the peek started no rebuild")
+    local sum = 0
+    for h = 1, 24 do sum = sum + rebuilt.hours[h] end
+    assert(sum == all + 1, "the new capture is in the hours")
+end
+print("Sites week: capturers per character, cross-faction rivalries, cache by ledger, hours OK")

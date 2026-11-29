@@ -1473,6 +1473,7 @@ end
 -- was sent, else why not.
 function RP:TryInspect(unit, diagnose, claimants)
     if pending then return "busy" end
+    if not diagnose and InCombat() then return "combat" end
     local now = GetTime()
     if now - lastInspectAt < self.INSPECT_GAP then return "wait" end
     if InInstance() or not unit then return "instance" end
@@ -1924,9 +1925,18 @@ function RP:ChatBadge(author)
     end
     local row = cache[author]
     if not row or now - row.at > self.CHAT_RANK_SEC then
-        if not row then cache.n = cache.n + 1 end
-        row = { at = now, rank = tonumber(self:GetBadgeRank(author)) or 0 }
-        cache[author] = row
+        local newRank = tonumber(self:GetBadgeRank(author)) or 0
+        if not row then
+            cache.n = cache.n + 1
+            row = { at = now, rank = newRank }
+            cache[author] = row
+        else
+            row.at = now
+            if row.rank ~= newRank then
+                row.rank = newRank
+                row.mark = nil
+            end
+        end
     end
     if row.rank < self.MIN_RANK then return nil end
     -- (The markup is built once per row, not per line.)
@@ -1989,9 +1999,11 @@ end
 local function MarkChatLine(message, r, g, b, infoID, accessID, typeID, event, eventArgs, ...)
     local mark = RP.chatPending and type(eventArgs) == "table" and RP.chatPending[eventArgs[11]]
     if mark then
-        -- (After the opening bracket of the name's link, once.)
-        local marked = message:gsub("(|Hplayer:[^|]*|h%[)", function(head) return head .. mark end, 1)
-        message = marked
+        -- (After the opening bracket of the name's link, once; find+sub avoids closure per line.)
+        local _, e = message:find("|Hplayer:[^|]*|h%[")
+        if e then
+            message = message:sub(1, e) .. mark .. message:sub(e + 1)
+        end
     end
     return message, r, g, b, infoID, accessID, typeID, event, eventArgs, ...
 end
@@ -2132,6 +2144,15 @@ end
 -- player's plate: a presence heard re-checks its sender's badge, and on a busy channel
 -- (one every second or so) repainting every plate each time cost a badge check per
 -- player in sight every second. Without a name, every plate.
+local function RunPlateRefresh()
+    RP._platesQueued = nil
+    local dirty = RP._platesDirty
+    RP._platesDirty = nil
+    pcall(RP.RepaintPlates, RP, dirty)
+    -- (A rank proven or a claim heard meanwhile: the target's badge follows.)
+    pcall(RP.PaintTargetBadge, RP)
+end
+
 function RP:RefreshPlates(name)
     if name == nil then
         self._platesDirty = true
@@ -2141,14 +2162,7 @@ function RP:RefreshPlates(name)
     end
     if self._platesQueued or not (C_Timer and C_Timer.After) then return end
     self._platesQueued = true
-    C_Timer.After(1, function()
-        RP._platesQueued = nil
-        local dirty = RP._platesDirty
-        RP._platesDirty = nil
-        pcall(RP.RepaintPlates, RP, dirty)
-        -- (A rank proven or a claim heard meanwhile: the target's badge follows.)
-        pcall(RP.PaintTargetBadge, RP)
-    end)
+    C_Timer.After(1, RunPlateRefresh)
 end
 
 -- dirty: a set of names (only their plates), or nil / true for every plate.
@@ -2207,8 +2221,9 @@ function RP:OnEvent(event, ...)
     end
     if event == "UPDATE_MOUSEOVER_UNIT" then
         -- Frequent: the cheapest gates first (sweeping frames fires it many times a second).
+        if pending or InCombat() then return end
         local now = GetTime()
-        if pending or now - lastInspectAt < self.INSPECT_GAP or now - lastMouseoverAt < 0.3 then return end
+        if now - lastInspectAt < self.INSPECT_GAP or now - lastMouseoverAt < 0.3 then return end
         lastMouseoverAt = now
         local pool = self:Pool()
         if not pool or not next(pool.claims) or InInstance() then return end

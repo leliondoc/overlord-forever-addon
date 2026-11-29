@@ -287,7 +287,10 @@ local function EmitAll(msgType, payload, opts)
     if IsInGroup() or IsInRaid() then
         sync:Send(msgType, payload)
     end
-    if opts.channel ~= false and sync.SendToChannel then
+    -- No direct channel copy while the relay runs: the relay broadcast below already carries
+    -- every General kind to the channel, the chain and Battle.net (GE/GP/GX/GD direct copies were
+    -- refused by AcceptGeneralSender outside the group anyway).
+    if opts.channel ~= false and not Overlord.Relay and sync.SendToChannel then
         sync:SendToChannel(msgType, payload, opts.critical == true)
     end
     local function once()

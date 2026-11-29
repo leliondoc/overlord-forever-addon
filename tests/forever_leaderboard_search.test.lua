@@ -495,7 +495,7 @@ frame.scrollGuild:SetVerticalScroll(0); drain()
 local guildCount, guildByRank = guildRowsShown()
 assert(guildByRank[1] and guildByRank[1].name.text == 'Guild 1' and guildByRank[1].kills.text == 6000
     and guildByRank[1].points.text == '-', 'Guilds without a rating are not listed by kills')
-Overlord.Leaderboard.GUILD_RATING_POINTS = { zone = 50, outpost = 75, keep = 100 }
+Overlord.Leaderboard.GUILD_RATING_POINTS = { zone = 100, outpost = 150, keep = 200 }
 Overlord.Leaderboard.GetGuildRating = function(_, guild)
     return guild == 'Guild 1' and { points = 7777, kills = 6000, zones = 1, outposts = 0, keeps = 0 } or nil
 end
@@ -539,8 +539,8 @@ ratingRow.scripts.OnEnter(ratingRow)
 local at
 for i, line in ipairs(tip.lines) do if line == '89900 points' then at = i end end
 assert(tip.lines[1] == '<Rated 1>' and at and at > 2, 'Guild hover lost its members or its rating')
-assert(tip.lines[at + 1] == 'Honorable kills = 59900' and tip.lines[at + 2] == 'Front points (4 x 50) = 200'
-    and tip.lines[at + 3] == 'Outposts (2 x 75) = 150' and tip.lines[at + 4] == 'Click: all its members'
+assert(tip.lines[at + 1] == 'Honorable kills = 59900' and tip.lines[at + 2] == 'Front points (4 x 100) = 400'
+    and tip.lines[at + 3] == 'Outposts (2 x 150) = 300' and tip.lines[at + 4] == 'Click: all its members'
     and tip.lines[at + 5] == nil,
     'Guild hover does not say where the points come from: ' .. tostring(tip.lines[at + 2]))
 -- Click: the guild window opens beside the table with its title; a second click on the
@@ -618,7 +618,7 @@ assert(sortHeaders.kills.arrow:IsShown() and not sortHeaders.rating.arrow:IsShow
 guildByRank[1].scripts.OnEnter(guildByRank[1])
 at = nil
 for i, line in ipairs(tip.lines) do if line == '7777 points' then at = i end end
-assert(at and tip.lines[at + 2] == 'Front points (1 x 50) = 50', 'Sorted by kills, the hover lost the rating')
+assert(at and tip.lines[at + 2] == 'Front points (1 x 100) = 100', 'Sorted by kills, the hover lost the rating')
 sortHeaders.rating.scripts.OnEnter(sortHeaders.rating)
 assert(tip.lines[1] == 'Guild rating' and tip.lines[#tip.lines] == 'Click to sort by this column.',
     'The Rating header does not explain itself')

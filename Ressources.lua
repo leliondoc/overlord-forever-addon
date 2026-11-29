@@ -404,6 +404,9 @@ local function OnSpellcastSucceeded(_, _, unit, _, spellID)
     Overlord.Ressources:SaveResources()
     Overlord.Ressources:RefreshHUD()
     ShowFloatingGold(gained)
+    if gained > 0 and Overlord.PersonalFeats and Overlord.PersonalFeats.RecordMinePlatinum then
+        pcall(Overlord.PersonalFeats.RecordMinePlatinum, Overlord.PersonalFeats, gained)
+    end
     Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. string.format(L.GOLD_NODE_BONUS, gained))
 end
 
@@ -573,6 +576,9 @@ local function MineTickerFunc(elapsed)
                         Overlord.Ressources:SaveResources()
                         Overlord.Ressources:RefreshHUD()
                         ShowFloatingGold(gained)
+                        if gained > 0 and Overlord.PersonalFeats and Overlord.PersonalFeats.RecordMinePlatinum then
+                            pcall(Overlord.PersonalFeats.RecordMinePlatinum, Overlord.PersonalFeats, gained)
+                        end
                         if gold >= GOLD_MAX then
                             Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. L.GOLD_FULL)
                         end

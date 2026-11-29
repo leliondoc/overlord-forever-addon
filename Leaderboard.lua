@@ -12,7 +12,7 @@ Overlord.Leaderboard = {
     -- Guild rating, in points: one per honorable kill, then per front point taken by a
     -- member, per outpost and per keep taken by the guild (holds of 2, 5 and 10
     -- minutes). Computed locally from the ranking rows and the signed site ledger.
-    GUILD_RATING_POINTS = { zone = 50, outpost = 75, keep = 100 },
+    GUILD_RATING_POINTS = { zone = 100, outpost = 150, keep = 200 },
     -- Rows of the rating kept in the saved login preview.
     GUILD_RATING_PREVIEW_ROWS = 100,
     kills = {},
@@ -2913,9 +2913,17 @@ function Overlord.Leaderboard:RestoreDisplayCache()
         if type(row) ~= "table" or not text(row.guild, 128) or not count(row.points)
             or not count(row.kills) or not count(row.zones) or not count(row.outposts)
             or not count(row.keeps) or not text(row.faction, 16) then return nil end
-        cache.sortedGuildRating[i] = { guild = row.guild, points = row.points, kills = row.kills,
+        -- (Points from today's weights: a preview saved before a change of weights shows
+        -- the new rating at login, not the old one until the first build.)
+        local worth = self.GUILD_RATING_POINTS
+        local points = row.kills + row.zones * worth.zone + row.outposts * worth.outpost + row.keeps * worth.keep
+        cache.sortedGuildRating[i] = { guild = row.guild, points = points, kills = row.kills,
             zones = row.zones, outposts = row.outposts, keeps = row.keeps, faction = row.faction }
     end
+    table.sort(cache.sortedGuildRating, function(a, b)
+        if a.points ~= b.points then return a.points > b.points end
+        return (a.guild or "") < (b.guild or "")
+    end)
     return cache
 end
 
@@ -4333,6 +4341,14 @@ function Overlord.Leaderboard:SetPlayerInfo(playerName, class, faction, localeOp
     end
     if locKeep == "" and prev and prev.locale then
         locKeep = prev.locale
+    end
+    -- Fast-path 40v40: nothing changed, no new row. A faction seen again still re-dates the
+    -- row (dedup tie-breaks read factionAt) once its date is five minutes old.
+    if prev and (prev.class or "") == class and (prev.faction or "") == newFaction
+        and (prev.locale or "") == locKeep
+        and (not (faction and faction ~= "")
+            or factionAt - (tonumber(prev.factionAt) or 0) < 300) then
+        return
     end
     local guildKeep = sanitizeGuildName((prev and prev.guild) or "")
     local guildAtKeep = normalizeGuildAt(prev and prev.guildAt)
@@ -6351,9 +6367,33 @@ function Overlord.Leaderboard:GetOutpostWeeklyStats()
     cache = {
         ledger = setmetatable({ counts }, { __mode = "v" }), revision = revision, events = events,
         builtAt = now, capturers = built.capturers, rivalries = built.rivalries,
+        hours = built.hours, lossHours = built.lossHours,
     }
     self._outpostWeeklyStats = cache
     return cache
+end
+
+-- War Room (2.8.1): the weekly stats without ever building them in the caller's frame. Returns
+-- the last stats of this week's ledger (nil before the first build) and starts a sliced
+-- rebuild when they are behind the ledger (3 s apart at most, like the view).
+function Overlord.Leaderboard:PeekOutpostWeeklyStats()
+    local counts = self:GetOutpostCaptureCountsTable()
+    local cache = self._outpostWeeklyStats
+    local sameWeek = cache and cache.ledger[1] == counts
+    local fresh = sameWeek and cache.revision == (tonumber(self._outpostLedgerRevision) or 0)
+        and cache.events == (tonumber(self._outpostLedgerEvents) or 0)
+    if not fresh and not self._outpostWeeklyStatsBuild and C_Timer and C_Timer.After
+        and coroutine and coroutine.create then
+        local now = GetTime and GetTime() or 0
+        -- (Starts 3 s apart too: a build that keeps failing is not restarted every refresh.)
+        if (not sameWeek or now - (cache.builtAt or 0) >= OUTPOST_WEEKLY_STATS_MIN_INTERVAL)
+            and now - (self._outpostWeeklyStatsPeekAt or -1e9) >= OUTPOST_WEEKLY_STATS_MIN_INTERVAL then
+            self._outpostWeeklyStatsPeekAt = now
+            self:StartOutpostWeeklyStatsBuild(counts)
+        end
+    end
+    if sameWeek then return cache end
+    return nil
 end
 
 -- The sliced rebuild of GetOutpostWeeklyStats (about 1.25 ms per frame). The ledger stamp is
@@ -6395,6 +6435,7 @@ function Overlord.Leaderboard:StartOutpostWeeklyStatsBuild(counts)
         lb._outpostWeeklyStats = {
             ledger = setmetatable({ counts }, { __mode = "v" }), revision = revision, events = events,
             builtAt = GetTime and GetTime() or 0, capturers = built.capturers, rivalries = built.rivalries,
+            hours = built.hours, lossHours = built.lossHours,
         }
         local ui = Overlord.LeaderboardUI
         if ui and ui.RefreshSitesWeek then pcall(ui.RefreshSitesWeek, ui) end
@@ -6460,14 +6501,45 @@ function Overlord.Leaderboard:BuildOutpostWeeklyStats(counts, yieldWork)
         return a.name < b.name
     end)
     if yieldWork then yieldWork() end
+    -- War Room (2.8.1): captures per hour of the day (the player's own clock), all of them and
+    -- per guild that lost the site. The offset is read once: one sum per capture after that.
+    local tzOffset = 0
+    if date then
+        local okL, lt = pcall(date, "*t", time and time() or 0)
+        local okU, ut = pcall(date, "!*t", time and time() or 0)
+        if okL and okU and type(lt) == "table" and type(ut) == "table" then
+            tzOffset = (lt.hour - ut.hour) * 3600 + (lt.min - ut.min) * 60
+            if tzOffset > 14 * 3600 then tzOffset = tzOffset - 86400
+            elseif tzOffset < -12 * 3600 then tzOffset = tzOffset + 86400 end
+        end
+    end
+    local hours, lossHours = {}, {}
+    for h = 1, 24 do hours[h] = 0 end
+    local function hourOf(packed)
+        return math.floor(((math.floor(packed / 8192) + tzOffset) % 86400) / 3600) + 1
+    end
     local byPair = {}
     for _, list in pairs(bySite) do
         if yieldWork then yieldWork() end
         table.sort(list)
+        for i = 1, #list do
+            local h = hourOf(list[i])
+            hours[h] = hours[h] + 1
+            -- (list is this build's own: a slice may end inside it.)
+            if yieldWork and i % 1024 == 0 then yieldWork() end
+        end
         for i = 2, #list do
             local prev, cur = rows[list[i - 1] % 8192], rows[list[i] % 8192]
             local pf, cf = prev.row.faction, cur.row.faction
             if cf ~= pf and cur.key ~= prev.key then
+                local lost = lossHours[prev.key]
+                if not lost then
+                    lost = {}
+                    for h = 1, 24 do lost[h] = 0 end
+                    lossHours[prev.key] = lost
+                end
+                local h = hourOf(list[i])
+                lost[h] = lost[h] + 1
                 local pairKey = cur.key .. "\001" .. prev.key
                 local r = byPair[pairKey]
                 if not r then
@@ -6488,7 +6560,7 @@ function Overlord.Leaderboard:BuildOutpostWeeklyStats(counts, yieldWork)
         if a.taker ~= b.taker then return a.taker < b.taker end
         return a.victim < b.victim
     end)
-    return { capturers = capturers, rivalries = rivalries }
+    return { capturers = capturers, rivalries = rivalries, hours = hours, lossHours = lossHours }
 end
 
 -- Nombre max de campagnes archivees (au-dela, les plus anciennes sont supprimees)

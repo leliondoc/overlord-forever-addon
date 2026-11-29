@@ -648,6 +648,9 @@ function Overlord.OutpostControl:CompleteCapture(siteKey, st, site)
         return
     end
     if not OP:CompleteCapture(siteKey, guild, fac, nil, nil, nil, capturer) then return end
+    if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordSiteCapture then
+        pcall(Overlord.PersonalFeats.RecordSiteCapture, Overlord.PersonalFeats, siteKey, site and site.isFortress == true)
+    end
     if capturer and capturer ~= "" and site and site.id and Overlord.Leaderboard
         and Overlord.Leaderboard.CreditPlayerObjectiveCapture then
         local _, classToken = UnitClass("player")

@@ -132,7 +132,7 @@ local function StyleMinimapKeepIconPin(pin, iconSz, st, site, mapID)
 end
 
 local function UpdateMinimapKeepIconPin(pin, site, mapID, px, py, yppX, yppY, pxPerYard, halfMM,
-    rotateMM, sinF, cosF)
+    rotateMM, sinF, cosF, fullRefresh)
     if not pin or not site or not site.center then return end
     local dx = (site.center[1] - px) * yppX
     local dy = (site.center[2] - py) * yppY
@@ -145,14 +145,16 @@ local function UpdateMinimapKeepIconPin(pin, site, mapID, px, py, yppX, yppY, px
     local avgYPP = (yppX + yppY) / 2
     local iconSz = math.max(KEEP_MINIMAP_ICON_MIN,
         math.min(KEEP_MINIMAP_ICON_MAX, avgYPP * 1.15 * pxPerYard))
-    local dist = math.sqrt(pinX * pinX + pinY * pinY)
-    if dist - iconSz / 2 > halfMM then
+    local maxR = halfMM + iconSz * 0.5
+    if pinX * pinX + pinY * pinY > maxR * maxR then
         if pin:IsShown() then pin:Hide() end
         return
     end
 
-    local st = Overlord.GuildKeep and Overlord.GuildKeep:GetState(site.siteKey)
-    StyleMinimapKeepIconPin(pin, iconSz, st, site, mapID)
+    if fullRefresh or pin._olSz ~= iconSz or pin._olLastAtlas == nil then
+        local st = Overlord.GuildKeep and Overlord.GuildKeep:GetState(site.siteKey)
+        StyleMinimapKeepIconPin(pin, iconSz, st, site, mapID)
+    end
     PlaceMinimapPinCenter(pin, pinX, pinY)
     if not pin:IsShown() then pin:Show() end
 end
@@ -280,7 +282,7 @@ local function CreateKeepMinimapPins()
     end
 end
 
-local function UpdateKeepMinimapPins()
+local function UpdateKeepMinimapPins(fullRefresh)
     if not Overlord.GuildKeep then return false end
     local mm = MM:GetMinimapCacheState()
     if not mm then return false end
@@ -307,7 +309,7 @@ local function UpdateKeepMinimapPins()
         local pin = minimapKeepPins[site.id]
         if pin and site.mapID == mapID then
             UpdateMinimapKeepIconPin(pin, site, mapID, px, py, yppX, yppY, pxPerYard, halfMM,
-                rotateMM, sinF, cosF)
+                rotateMM, sinF, cosF, fullRefresh)
         elseif pin and pin:IsShown() then
             pin:Hide()
         end
@@ -333,9 +335,9 @@ function Overlord.MapMarkers:CheckGuildKeepMinimap()
     self:EnsureMinimapDriverVisible()
 end
 
-function Overlord.MapMarkers:UpdateMinimapKeepPin()
+function Overlord.MapMarkers:UpdateMinimapKeepPin(fullRefresh)
     if not Overlord.GuildKeep or Overlord.InstanceSuspended
-        or not UpdateKeepMinimapPins() then
+        or not UpdateKeepMinimapPins(fullRefresh ~= false) then
         self:HideMinimapKeepPin()
     end
 end
@@ -443,7 +445,7 @@ local function ShowOutpostMinimapTooltip(site)
 end
 
 local function UpdateMinimapOutpostIconPin(pin, site, mapID, px, py, yppX, yppY, pxPerYard, halfMM,
-    rotateMM, sinF, cosF)
+    rotateMM, sinF, cosF, fullRefresh)
     if not pin or not site or not site.center then return end
     local dx = (site.center[1] - px) * yppX
     local dy = (site.center[2] - py) * yppY
@@ -456,14 +458,16 @@ local function UpdateMinimapOutpostIconPin(pin, site, mapID, px, py, yppX, yppY,
     local avgYPP = (yppX + yppY) / 2
     local iconSz = math.max(KEEP_MINIMAP_ICON_MIN,
         math.min(KEEP_MINIMAP_ICON_MAX, avgYPP * 1.15 * pxPerYard))
-    local dist = math.sqrt(pinX * pinX + pinY * pinY)
-    if dist - iconSz / 2 > halfMM then
+    local maxR = halfMM + iconSz * 0.5
+    if pinX * pinX + pinY * pinY > maxR * maxR then
         if pin:IsShown() then pin:Hide() end
         return
     end
 
-    local st = Overlord.Outpost and Overlord.Outpost:GetState(site.siteKey)
-    StyleMinimapOutpostIconPin(pin, iconSz, st, site, mapID)
+    if fullRefresh or pin._olSz ~= iconSz or pin._olLastAtlas == nil then
+        local st = Overlord.Outpost and Overlord.Outpost:GetState(site.siteKey)
+        StyleMinimapOutpostIconPin(pin, iconSz, st, site, mapID)
+    end
     PlaceMinimapPinCenter(pin, pinX, pinY)
     if not pin:IsShown() then pin:Show() end
 end
@@ -491,7 +495,7 @@ local function CreateOutpostMinimapPins()
     end
 end
 
-local function UpdateOutpostMinimapPins()
+local function UpdateOutpostMinimapPins(fullRefresh)
     if not Overlord.Outpost then return false end
     local mm = MM:GetMinimapCacheState()
     if not mm then return false end
@@ -519,7 +523,7 @@ local function UpdateOutpostMinimapPins()
         local geomMapID = Overlord.Outpost:GetGeometryMapID(site)
         if pin and geomMapID == mapID then
             UpdateMinimapOutpostIconPin(pin, site, mapID, px, py, yppX, yppY, pxPerYard, halfMM,
-                rotateMM, sinF, cosF)
+                rotateMM, sinF, cosF, fullRefresh)
         elseif pin and pin:IsShown() then
             pin:Hide()
         end
@@ -551,9 +555,9 @@ function Overlord.MapMarkers:CheckOutpostMinimap()
     self:EnsureMinimapDriverVisible()
 end
 
-function Overlord.MapMarkers:UpdateMinimapOutpostPin()
+function Overlord.MapMarkers:UpdateMinimapOutpostPin(fullRefresh)
     if not Overlord.Outpost or Overlord.InstanceSuspended
-        or not UpdateOutpostMinimapPins() then
+        or not UpdateOutpostMinimapPins(fullRefresh ~= false) then
         self:HideMinimapOutpostPin()
     end
 end
