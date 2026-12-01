@@ -258,22 +258,67 @@ local function queuedPagedCount()
     end
     return count
 end
--- Gurubashi Arena (AC, AQ, AL): a small side feature, never ahead of anything. Admitted only
--- on a quiet queue (fewer than ARENA.admitBelow packets, ARENA.queueMax of its own), sent only
--- once nothing else waits in any lane, and the first packet a full queue gives up (started or
--- not). It spends only the bytes above ARENA.reserve (capped at what the 500 B bucket leaves
--- once the copy is paid): a kill right behind it leaves within half a second at worst.
+-- Gurubashi Arena (AC, AQ, AL): a small side feature that never touches what the others send.
+-- Admitted only on a quiet queue (fewer than ARENA.admitBelow packets, ARENA.queueMax of its own),
+-- sent only once nothing else waits in any lane, and the first packet a full queue gives up
+-- (started or not). Never on the channel nor in the group (Sync CHANNEL_OFF_KINDS: both share
+-- Blizzard's ~1 message a second with our kill totals). 2.8.2: its bytes come from its own small
+-- bucket (ARENA.byteRate), never from the relay's shared one, and only while that shared one is
+-- full: a kill right behind an arena copy finds the whole budget. Its whispers take the member-list
+-- bucket's spare only while that bucket is full (SyncDirectory ArenaMayWhisper), and a refused
+-- arena whisper stops the arena alone (SyncDirectory NoteWhisperRefused).
 -- Its refusals, drops and expiries have their own counters (net.stats.arena*, the arena line of
 -- /ov network), never the relay's: a refusal by design does not turn the network light yellow.
 -- The arena's catch-up fills the gaps.
 -- (One table: the main chunk is at Lua 5.1's 200 locals.)
-local ARENA = { kinds = { AC = true, AQ = true, AL = true }, admitBelow = 8, queueMax = 4, reserve = 250 }
+local ARENA = { kinds = { AC = true, AQ = true, AL = true }, admitBelow = 8, queueMax = 4,
+    bytes = 500, byteCap = 500, byteRate = 150 }
 local function isArena(p) return p ~= nil and ARENA.kinds[p.kind] == true end
 -- An arena copy lost on any path: its own counter, never the relay's (see above).
 function ARENA.lost(p, field)
     net.stats[field] = (net.stats[field] or 0) + 1
     ARENA.countKind(p.kind, "dropped")
 end
+-- 2.8.2: an arena packet given up whole before any of its member-list whispers left: the chain's
+-- cover of that capture is given back (SyncDirectory UncoverArena), or the capturer's repeats and
+-- every later copy would be "told already" for 360 s and the capture would stop here.
+-- (p.chainLeft: one of its member-list whispers really went out; a refused or deferred one is lost
+-- for the arena, it never counts. p.anyLeft: any copy at all went out; none did: the capture is
+-- not "relayed already" here either, a later copy may go.)
+function ARENA.uncover(item)
+    local p = item and item.p
+    if not p then return end
+    if p.arenaRouted and not p.anyLeft then
+        ARENA.routed[p.arenaRouted] = nil
+        p.arenaRouted = nil
+    end
+    if not p.chainCover or p.chainLeft then return end
+    local dir = addon.ChannelDirectory
+    -- (A refusal since its commit: the spare it took is not given back, see ARENA.epoch.)
+    if dir and dir.UncoverArena then
+        dir:UncoverArena(p.chainCover, p.chainCoverRow, p.chainEpoch == ARENA.epoch() and p.chainSpent or nil)
+    end
+    p.chainCover, p.chainCoverRow, p.chainSpent, p.chainEpoch = nil, nil, nil, nil
+end
+-- The member-list bucket's count of refused whispers (SyncDirectory NoteWhisperRefused): an arena
+-- copy paid before a refusal sends none of its member-list whispers after it and takes nothing back.
+function ARENA.epoch()
+    local dir = addon.ChannelDirectory
+    return dir and dir.chain and dir.chain.refusals or 0
+end
+-- (What the chain committed for an arena copy: its cover, and the bucket's spare it took.)
+function ARENA.noteCommit(p, plan, tasks)
+    p.chainCover, p.chainCoverRow = plan.key, plan.coverRow
+    p.chainSpent = (tonumber(plan.granted) or 0) * (tonumber(plan.frags) or 1)
+    p.chainEpoch = ARENA.epoch()
+    for _, task in ipairs(tasks or {}) do
+        if task.chain then task.arenaEpoch, task.arenaPacket = p.chainEpoch, p end
+    end
+end
+-- One arena capture is relayed once per hearer, whatever packet carries it (the capturer's own
+-- repeats are new packets: each one went over Battle.net and the groups again). Its own small ring:
+-- a flood of made-up captures never pushes the other tables' routine keys out.
+ARENA.routed, ARENA.routedOrder, ARENA.ROUTED_SEC = {}, {}, 360
 local function notArena(p) return not isArena(p) end
 local function queuedArenaCount()
     local count = 0
@@ -475,9 +520,16 @@ local function dropWaitingArena()
     if not i then return false end
     local item = table.remove(bulkLane.items, i)
     dedup.abandon(item.tasks, item.index)
+    ARENA.uncover(item)
     countKind(item.p.kind, "dropped")
     net.stats.arenaDropped = (net.stats.arenaDropped or 0) + 1
     return true
+end
+-- (2.8.2: the pump's own re-queue of the others' copies, deferred or refused, takes a waiting arena
+-- packet's slot first, as Queue does: the arena never costs them a slot.)
+function ARENA.room(lane, p)
+    if hasLaneRoom(lane, p) then return true end
+    return (not isArena(p) and dropWaitingArena() and hasLaneRoom(lane, p)) == true
 end
 local function dropWaitingForUrgent()
     -- Borrowed catch-up goes before live bulk traffic (kills, scores).
@@ -487,6 +539,7 @@ local function dropWaitingForUrgent()
         if item and item.index == 1 then
             table.remove(bulkLane.items, i)
             dedup.abandon(item.tasks)
+            if isArena(item.p) then ARENA.uncover(item) end
             countKind(item.p and item.p.kind, "dropped")
             return true
         end
@@ -544,6 +597,7 @@ local function dropExpiredWaiting()
                 forgetPresence(item)
                 dedup.abandon(item.tasks)
                 if isArena(item.p) then
+                    ARENA.uncover(item)
                     ARENA.lost(item.p, "arenaExpired")
                 else
                     countKind(item.p.kind, "dropped")
@@ -643,6 +697,7 @@ local function dropWaitingForState()
         if item and item.index == 1 and not item.tasks[1].sending then
             table.remove(bulkLane.items, i)
             dedup.abandon(item.tasks)
+            if isArena(item.p) then ARENA.uncover(item) end
             countKind(item.p.kind, "dropped")
             return true
         end
@@ -1037,7 +1092,8 @@ net.HashFrac = hashFrac
 -- channel/group/same-faction copies. Transport only, never acceptance.
 local CROSS_FULL_BRIDGES, CROSS_TARGET, CROSS_MIN_SHARE = 8, 4, 0.02
 local CROSS_ELECTED_KINDS = { NH = true, SH = true, ZS = true, OP = true, GW = true,
-    FK = true, MN = true, MS = true, GP = true, ZD = true }
+    FK = true, MN = true, MS = true, GP = true, ZD = true, AC = true }
+-- (2.8.2: AC, the arena's captures, now that the member-list chain carries them to a whole side.)
 local sameFactionBridges, sameFactionBridgesOrder = {}, {}
 local bridgeCountCache = { at = -1000, value = 0 }
 local function sameFactionBridgeCount()
@@ -1826,8 +1882,11 @@ end
 function net:IsUrgentPacket(kind, payload) return isUrgent({ kind = kind, payload = payload }) end
 -- Queue sizes for the /ov sync summary (no mutation).
 function net:GetQueueSummary()
-    return { total = queuedCount(), catchup = laneSize(catchupLane), catchupMax = CATCHUP_QUEUE,
-        state = laneSize(stateLane), stateMax = STATE_QUEUE }
+    -- (2.8.2: total without the arena's queued packets: Sync's late copy of our own capture reads
+    -- it, and the arena must never hold that back. They are counted apart.)
+    local arena = queuedArenaCount()
+    return { total = queuedCount() - arena, arena = arena, catchup = laneSize(catchupLane),
+        catchupMax = CATCHUP_QUEUE, state = laneSize(stateLane), stateMax = STATE_QUEUE }
 end
 function net:IsEcho(kind, payload)
     return self.context and self.context.kind == kind and self.context.payload == payload
@@ -1846,13 +1905,12 @@ local stateCredit, stateAt = 500, GetTime()
 local mapServiceRun = 0
 local mapControlCooldown = 0
 local pagedServiceRun = 0
-local function spend(bytes, reserve)
+local function spend(bytes)
     local now = GetTime()
     tokens = math.min(500, tokens + math.max(0, now - budgetAt) * 1000)
     budgetAt = now
-    -- (A reserve never above what the 500 B bucket leaves once the copy is paid: a 430 B
-    -- Battle.net copy of the arena needs a full bucket, and still leaves.)
-    if bytes + math.min(reserve or 0, math.max(0, 500 - bytes)) > tokens then return false end
+    -- (The arena never spends here: ARENA.gate.)
+    if bytes > tokens then return false end
     tokens = tokens - bytes
     return true
 end
@@ -1920,8 +1978,10 @@ end
 function dedup.busy(p)
     local lane = laneFor(p)
     if lane == stateLane then return laneSize(lane) * 2 >= STATE_QUEUE end
-    return laneSize(lane) * 2 >= MAX_QUEUE - CATCHUP_QUEUE - STATE_QUEUE - PAGED_QUEUE
-        or queuedCount() * 4 >= MAX_QUEUE * 3
+    -- (2.8.2: the arena's few queued packets never make the others' copies look busy.)
+    local arena = queuedArenaCount()
+    return (laneSize(lane) - (lane == bulkLane and arena or 0)) * 2 >= MAX_QUEUE - CATCHUP_QUEUE - STATE_QUEUE - PAGED_QUEUE
+        or (queuedCount() - arena) * 4 >= MAX_QUEUE * 3
 end
 -- Called once a packet is accepted (or skipped as fully covered), never for a
 -- refused one: the coverage must describe what is really going to be sent.
@@ -2183,13 +2243,15 @@ local function tasksFor(p, wire)
         end
         local total, slots = #others, math.max(1, 3 - #bridges)
         if relayedPresence then slots = NH_RELAY_SLOTS end
-        local cursor = net.friendCursor or 0
+        -- (2.8.2: the arena turns its own wheel: the others' copies reach the friends they would have.)
+        local wheel = isArena(p) and ARENA or net
+        local cursor = wheel.friendCursor or 0
         for i = 1, math.min(slots, total) do
             local id = others[(cursor + i - 1) % total + 1]
             picked[id] = true
             entries[#entries + 1] = { id = id }
         end
-        if total > 0 then net.friendCursor = (cursor + math.min(slots, total)) % total end
+        if total > 0 then wheel.friendCursor = (cursor + math.min(slots, total)) % total end
         if rec then
             local spare = 0
             for _, entry in ipairs(entries) do
@@ -2261,6 +2323,29 @@ local function tasksFor(p, wire)
     if #tasks == 0 and unheard then return tasks, "unheard" end
     return tasks, #tasks == 0 and (routeFailure or "no_transport") or nil
 end
+-- What an arena copy needs before it leaves (see ARENA): the relay's shared byte bucket full, its
+-- own bytes, and for a whisper a full member-list bucket. false: it waits; "drop": lost, nothing sent
+-- (a member-list whisper paid before a refusal). Nothing of the others' is spent.
+function ARENA.gate(task)
+    local at = GetTime()
+    tokens = math.min(500, tokens + math.max(0, at - budgetAt) * 1000)
+    budgetAt = at
+    if tokens < 500 then return false end
+    ARENA.bytes = math.min(ARENA.byteCap, ARENA.bytes + math.max(0, at - (ARENA.byteAt or at)) * ARENA.byteRate)
+    ARENA.byteAt = at
+    if ARENA.bytes < task.bytes then return false end
+    local dir = addon.ChannelDirectory
+    if task.transport == "WHISPER" and dir and dir.ArenaMayWhisper then
+        if task.chain then
+            if task.arenaEpoch ~= ARENA.epoch() then return "drop" end
+            if not dir:ArenaMayWhisper() then return false end
+        elseif not dir:TakeArenaSpare(1) then
+            return false
+        end
+    end
+    ARENA.bytes = ARENA.bytes - task.bytes
+    return true
+end
 local function emit(task)
     task.spent = nil
     if task.skip then return true end
@@ -2289,9 +2374,26 @@ local function emit(task)
         end
         if cover.skip then return true end
     end
-    if not spend(task.bytes, task.reserve) then return false end
+    local arena = ARENA.kinds[task.packetKind] == true
+    if arena then
+        local gate = ARENA.gate(task)
+        if gate == "drop" then
+            local p = task.arenaPacket
+            if p and not p.arenaDropCounted then
+                p.arenaDropCounted = true
+                ARENA.lost(p, "arenaDropped")
+            end
+            return true
+        end
+        if not gate then return false end
+        task.arenaBytes = true
+    elseif not spend(task.bytes) then
+        return false
+    end
     task.spent = task.bytes
     task.sending = true
+    -- (Sync SendAddonChecked: a refusal of this send is the arena's alone.)
+    sync._arenaSending = arena or nil
     local sent, reason
     if task.transport == "BNET" then sent = sync:SendToBNet(task.target, task.kind, task.data)
     elseif task.transport == "WHISPER" then sent = sync:SendWhisper(task.kind, task.data, task.target)
@@ -2309,6 +2411,7 @@ local function emit(task)
         sent, reason = sync:SendToChannel(task.kind, task.data, critical)
         sync._channelSendKind = nil
     end
+    sync._arenaSending = nil
     task.sending = nil
     if sent ~= true then
         -- A BNet recipient can log out after route selection. There is no
@@ -2329,15 +2432,21 @@ local function emit(task)
         task.deferred = reason == "budget"
         task.refused = not task.deferred
         -- Nothing left the client: give the shared relay bytes back to the others.
-        if task.deferred then tokens = math.min(500, tokens + task.bytes); task.spent = nil end
+        if task.deferred then
+            if task.arenaBytes then ARENA.bytes = math.min(ARENA.byteCap, ARENA.bytes + task.bytes)
+            else tokens = math.min(500, tokens + task.bytes) end
+            task.spent = nil
+        end
         return false
     end
     -- A sent task is never sent again: release its text; content dedup only needs
     -- the send time, kept in the small shared state.
     task.data = nil
+    task.sentReal = true
     if task.covState then task.covState.sentAt = GetTime() end
     net.stats.sent = net.stats.sent + 1
     net.stats.bytes = (net.stats.bytes or 0) + task.bytes
+    if task.arenaBytes then net.stats.arenaBytes = (net.stats.arenaBytes or 0) + task.bytes end
     countKind(task.packetKind, "bytes", task.bytes)
     return true
 end
@@ -2499,14 +2608,12 @@ function net:Queue(p, immediate)
                     or MAP_RELAY_BATCH)))) }
         if #item.tasks == 0 then return noTask(p, tasks, reason) end
     end
-    if isArena(p) then
-        for _, task in ipairs(item.tasks) do task.reserve = ARENA.reserve end
-    end
     if replace then
         dedup.abandon(previous.tasks)
         dedup.commit(item.tasks)
         if item.tasks.chainPlan and addon.ChannelDirectory and addon.ChannelDirectory.CommitChain then
             addon.ChannelDirectory:CommitChain(item.tasks.chainPlan)
+            if isArena(p) then ARENA.noteCommit(p, item.tasks.chainPlan, item.tasks) end
             item.tasks.chainPlan = nil
         end
         previous.p, previous.tasks = p, item.tasks
@@ -2535,9 +2642,11 @@ function net:Queue(p, immediate)
     dedup.commit(item.tasks)
     if item.tasks.chainPlan and addon.ChannelDirectory and addon.ChannelDirectory.CommitChain then
         addon.ChannelDirectory:CommitChain(item.tasks.chainPlan)
+        if isArena(p) then ARENA.noteCommit(p, item.tasks.chainPlan, item.tasks) end
         item.tasks.chainPlan = nil
     end
     countKind(p.kind, "queued")
+    if isArena(p) then p.arenaQueued = true end
     -- A lease release may use the currently available budget synchronously before
     -- entering an instance, but never bypasses that budget.
     if immediate and p.kind == "ZR" then
@@ -2756,6 +2865,7 @@ pump = function()
                 dedup.abandon(item.tasks, item.index)
                 countKind(item.p.kind, "dropped")
                 if isArena(item.p) then
+                    ARENA.uncover(item)
                     net.stats.arenaExpired = (net.stats.arenaExpired or 0) + 1
                 else
                     net.stats.expired = (net.stats.expired or 0) + 1
@@ -2773,6 +2883,10 @@ pump = function()
         if lane == catchupLane and task.spent then catchupCredit = math.max(0, catchupCredit - task.spent) end
         if lane == stateLane and task.spent then stateCredit = math.max(0, stateCredit - task.spent) end
         if emitted then
+            if isArena(item.p) and task.sentReal then
+                item.p.anyLeft = true
+                if task.chain then item.p.chainLeft = true end
+            end
             item.index = item.index + 1
         elseif task.deferred and isTerminal(item.p) then
             -- 2.0.1: a terminal's channel fragment that must wait for its token stays
@@ -2785,7 +2899,7 @@ pump = function()
             task.defers = (task.defers or 0) + 1
             if item.waitingFragment then break end -- already in its place: just wait
             item.index = item.index + 1
-            if hasLaneRoom(lane, item.p) then
+            if ARENA.room(lane, item.p) then
                 local pos = lane.head + 1
                 while lane.items[pos] and lane.items[pos].waitingFragment do pos = pos + 1 end
                 table.insert(lane.items, pos, { p = item.p, tasks = { task }, index = 1,
@@ -2803,7 +2917,7 @@ pump = function()
             local deferLane = lane
             if isArena(item.p) then
                 ARENA.lost(item.p, "arenaDropped")
-            elseif hasLaneRoom(deferLane, item.p) then
+            elseif ARENA.room(deferLane, item.p) then
                 deferLane.items[#deferLane.items + 1] = {
                     p = item.p, tasks = { task }, index = 1, protected = item.protected, queuedAt = item.queuedAt,
                 }
@@ -2828,7 +2942,7 @@ pump = function()
             local retryLane = lane
             if isArena(item.p) then
                 ARENA.lost(item.p, "arenaDropped")
-            elseif task.retries <= 3 and hasLaneRoom(retryLane, item.p) then
+            elseif task.retries <= 3 and ARENA.room(retryLane, item.p) then
                 retryLane.items[#retryLane.items + 1] = {
                     p = item.p, tasks = { task }, index = 1, protected = item.protected, queuedAt = item.queuedAt,
                 }
@@ -2846,6 +2960,8 @@ pump = function()
         end
     end
     if item.index > #item.tasks then
+        -- An arena packet done with none of its member-list whispers sent: the cover goes back.
+        if isArena(item.p) then ARENA.uncover(item) end
         if lane == catchupLane then
             mapServiceRun = isMapCatchup(item.p) and math.min(4, mapServiceRun + 1) or 0
             if isTargetedMapControl(item.p) then mapControlCooldown = 4
@@ -3397,9 +3513,18 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
                 end
             end
         end
+        local routineBook, routineOrder, routineMax = routineForwarded, routineForwardedOrder, 250
+        if not routineKey and p.kind == "AC" and p.target == "*" then
+            local ts, capturer = p.payload:match("^1:[^:]*:(%d+):[^:]*:([^:]*):")
+            if ts then
+                routineKey, routineWindow = "AC|" .. ts .. "|" .. capturer:lower(), ARENA.ROUTED_SEC
+                routineBook, routineOrder, routineMax = ARENA.routed, ARENA.routedOrder, 64
+                p.arenaRouted = routineKey
+            end
+        end
         -- Remembered at admission, even if that copy is later evicted: under
         -- saturation, re-admitting each duplicate only churned the queue (1.2.4 test).
-        local routineAt = routineKey and routineForwarded[routineKey]
+        local routineAt = routineKey and routineBook[routineKey]
         if routineAt and GetTime() - routineAt < routineWindow then
             forwarded = true
             if routineWindow == OP_PROGRESS_FORWARD_SEC then
@@ -3417,22 +3542,26 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         -- (2.3.0: and a whispered one, the chain of a player whose channel is refused: every contact
         -- it was whispered to put it on its working channel at once, a capture with the priority token.)
         elseif (transport == "BNET" or transport == "GUILD" or transport == "WHISPER") and p.target == "*"
-            and p.kind ~= "NH" and p.kind ~= "SH" and not p.skipChannel and holdForward(key, p, "bridge") then
+            and p.kind ~= "NH" and p.kind ~= "SH" and not p.skipChannel and not isArena(p)
+            and holdForward(key, p, "bridge") then
             forwarded = true
             self.stats.bridgeForwardsHeld = (self.stats.bridgeForwardsHeld or 0) + 1
             if routineKey then
-                remember(routineForwarded, routineForwardedOrder, routineKey, GetTime(), 250)
+                remember(routineBook, routineOrder, routineKey, GetTime(), routineMax)
             end
         else
             forwarded = self:Queue(p) == true
-            if forwarded and routineKey then
-                remember(routineForwarded, routineForwardedOrder, routineKey, GetTime(), 250)
+            -- (An arena capture handled with nothing queued, no whisper allowed yet, is not "relayed
+            -- already": the capturer's next repeat may still go.)
+            if forwarded and routineKey and (not p.arenaRouted or p.arenaQueued) then
+                remember(routineBook, routineOrder, routineKey, GetTime(), routineMax)
             end
         end
         if p.target == "*" then
             if forwarded then
                 forwardRetry[key] = nil
-            elseif not retryForward then
+            elseif not retryForward and not isArena(p) then
+                -- (Never the arena's: it has its own catch-up, and this ring is the others' retries.)
                 remember(forwardRetry, forwardRetryOrder, key, GetTime(), 250)
             end
         end

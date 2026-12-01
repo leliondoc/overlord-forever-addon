@@ -406,6 +406,138 @@ advance(61)
 dir.chain.tokens, dir.chain.at = dir.FK_RESERVE, clock
 assert(dir:ChainTargets(packet("FK", "bracket_reserve:elwynn:3:2"), 1) == nil, "a fight spent the reserve")
 assert(dir:ChainTargets(packet("C", capture("reserve_point", "Alliance", now)), 1), "a capture still goes")
+-- 2.8.2: Gurubashi Arena captures (AC) ride the chain (before, none did: without the channel a
+-- capture reached Battle.net friends only), last of all: only the bucket's spare (never a token the others could use), one
+-- capture one fact, only a capture of our ruleset dated about now, ARENA_PER_MIN passed on a minute.
+do
+    if not Overlord.Arena then assert(loadfile("Arena.lua"))() end
+    -- (Outpost.lua is not loaded here: the guild cleaning the arena reads, as is.)
+    Overlord.Outpost = Overlord.Outpost or {}
+    Overlord.Outpost.SanitizeGuildName = Overlord.Outpost.SanitizeGuildName or function(_, g) return g end
+    local pool = Overlord:GetCurrentLeaderboardSavedVarsPool()
+    local function ac(ts, who, p)
+        return string.format("1:%s:%d:A:%s:Pit Guild", p or pool, ts, who)
+    end
+    -- Only what our own ledger believes rides the chain (the relay delivers before it passes on).
+    OverlordDB = OverlordDB or {}
+    local lb = Overlord.Leaderboard
+    local savedStart = lb.GetCurrentCampaignStart
+    lb.GetCurrentCampaignStart = function() return GetServerTime() - 86400 end
+    local function believe(ts, who, trusted)
+        local s = Overlord.Arena:Store()
+        s.rows[ts .. "|" .. who:lower() .. "|pit guild"] = { ts = ts, faction = "Alliance", capturer = who,
+            guild = "Pit Guild", trusted = trusted ~= false or nil }
+    end
+    advance(61)
+    believe(GetServerTime(), "Pit Taker")
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, 0
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Pit Taker")), 1) == nil,
+        "an arena capture spent the tokens kept for the rest")
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    local told = dir:ChainTargets(packet("AC", ac(GetServerTime(), "Pit Taker")), 1)
+    assert(told and #told >= 1 and #told <= dir.ARENA_FAN and dir.ARENA_FAN <= dir.ARENA_SPARE_MAX and dir.chain.tokens == dir.CHAIN_BURST,
+        "our arena capture did not ride the chain, or spent the reserve")
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Pit Taker")), 1) == nil, "one arena capture told twice")
+    -- A copy the relay gave up whole gives the cover back: the capturer's repeat passes.
+    local pitKey = Overlord.Arena:ChainKey(ac(GetServerTime(), "Pit Taker"))
+    local pitCover = dir.chain.arenaCover[pitKey]
+    assert(pitCover and dir.chain.cover[pitKey] == nil, "an arena cover took a row of the others' book")
+    dir:UncoverArena(pitKey, {})
+    assert(dir.chain.arenaCover[pitKey] == pitCover, "a lost copy took another copy's cover")
+    local later = { at = clock, prev = pitCover }
+    dir.chain.arenaCover[pitKey] = later
+    dir:UncoverArena(pitKey, later)
+    assert(dir.chain.arenaCover[pitKey] == pitCover, "a lost copy did not give back the cover it replaced")
+    dir:UncoverArena(pitKey, pitCover)
+    assert(dir.chain.arenaCover[pitKey] == nil, "a lost copy kept its cover")
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Pit Taker")), 1), "a given-back cover still held the repeat")
+    -- Last of all: never below our own kill total's floor, its settle rotation's, the fights'.
+    -- The spare is only what a full bucket throws away: refill below CHAIN_BURST is the others'.
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST - 10, clock, 0
+    advance(8)
+    dir:TakeArenaSpare(1)
+    assert((dir.chain.arenaSpare or 0) == 0 and dir.chain.tokens == dir.CHAIN_BURST - 4,
+        "the arena took refill the others could use")
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, 0
+    advance(4)
+    assert(dir:TakeArenaSpare(3) and dir.chain.tokens == dir.CHAIN_BURST, "a full bucket's overflow was not the arena's")
+    -- A spare banked while the bucket was full is not spent once the others drained it.
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST - 5, clock, dir.ARENA_SPARE_MAX
+    assert(not dir:TakeArenaSpare(1) and dir.chain.arenaSpare == dir.ARENA_SPARE_MAX,
+        "the arena whispered while the others were short")
+    -- An arena whisper refused stops the arena alone; anybody else's refusal stops everything.
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    local refusals = dir.chain.refusals or 0
+    dir:NoteWhisperRefused(true)
+    assert(dir.chain.tokens == dir.CHAIN_BURST and dir.chain.arenaSpare == 0 and dir.chain.refusals == refusals + 1,
+        "an arena refusal emptied the others' bucket")
+    advance(10)
+    assert(not dir:TakeArenaSpare(1), "the arena whispered again right after a refusal")
+    advance(dir.ARENA_REFUSAL_HOLD)
+    assert(dir:TakeArenaSpare(1), "the arena stayed silent past its refusal hold")
+    dir:NoteWhisperRefused(false)
+    assert(dir.chain.tokens == 0 and dir.chain.arenaSpare == 0, "a kill's refusal left a bucket to spend")
+    dir.chain.arenaHold = 0
+    advance(20)
+    assert(not dir:TakeArenaSpare(1), "the arena whispered before the others' bucket was full again")
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime() - 600, "Late Taker")), 1) == nil, "a stale arena capture rode the chain")
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Other Taker", "elsewhere")), 1) == nil,
+        "another ruleset's arena capture rode the chain")
+    assert(dir:ChainTargets(packet("AC", "1:" .. pool .. ":" .. GetServerTime() .. ":A:Pit Taker:Bad|Guild"), 1) == nil,
+        "a malformed arena capture rode the chain")
+    -- A row our ledger never took, or one our ranking contradicts, is never carried (a date ahead
+    -- of what AddRow takes, a date not in digits, the capturer known on the other side). A row
+    -- waiting for a capturer we do not know yet goes on: this relay must not stop it for the rest.
+    believe(GetServerTime(), "Wait Taker", false)
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Wait Taker")), 1), "a waiting arena row stopped here")
+    lb.playerInfo = lb.playerInfo or {}
+    local savedInfo = lb.playerInfo["Side Taker"]
+    lb.playerInfo["Side Taker"] = { faction = "Horde" }
+    believe(GetServerTime(), "Side Taker", false)
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Side Taker")), 1) == nil,
+        "an arena row our ranking contradicts rode the chain")
+    lb.playerInfo["Side Taker"] = savedInfo
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime(), "Made Up")), 1) == nil, "an arena row we never read rode the chain")
+    believe(GetServerTime() + 120, "Early Taker")
+    assert(dir:ChainTargets(packet("AC", ac(GetServerTime() + 120, "Early Taker")), 1) == nil, "an arena row dated ahead rode the chain")
+    assert(Overlord.Arena:ChainKey("1:" .. pool .. ":0x10:A:Pit Taker:Pit Guild") == nil
+        and Overlord.Arena:ChainKey("1:" .. pool .. ":nan:A:Pit Taker:Pit Guild") == nil, "an arena date not in digits passed")
+    advance(61)
+    dir.CHAIN_BURST, dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = 1000, 1000, clock, dir.ARENA_SPARE_MAX
+    local passed = 0
+    for _, who in ipairs({ "Taker Alpha", "Taker Bravo", "Taker Charlie", "Taker Delta", "Taker Echo" }) do
+        believe(GetServerTime(), who)
+        dir.chain.arenaSpare = dir.ARENA_SPARE_MAX -- (the minute's cap, not the spare)
+        if dir:ChainTargets(packet("AC", ac(GetServerTime(), who), { "Guild Mate", me }, "GUILD"), 1) then
+            passed = passed + 1
+        end
+    end
+    assert(passed == dir.ARENA_PER_MIN, "arena captures passed on per minute: " .. passed)
+    -- Captures still waiting for their capturer share the minute's last pass: made-up names
+    -- never crowd out the captures we believe. A copy under the other faction code is not ours.
+    advance(61)
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = 1000, clock, dir.ARENA_SPARE_MAX
+    local waited = 0
+    for _, who in ipairs({ "Waiting Alpha", "Waiting Bravo", "Waiting Charlie" }) do
+        believe(GetServerTime(), who, false)
+        dir.chain.arenaSpare = dir.ARENA_SPARE_MAX -- (the minute's cap, not the spare)
+        if dir:ChainTargets(packet("AC", ac(GetServerTime(), who), { "Guild Mate", me }, "GUILD"), 1) then
+            waited = waited + 1
+        end
+    end
+    assert(waited == dir.ARENA_PER_MIN - 1, "waiting arena captures passed on per minute: " .. waited)
+    believe(GetServerTime(), "Faction Taker")
+    assert(Overlord.Arena:ChainKey("1:" .. pool .. ":" .. GetServerTime() .. ":H:Faction Taker:Pit Guild") == nil
+        and Overlord.Arena:ChainKey(ac(GetServerTime(), "Faction Taker")), "an arena copy under the other faction code rode the chain")
+    dir.CHAIN_BURST = 30
+    lb.GetCurrentCampaignStart = savedStart
+    advance(61)
+    dir.chain.tokens, dir.chain.at = dir.FK_RESERVE, clock
+end
 -- Capped by the tokens: the gateway's intake is not spent.
 advance(61)
 dir.chain.tokens, dir.chain.at = 0, clock
