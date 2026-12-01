@@ -268,6 +268,40 @@ local function TryChatOutpostContested(site, enemyCount, friendlyCount)
     end
 end
 
+-- 2.8.3: a keep (fortress) is taken by a group: at least KEEP_MIN_PLAYERS players of our faction
+-- on its square, the capturer counted (group or raid mates by their map position, others by their
+-- nameplates). Fewer: a capture does not start, and one under way falls back as when its capturer
+-- stands on the square unable to capture (mounted, dead): bounded, it ends at zero. Outposts: one
+-- player, as before. Nothing is sent for it (the count is the one each tick already makes).
+Overlord.OutpostControl.KEEP_MIN_PLAYERS = 5
+local KEEP_SHORT_CHAT_GAP = 60
+local keepShortTold = {}        -- site key -> true while short-handed there (said once on entering)
+local lastKeepShortChatAt = {}
+
+local function KeepShortHanded(site, friendlyCount)
+    if not (site and site.isFortress) then return false end
+    local need = math.max(1, math.floor(tonumber(Overlord.OutpostControl.KEEP_MIN_PLAYERS) or 1))
+    return (tonumber(friendlyCount) or 0) < need, need
+end
+
+-- Said on becoming short-handed on a keep, at most once per KEEP_SHORT_CHAT_GAP there.
+local function NoteKeepShortHanded(site, need, friendlyCount)
+    local key = site.siteKey or site.id or "keep"
+    if keepShortTold[key] then return end
+    keepShortTold[key] = true
+    local now = GetTime()
+    if now - (lastKeepShortChatAt[key] or -1e9) < KEEP_SHORT_CHAT_GAP then return end
+    lastKeepShortChatAt[key] = now
+    if L.FORTRESS_NEEDS_PLAYERS then
+        Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.FORTRESS_NEEDS_PLAYERS,
+            OP:GetDisplayName(site), need, friendlyCount))
+    end
+end
+
+local function KeepShortHandedOver(site)
+    keepShortTold[site and (site.siteKey or site.id) or "keep"] = nil
+end
+
 local function IsMapPointInOutpost(site, px, py)
     if not site or not px or not py then return false end
     local ar = (OP and OP.GetMapAspectRatio and OP:GetMapAspectRatio(site)) or 1
@@ -462,6 +496,10 @@ local function TryResumeLocalOutpostCapture(st, site)
     -- 2.2.2: a mate's hold nobody heard of for longer than it had left is over (the network shows
     -- it so): never resumed at its old count.
     if OP:IsObserverOutpostCaptureStale(st, site) then return end
+    -- 2.8.3: on a keep, a mate who counts fewer than KEEP_MIN_PLAYERS (not in the group, friendly
+    -- nameplates off) stays an observer of the group's hold: resumed, he would fall back alone,
+    -- refuse the group's heartbeats and capture, and send his falling timer and a release.
+    if site.isFortress and KeepShortHanded(site, (ScanNearbyOutpostPlayers(site))) then return end
     st.isHolding = true
     st.isPaused = false
     st.isContested = false
@@ -648,6 +686,8 @@ function Overlord.OutpostControl:CompleteCapture(siteKey, st, site)
         return
     end
     if not OP:CompleteCapture(siteKey, guild, fac, nil, nil, nil, capturer) then return end
+    -- (2.8.3) A mate's signature of this take already kept by the ledger: the map names it.
+    if OP.AlignHeldToLedgerTake then OP:AlignHeldToLedgerTake(siteKey) end
     if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordSiteCapture then
         pcall(Overlord.PersonalFeats.RecordSiteCapture, Overlord.PersonalFeats, siteKey, site and site.isFortress == true)
     end
@@ -701,6 +741,8 @@ function Overlord.OutpostControl:UpdateHoldTimer(siteKey, st, site, deltaTime, i
         local forceFresh = canProgress and (tonumber(st.holdTimeElapsed) or 0) + deltaTime >= req
         local friendlyCount, enemyCount = ScanNearbyOutpostPlayers(site, forceFresh)
         local contested = enemyCount > 0 and enemyCount >= friendlyCount
+        -- 2.8.3: a keep with fewer of us than KEEP_MIN_PLAYERS falls back (below), on the square.
+        local short, need = KeepShortHanded(site, friendlyCount)
         if contested then
             if not st.isContested then
                 st.isContested = true
@@ -737,8 +779,17 @@ function Overlord.OutpostControl:UpdateHoldTimer(siteKey, st, site, deltaTime, i
             return
         elseif st.isContested then
             st.isContested = false
-            TryChatOutpostBackInZone(site)
+            -- (Short-handed once the enemy is gone: the keep line says it falls back, not "resumes".)
+            if not short then TryChatOutpostBackInZone(site) end
         end
+        if short then
+            NoteKeepShortHanded(site, need, friendlyCount)
+            inGeom = false
+        else
+            KeepShortHandedOver(site)
+        end
+    end
+    if inGeom then
         if st.isPaused then
             st.isPaused = false
             TryChatOutpostBackInZone(site, true)
@@ -803,6 +854,7 @@ function Overlord.OutpostControl:CheckPosition(deltaTime)
             TryChatOutpostLeftZone(site)
         end
         pausedOnSquare[siteKey] = nil
+        KeepShortHandedOver(site)
         if ShouldTickOutpostHoldTimer(st) then
             self:UpdateHoldTimer(siteKey, st, site, deltaTime, false)
         end
@@ -835,6 +887,13 @@ function Overlord.OutpostControl:CheckPosition(deltaTime)
         -- again every second): it starts once the enemy no longer outnumbers us.
         local friendly, enemy = ScanNearbyOutpostPlayers(site)
         if enemy > friendly then return end
+        -- 2.8.3: a keep starts with KEEP_MIN_PLAYERS of us on it, not fewer.
+        local short, need = KeepShortHanded(site, friendly)
+        if short then
+            NoteKeepShortHanded(site, need, friendly)
+            return
+        end
+        KeepShortHandedOver(site)
         self:StartHold(siteKey, st, site)
     end
 end
@@ -896,4 +955,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["OutpostControl.lua"] = function() return { OP = OP, ZS_BROADCAST_INTERVAL = ZS_BROADCAST_INTERVAL, lastOPBroadcast = lastOPBroadcast, lastNoGuildWarnAt = lastNoGuildWarnAt, lastHoldStartedNotifyAt = lastHoldStartedNotifyAt, NO_GUILD_WARN_GAP = NO_GUILD_WARN_GAP, HOLD_STARTED_NOTIFY_GAP = HOLD_STARTED_NOTIFY_GAP, OUTPOST_CHAT_GAP = OUTPOST_CHAT_GAP, lastOutpostLeftChatAt = lastOutpostLeftChatAt, lastOutpostBackChatAt = lastOutpostBackChatAt, lastOutpostContestedChatAt = lastOutpostContestedChatAt, outpostDefenseAlerted = outpostDefenseAlerted, lastOutpostDefenseEnemyAt = lastOutpostDefenseEnemyAt, OUTPOST_DEFENSE_REARM_SECONDS = OUTPOST_DEFENSE_REARM_SECONDS, OUTPOST_CONTESTED_CHAT_GAP = OUTPOST_CONTESTED_CHAT_GAP, OUTPOST_SCAN_CACHE_SECONDS = OUTPOST_SCAN_CACHE_SECONDS, lastMarkDirtyHoldSec = lastMarkDirtyHoldSec, outpostScanCache = outpostScanCache, outpostScanCountedFriendly = outpostScanCountedFriendly, outpostScanCountedEnemy = outpostScanCountedEnemy, outpostScanCountedGroupUnit = outpostScanCountedGroupUnit, outpostScanAuraResultByGUID = outpostScanAuraResultByGUID, outpostUnitTokens = outpostUnitTokens, presentedFlags = presentedFlags, presentUntil = presentUntil, pendingOutpostLeftChat = pendingOutpostLeftChat, announcedOutpostLeft = announcedOutpostLeft, pausedOnSquare = pausedOnSquare } end
+Overlord.MemoryParts["OutpostControl.lua"] = function() return { OP = OP, ZS_BROADCAST_INTERVAL = ZS_BROADCAST_INTERVAL, lastOPBroadcast = lastOPBroadcast, lastNoGuildWarnAt = lastNoGuildWarnAt, lastHoldStartedNotifyAt = lastHoldStartedNotifyAt, NO_GUILD_WARN_GAP = NO_GUILD_WARN_GAP, HOLD_STARTED_NOTIFY_GAP = HOLD_STARTED_NOTIFY_GAP, OUTPOST_CHAT_GAP = OUTPOST_CHAT_GAP, lastOutpostLeftChatAt = lastOutpostLeftChatAt, lastOutpostBackChatAt = lastOutpostBackChatAt, lastOutpostContestedChatAt = lastOutpostContestedChatAt, outpostDefenseAlerted = outpostDefenseAlerted, lastOutpostDefenseEnemyAt = lastOutpostDefenseEnemyAt, OUTPOST_DEFENSE_REARM_SECONDS = OUTPOST_DEFENSE_REARM_SECONDS, OUTPOST_CONTESTED_CHAT_GAP = OUTPOST_CONTESTED_CHAT_GAP, OUTPOST_SCAN_CACHE_SECONDS = OUTPOST_SCAN_CACHE_SECONDS, lastMarkDirtyHoldSec = lastMarkDirtyHoldSec, outpostScanCache = outpostScanCache, outpostScanCountedFriendly = outpostScanCountedFriendly, outpostScanCountedEnemy = outpostScanCountedEnemy, outpostScanCountedGroupUnit = outpostScanCountedGroupUnit, outpostScanAuraResultByGUID = outpostScanAuraResultByGUID, outpostUnitTokens = outpostUnitTokens, presentedFlags = presentedFlags, presentUntil = presentUntil, pendingOutpostLeftChat = pendingOutpostLeftChat, announcedOutpostLeft = announcedOutpostLeft, pausedOnSquare = pausedOnSquare, keepShortTold = keepShortTold, lastKeepShortChatAt = lastKeepShortChatAt } end

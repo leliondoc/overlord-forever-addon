@@ -964,9 +964,12 @@ function Overlord.Sync:AuthorizeOutpostClaim(siteKey, guild, faction, claimTs, c
         and lb:IsOutpostClaimAccepted(siteKey, guild, faction, claimTs, capturer, pool) then
         return true, "known", capturer
     end
-    -- An event of this second already credited to another character is never
-    -- re-attributed; the ledger keeps the first capturer it accepted.
-    if lb and lb.HasOutpostEvent and lb:HasOutpostEvent(siteKey, guild, faction, claimTs, pool) then
+    -- An event of this second already credited to another character is re-attributed
+    -- only to the signature that wins the take (2.8.3: the smaller name, the same on
+    -- every client whatever the order of arrival); otherwise the ledger keeps it.
+    if lb and lb.HasOutpostEvent and lb:HasOutpostEvent(siteKey, guild, faction, claimTs, pool)
+        and not (lb.OutpostClaimWinsTake
+            and lb:OutpostClaimWinsTake(siteKey, guild, faction, claimTs, capturer, pool)) then
         return false, "event-owned"
     end
     -- By content, on every path: a character captures at most once per contract,
@@ -1722,8 +1725,19 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
         -- The assault we observed ended and its assailant put back the tenant we
         -- already knew: nothing to judge, our own knowledge comes back. Only the
         -- assailant himself (or anyone once the assault went quiet) may say so.
-        if MayRestoreObservedAssault(siteKey, stLocal, sender)
-            and Overlord.Outpost:RestorePreviousTenant(siteKey, stLocal, guild, remoteFac, heldCaptureTs, remoteTs) then
+        -- (2.8.3: a co-holder's own signature of that take names it as the ledger keeps it.)
+        local restoreTs = heldCaptureTs
+        local mayRestore = MayRestoreObservedAssault(siteKey, stLocal, sender)
+        if mayRestore and stLocal and guild ~= ""
+            and guild == Overlord.Outpost:SanitizeGuildName(stLocal.previousOwnerGuild or "")
+            and remoteFac == stLocal.previousOwnerFaction then
+            local lbTake = Overlord.Leaderboard
+            local takeTs = lbTake and lbTake.GetOutpostTakeWinner
+                and lbTake:GetOutpostTakeWinner(siteKey, guild, remoteFac, heldCaptureTs, remotePool) or nil
+            if takeTs then restoreTs = math.min(takeTs, ClaimServerNow() + 5) end
+        end
+        if mayRestore and Overlord.Outpost:RestorePreviousTenant(siteKey, stLocal, guild, remoteFac, restoreTs, remoteTs) then
+            if Overlord.Outpost.AlignHeldToLedgerTake then Overlord.Outpost:AlignHeldToLedgerTake(siteKey) end
             MaybeResetOutpostDefenderAlert(siteKey, stLocal)
             MaybeResetOutpostAssaultAlert(siteKey, stLocal)
             return
@@ -1766,6 +1780,7 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
             and Overlord.Outpost:SanitizeGuildName(stLocal.previousOwnerGuild or "") ~= "" then
             if MayRestoreObservedAssault(siteKey, stLocal, sender)
                 and Overlord.Outpost:RestorePreviousTenant(siteKey, stLocal, nil, nil, nil, remoteTs) then
+                if Overlord.Outpost.AlignHeldToLedgerTake then Overlord.Outpost:AlignHeldToLedgerTake(siteKey) end
                 MaybeResetOutpostDefenderAlert(siteKey, stLocal)
                 MaybeResetOutpostAssaultAlert(siteKey, stLocal)
             end
@@ -1817,7 +1832,13 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
             remote.previousExpiresAt = math.floor(tonumber(stLocal.previousExpiresAt) or 0)
         elseif remote.previousOwnerGuild ~= "" then
             local lb = Overlord.Leaderboard
-            if not (lb and lb.HasOutpostEvent and lb:HasOutpostEvent(siteKey, remote.previousOwnerGuild,
+            -- (2.8.3) The assailant's map may name the take's other signature: the one we keep counts.
+            local prevTake = lb and lb.GetOutpostTakeWinner
+                and lb:GetOutpostTakeWinner(siteKey, remote.previousOwnerGuild,
+                    remote.previousOwnerFaction, remote.previousClaimedAt, remotePool) or nil
+            if prevTake then
+                remote.previousClaimedAt = math.min(prevTake, ClaimServerNow() + 5)
+            elseif not (lb and lb.HasOutpostEvent and lb:HasOutpostEvent(siteKey, remote.previousOwnerGuild,
                 remote.previousOwnerFaction, remote.previousClaimedAt, remotePool)) then
                 remote.previousOwnerGuild, remote.previousOwnerFaction = "", nil
                 remote.previousClaimedAt, remote.previousExpiresAt = 0, 0
@@ -1838,6 +1859,19 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
     if status == "held" and guild ~= "" and lb and lb.RecordOutpostCapture then
         heldNewEvent, heldTenantChanged = lb:RecordOutpostCapture(
             siteKey, guild, remoteFac, heldCaptureTs, remotePool, relayCapturer)
+        -- (2.8.3) The row is merged as the take the ledger keeps (a co-holder's later
+        -- signature is that take, not a newer capture): a repeat of it then changes nothing.
+        local takeTs, takeCapturer = nil, nil
+        -- (O(1) for the kept signature itself, the routine heartbeat.)
+        if lb.GetOutpostTakeWinner and lb.GetOutpostEventCapturer
+            and lb:GetOutpostEventCapturer(siteKey, guild, remoteFac, heldCaptureTs, remotePool) ~= relayCapturer then
+            takeTs, takeCapturer = lb:GetOutpostTakeWinner(siteKey, guild, remoteFac, heldCaptureTs, remotePool)
+        end
+        if takeTs and (takeTs ~= heldCaptureTs or takeCapturer ~= relayCapturer) then
+            heldCaptureTs, relayCapturer = takeTs, takeCapturer
+            mapClaimedAt = math.min(takeTs, ClaimServerNow() + 5)
+            remote.claimedAt, remote.opRelayCapturerName = mapClaimedAt, takeCapturer
+        end
     end
     -- (2.5.3, usual audit) Never over our own hold, nor over a live assault by the other
     -- faction: a "held" of the besieged side, freshly dated, would end that assault on every
@@ -1980,9 +2014,14 @@ function Overlord.Sync:OnReceiveOutpostCapture(payload, sender, sourceChannel)
             siteKey, guild, fac, remoteTs, remotePool, capturer)
         leaderboardChanged = newEvent or tenantChanged
     end
-    -- The map names the capturer the ledger kept for this event (the first accepted).
-    local keptCapturer = lb and lb.GetOutpostEventCapturer
-        and lb:GetOutpostEventCapturer(siteKey, guild, fac, remoteTs, remotePool) or capturer
+    -- The map names the take as the ledger keeps it (2.8.3: co-holders each sign the same
+    -- take; one second and one capturer for it, the same on every client).
+    local takeTs, keptCapturer = nil, nil
+    if lb and lb.GetOutpostTakeWinner and lb.GetOutpostEventCapturer
+        and lb:GetOutpostEventCapturer(siteKey, guild, fac, remoteTs, remotePool) ~= capturer then
+        takeTs, keptCapturer = lb:GetOutpostTakeWinner(siteKey, guild, fac, remoteTs, remotePool)
+    end
+    if not takeTs then takeTs, keptCapturer = remoteTs, capturer end
     local objective = Overlord.OutpostSites[siteKey]
     if objective and objective.id and self.CanCreditDirectCapture
         and self:CanCreditDirectCapture(sender, capturer, objective.id, fac)
@@ -1992,12 +2031,13 @@ function Overlord.Sync:OnReceiveOutpostCapture(payload, sender, sourceChannel)
         lb:CreditPlayerObjectiveCapture(capturer, objective.id, fac, remoteTs, true, classToken)
     end
     -- The ledger keeps the written second; the map never runs ahead of the clock.
-    local mapTs = math.min(remoteTs, ClaimServerNow() + 5)
+    local mapTs = math.min(takeTs, ClaimServerNow() + 5)
     local captureAccepted = ShouldAcceptOutpostCapture(siteKey, guild, fac, mapTs)
     local stEarly = Overlord.Outpost:GetState(siteKey)
     if not captureAccepted or (stEarly and stEarly.status == "held"
         and Overlord.Outpost:SanitizeGuildName(stEarly.ownerGuild or "") == guild
         and stEarly.ownerFaction == fac and NormalizePoolTag(stEarly.pool) == remotePool) then
+        if Overlord.Outpost.AlignHeldToLedgerTake then Overlord.Outpost:AlignHeldToLedgerTake(siteKey) end
         if leaderboardChanged and Overlord.LeaderboardUI
             and Overlord.LeaderboardUI.RefreshIfVisible then
             Overlord.LeaderboardUI:RefreshIfVisible()

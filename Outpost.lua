@@ -1512,6 +1512,53 @@ function Overlord.Outpost:AdoptLedgerTenant(siteKey, st, remote)
     return true
 end
 
+-- (2.8.3) A held site names its take as the ledger keeps it: co-holders who finished the
+-- capture together each signed it, and the ledger keeps one signature per take (the
+-- earliest, then the smallest name). The map takes that second and that capturer, so
+-- every map shows the same; local only, never a packet. An assault under way keeps the
+-- tenant it besieges the same way (previousClaimedAt): a release gives back the kept take.
+local alignMisses = setmetatable({}, { __mode = "k" })
+function Overlord.Outpost:AlignHeldToLedgerTake(siteKey)
+    local lb = Overlord.Leaderboard
+    if not Overlord.OutpostSites[siteKey] or not lb or not lb.GetOutpostTakeWinner then return false end
+    local st = self:GetState(siteKey)
+    if not st then return false end
+    local besieged = st.status == "in_progress"
+    if st.status ~= "held" and not besieged then return false end
+    local guild = sanitizeGuildName((besieged and st.previousOwnerGuild or st.ownerGuild) or "")
+    local faction = besieged and st.previousOwnerFaction or st.ownerFaction
+    local pool = besieged and normalizeOutpostPoolTag(st.previousOwnerPool) or st.pool
+    if pool == "" then pool = st.pool end
+    local claimedAt = math.floor(tonumber(besieged and st.previousClaimedAt or st.claimedAt) or 0)
+    if guild == "" or claimedAt <= 0 then return false end
+    local named = st.heldCapturerGuild == guild and st.heldCapturerName or nil
+    -- The usual case, in O(1) on every held heartbeat: the ledger keeps the map's own
+    -- signature (a kept event has no rival left: the ledger drops them as they come).
+    if named and lb.GetOutpostEventCapturer
+        and lb:GetOutpostEventCapturer(siteKey, guild, faction, claimedAt, pool) == named then
+        return false
+    end
+    -- A take the ledger does not hold (refused at its caps): looked for once per ledger change.
+    local revision = tonumber(lb._outpostLedgerRevision) or 0
+    local miss = alignMisses[st]
+    if miss and miss.revision == revision and miss.claimedAt == claimedAt and miss.guild == guild then
+        return false
+    end
+    local ts, capturer = lb:GetOutpostTakeWinner(siteKey, guild, faction, claimedAt, pool)
+    if not ts then
+        alignMisses[st] = { revision = revision, claimedAt = claimedAt, guild = guild }
+        return false
+    end
+    local mapTs = math.min(ts, (Overlord.ServerNow and Overlord.ServerNow() or time()) + 5)
+    if mapTs == claimedAt and named == capturer then return false end
+    if besieged then st.previousClaimedAt = mapTs else st.claimedAt = mapTs end
+    st.heldCapturerName, st.heldCapturerGuild = capturer, guild
+    self:SaveOutposts()
+    self:MarkDirty()
+    self:RefreshOutpostPresentation(siteKey)
+    return true
+end
+
 function Overlord.Outpost:ApplyRemoteState(siteKey, remote, fromSync)
     local st = self:GetState(siteKey)
     if not st or not remote then return end

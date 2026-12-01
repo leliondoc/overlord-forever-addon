@@ -7,7 +7,9 @@
 --    began first goes on: ours waits, on hold, while the only thing that breaks its chain is a
 --    capture that began after it (ChainHeldByYoungerWaves). It is cancelled as before when that
 --    capture began first, or once it succeeds. Which one began first is read from the waves' ids
---    (CaptureLease WaveBeganAt: the server's second), the same on both clients.
+--    (CaptureLease WaveBeganAt: the server's second), the same on both clients. 2.8.3: a siege
+--    (an enemy capital) is not cancelled when that point is taken: it waits RETAKE_WAIT seconds
+--    for the point to be retaken, then goes on where it stood.
 --
 -- 2. Defenders a capturer cannot see. A capture is pushed back by the defenders its capturer sees
 --    (enemy nameplates, ZoneControl ScanNearbyPlayers). On Forever the same point exists on
@@ -45,7 +47,7 @@ Defense.TTL, Defense.GAP, Defense.LOCK, Defense.MAX_COUNT = 45, 30, 120, 40
 Defense.FIRST_WAIT, Defense.SPREAD, Defense.SPEAKERS = 1.5, 6, 3
 Defense.NOTICE_GAP, Defense.MUTE_SEC, Defense.SETTLE = 300, 165, 30
 Defense.HANDOVER = 10
-Defense.stats = { said = 0, heard = 0, applied = 0, held = 0, frozen = 0, told = 0 }
+Defense.stats = { said = 0, heard = 0, applied = 0, held = 0, frozen = 0, told = 0, heldTaken = 0 }
 
 local held = {}      -- capturer: zone id -> { count, at, seen }
 local locks = {}     -- capturer: zone id -> { untilAt, layer }
@@ -350,26 +352,90 @@ local function chainPoints(zone, faction)
     return points
 end
 
--- Zones:_DoUpdateAvailableZones, for a capture of ours whose chain is broken: true when every
--- point that breaks it is a point of ours under a capture of the other faction that began after
--- ours. Then that capture is the one that should not have started: ours waits for its end.
-function Defense:ChainHeldByYoungerWaves(zone)
-    local mine = Overlord.PlayerFaction
-    if not zone or not mine or not zone.holdAuthorityLocal or zone.owner ~= mine
-        or zone.status ~= "in_progress" then return false end
-    local ownStart, points = ownWaveStart(zone), chainPoints(zone, mine)
-    if not ownStart or not points then return false end
-    local blocker
+-- 2.8.3: the younger side. Kaelith (2026-12-01): sieges of Splintertree cancelled by a back point
+-- taken from another layer. On 2.8.2 the back-capper's own chain already stops him once his client
+-- knows of the siege (his chain to that point goes through the besieged capital), with the line
+-- "prerequisites lost". A back-capper who has not heard of the siege within his two minutes (the
+-- news crosses the factions through Battle.net bridges, a siege is told again about once a minute)
+-- or who runs an older version still takes the point: the siege then waits for it to be retaken
+-- (chainHold, RETAKE_WAIT) instead of being cancelled. Nothing is locked or stopped on his side by
+-- a capture heard of the other faction: one forged capture could close points for everybody.
+
+-- 2.8.3: how long a capture of ours stays on hold after a point of its chain was TAKEN by the other
+-- faction after it began (counted from the first such point taken). Only for a siege (a hold of
+-- TAKEN_MIN_HOLD seconds or more: a capital): only a siege is told again while it runs, so the other
+-- faction still sees it; an ordinary capture of two minutes is over before that helps.
+-- HOLD_TAKEN_ON false = 2.8.2 (cancelled at once). RETAKE_GRACE: when every such point is being
+-- retaken at the end of the wait, that long more (a retake begun in time ends in time).
+Defense.RETAKE_WAIT, Defense.TAKEN_MIN_HOLD, Defense.HOLD_TAKEN_ON = 300, 300, true
+Defense.RETAKE_GRACE = 150
+
+-- Taken by the other faction after a capture begun at `start` (it was ours then: a capture only
+-- begins over a whole chain), or being retaken by us since (then true second). Its date is the
+-- server's, the same on every client.
+local function takenBehind(point, mine, start)
+    local taken = tonumber(point.capturedTime)
+    if not taken or taken <= start then return nil end
+    if point.status == "in_progress" then
+        if point.owner == mine and point.previousOwner and point.previousOwner ~= mine then return taken, true end
+        return nil
+    end
+    if point.owner and point.owner ~= mine then return taken, false end
+    return nil
+end
+
+-- Is the wait still running, the first point taken at `firstTaken` (every one being retaken or not)?
+local function retakeWaitRuns(firstTaken, retaking)
+    local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+    return now - firstTaken <= Defense.RETAKE_WAIT + (retaking and Defense.RETAKE_GRACE or 0)
+end
+
+-- What holds a capture of `mine` (begun at `start`) over its broken chain: (true, blocker, takenAt)
+-- when every point that breaks it is either under a capture of the other faction that began after
+-- it, or was taken by them after it began, the first of those less than RETAKE_WAIT seconds ago.
+local function chainHold(zone, start, mine, required)
+    local points = chainPoints(zone, mine)
+    if not points then return false end
+    local siege = Defense.HOLD_TAKEN_ON and (tonumber(required) or 0) >= Defense.TAKEN_MIN_HOLD
+    local blocker, firstTaken, retaking = nil, nil, true
+    -- (The point named when one was taken: a taken one, not retaken yet first, never one only attacked.)
+    local takenPoint, retakenPoint
     for _, point in ipairs(points) do
         if not (point.owner == mine and point.status ~= "in_progress") then
             local remote = enemyWaveOverOurs(point)
             local started = remote and waveBegan(remote.waveId, tonumber(remote.startedTs))
-            if not started or not oursIsFirst(zone, ownStart, point, started) then return false end
+            if started then
+                if not oursIsFirst(zone, start, point, started) then return false end
+            else
+                local taken, being
+                if siege then taken, being = takenBehind(point, mine, start) end
+                if not taken then return false end
+                firstTaken = math.min(firstTaken or taken, taken)
+                retaking = retaking and being
+                if being then retakenPoint = retakenPoint or point else takenPoint = takenPoint or point end
+            end
             blocker = blocker or point
         end
     end
     if not blocker then return false end
-    return true, blocker
+    if firstTaken and not retakeWaitRuns(firstTaken, retaking) then return false end
+    return true, firstTaken and (takenPoint or retakenPoint) or blocker, firstTaken
+end
+
+-- Zones:_DoUpdateAvailableZones, for a capture of ours whose chain is broken: true when every
+-- point that breaks it is a point of ours under a capture of the other faction that began after
+-- ours: that capture is the one that should not have started, ours waits for its end. 2.8.3: or a
+-- point the other faction TOOK after ours began (Kaelith, 2026-12-01: a back point taken from
+-- another layer, by a player who never heard of the siege, cancelled every siege of Splintertree
+-- at once). Ours then waits RETAKE_WAIT seconds, its time kept, for the point to be ours again;
+-- it never completes over a broken chain (ZoneControl looks at the map before completing).
+function Defense:ChainHeldByYoungerWaves(zone)
+    local mine = Overlord.PlayerFaction
+    if not zone or not mine or not zone.holdAuthorityLocal or zone.owner ~= mine
+        or zone.status ~= "in_progress" then return false end
+    local ownStart = ownWaveStart(zone)
+    if not ownStart then return false end
+    return chainHold(zone, ownStart, mine, zone.holdTimeRequired)
 end
 
 -- SyncAux RequestPrereqMismatchCatchup: a capture by `owner` (the other faction) whose chain our
@@ -380,32 +446,108 @@ function Defense:ChainBrokenOnlyByOurWaves(zone, owner)
     if not zone or not mine or not owner or owner == mine then return false end
     local points = chainPoints(zone, owner)
     if not points then return false end
-    local ours = false
+    -- 2.8.3: or points we took after it began, while its client waits for them to be retaken (the
+    -- same wait: past it, that capture is cancelled there and our map may miss something).
+    local remote = zone._remoteCaptureLease
+    local required = remote and math.max(tonumber(remote.effectiveRequired) or 0, tonumber(zone.holdTimeRequired) or 0) or 0
+    local began = remote and remote.owner == owner and self.HOLD_TAKEN_ON and required >= self.TAKEN_MIN_HOLD
+        and waveBegan(remote.waveId, tonumber(remote.startedTs)) or nil
+    local ours, firstTaken, retaking = false, nil, true
     for _, point in ipairs(points) do
         if not (point.owner == owner and point.status ~= "in_progress") then
-            if not (point.status == "in_progress" and point.owner == mine) then return false end
+            if not (point.status == "in_progress" and point.owner == mine) then
+                local taken, being
+                if began then taken, being = takenBehind(point, owner, began) end
+                if not taken then return false end
+                firstTaken = math.min(firstTaken or taken, taken)
+                retaking = retaking and being
+            end
             ours = true
         end
     end
+    if firstTaken and not retakeWaitRuns(firstTaken, retaking) then return false end
     return ours
 end
 
--- Zones: our capture now waits (true) or not (false). Says it once.
-function Defense:SetFrozen(zone, frozen, blocker)
+-- Zones:GetObserverHoldTimeElapsed (the timer shown, called at every refresh): a capture of our
+-- faction we only follow, on hold on its capturer's client by the same rule. Between two words its
+-- timer was run on by the clock and jumped back at the next one (Kaelith, 2026-12-01: "timers
+-- resetting with no explanation"); on hold it shows the time last told. Looked at once a second.
+local followedHold = setmetatable({}, { __mode = "k" })
+function Defense:FollowedOnHold(zone)
+    local mine = Overlord.PlayerFaction
+    local remote = zone and not Overlord.InstanceSuspended and zone._remoteCaptureLease
+    if not remote or zone.holdAuthorityLocal or zone.status ~= "in_progress" or zone.owner ~= mine
+        or remote.owner ~= mine then return false end
+    local now = GetTime()
+    local row = followedHold[zone]
+    if row and row.wave == remote.waveId and now - row.at < 1 then return row.held end
+    local start = waveBegan(remote.waveId, tonumber(remote.startedTs))
+    local held, blocker, taken = false, nil, nil
+    if start then
+        held, blocker, taken = chainHold(zone, start, mine,
+            math.max(tonumber(remote.effectiveRequired) or 0, tonumber(zone.holdTimeRequired) or 0))
+        held = held == true
+    end
+    if row then
+        row.wave, row.at, row.held, row.blocker, row.taken = remote.waveId, now, held, blocker, taken
+    else
+        followedHold[zone] = { wave = remote.waveId, at = now, held = held, blocker = blocker, taken = taken }
+    end
+    return held
+end
+
+-- ZoneControl, a capture of our group we only follow: is it on hold on its capturer's client? The
+-- capturer is told; the others saw their timer stop with no word (Kaelith, 2026-12-01). Same rule
+-- read on our own map (FollowedOnHold's answer of this second), said once per NOTICE_GAP.
+function Defense:NoteFollowedHold(zone)
+    if not self:FollowedOnHold(zone) then return false end
+    local row = followedHold[zone]
+    return self:SayHold(zone, row and row.blocker, row and row.taken)
+end
+
+-- The chat line of a capture on hold (its capturer, or a member who follows it): under attack, or
+-- taken behind it (then where and how long). Once per NOTICE_GAP for each of the two.
+function Defense:SayHold(zone, blocker, taken)
+    local L = Overlord.L or {}
+    local name = blocker and (blocker.name or blocker.id) or "?"
+    if taken then
+        if not noticeDue("retake", zone) then return false end
+        -- (What is left of the wait, counted from the point taken: the news may come late, a member
+        -- may step on the point late. Without the grace, which only a retake begun in time gets.)
+        local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+        local left = self.RETAKE_WAIT - math.max(0, now - (tonumber(taken) or now))
+        return notice("retake", zone, string.format(
+            L.CAPTURE_ON_HOLD_RETAKE or "%s: capture on hold, %s was taken behind it. Retake it within %d min and it resumes where it stood.",
+            zone.name or zone.id, name, math.max(1, math.ceil(left / 60))))
+    end
+    if not noticeDue("frozen", zone) then return false end
+    return notice("frozen", zone, string.format(
+        L.CAPTURE_ON_HOLD or "%s: capture on hold while %s is under attack. It resumes if that attack fails.",
+        zone.name or zone.id, name))
+end
+
+-- Zones: our capture now waits (true) or not (false). Said once per wave and kind of hold.
+function Defense:SetFrozen(zone, frozen, blocker, taken)
     if not zone then return end
     if not frozen then
-        zone._chainFrozen, zone._chainSettleUntil = nil, nil
+        zone._chainFrozen, zone._chainSettleUntil, zone._chainFrozenTold = nil, nil, nil
         return
     end
     -- (Kept per wave: a mark left by an earlier capture of the point is not this one's.)
     local wave = zone._localCaptureWaveId or true
+    local kind = taken and "taken" or "attack"
     if zone._chainFrozen ~= wave then
-        zone._chainFrozen, zone._chainSettleUntil = wave, nil
+        zone._chainFrozen, zone._chainSettleUntil, zone._chainFrozenTold = wave, nil, nil
         self.stats.frozen = self.stats.frozen + 1
-        local L = Overlord.L or {}
-        notice("frozen", zone, string.format(
-            L.CAPTURE_ON_HOLD or "%s: capture on hold while %s is under attack. It resumes if that attack fails.",
-            zone.name or zone.id, blocker and (blocker.name or blocker.id) or "?"))
+    end
+    if zone._chainFrozenTold ~= kind then
+        zone._chainFrozenTold = kind
+        if taken and zone._chainHeldTakenWave ~= wave then
+            zone._chainHeldTakenWave = wave
+            self.stats.heldTaken = (self.stats.heldTaken or 0) + 1
+        end
+        self:SayHold(zone, blocker, taken)
     end
 end
 
@@ -425,7 +567,7 @@ end
 function Defense:IsFrozen(zone)
     if not zone or not zone._chainFrozen then return false end
     if zone._chainFrozen ~= (zone._localCaptureWaveId or true) then
-        zone._chainFrozen, zone._chainSettleUntil = nil, nil
+        zone._chainFrozen, zone._chainSettleUntil, zone._chainFrozenTold = nil, nil, nil
         return false
     end
     if self:ChainHeldByYoungerWaves(zone) then
@@ -441,7 +583,7 @@ function Defense:IsFrozen(zone)
         if sync and sync.SendSyncRequest then pcall(sync.SendSyncRequest, sync, { criticalChannel = true }) end
     end
     if zone._chainSettleUntil and now < zone._chainSettleUntil then return true end
-    zone._chainFrozen, zone._chainSettleUntil = nil, nil
+    zone._chainFrozen, zone._chainSettleUntil, zone._chainFrozenTold = nil, nil, nil
     if Overlord.Zones and Overlord.Zones.UpdateAvailableZones then Overlord.Zones:UpdateAvailableZones() end
     return true
 end
@@ -454,10 +596,11 @@ function Defense:GetDiagnostics()
     local lease = Overlord.CaptureLease
     local l = lease and lease.stats or {}
     return string.format("Captures since login: %d put on hold (a point they need attacked after they began), "
+        .. "%d of them kept on hold after that point was taken (waiting for it to be retaken), "
         .. "%d of ours given to the first capture of the point (one timer), %d carried on by us after the capturer left, "
         .. "%d of ours carried on by a group mate%s; told %d times of an attacker we cannot see (another layer); "
         .. "unseen defenders %s: %d reports said, %d heard, %d counted, %d captures held back.",
-        s.frozen, tonumber(l.yielded) or 0, tonumber(l.relieved) or 0, tonumber(l.handedOn) or 0,
+        s.frozen, s.heldTaken, tonumber(l.yielded) or 0, tonumber(l.relieved) or 0, tonumber(l.handedOn) or 0,
         (lease and lease.RELIEF_ON == false) and " (carrying on switched off)" or "",
         s.told, self.HOLDS_CAPTURES and "counted" or "not counted (switch off)",
         s.said, s.heard, s.applied, s.held)
@@ -466,6 +609,7 @@ end
 function Defense:_Reset()
     held, locks, said, muted, noticeAt = {}, {}, {}, {}, {}
     for key in pairs(self.stats) do self.stats[key] = 0 end
+    for zone in pairs(followedHold) do followedHold[zone] = nil end
 end
 
 function Defense._Peek()

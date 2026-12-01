@@ -83,6 +83,9 @@ local sent = {}
 for _, method in ipairs({ "Send", "SendToChannel", "BroadcastToRelay" }) do
     sync[method] = function(_, kind, data) sent[#sent + 1] = { kind, data }; return true end
 end
+-- (These flows are one player's: the 2.8.3 keep minimum is tested at the end of this file.)
+assert(control.KEEP_MIN_PLAYERS == 5, "keep minimum is not 5")
+control.KEEP_MIN_PLAYERS = 1
 -- First capture outside any former siege window.
 control:StartHold("badlands", st, site)
 assert(st.status == "in_progress" and st.holdTimeRequired == 600)
@@ -129,6 +132,7 @@ now = now + 86401
 op:TickMaintenance()
 assert(st.status == "held" and st.ownerGuild == "Fortress Guild", "Shared permanent ownership rule changed")
 assert(lb:GetOutpostCaptureCountRow("badlands", "Fortress Guild", "global").count == 1)
+control.KEEP_MIN_PLAYERS = 5
 print("Fortresses: shared capture/decay/ownership, reload, ranking separation, icons, migration and OP/OC wire OK")
 
 -- A fresh observer receives the very same OP/LO wire from the capturer himself,
@@ -287,3 +291,151 @@ do
     op:ResetOutpostsForCampaign()
 end
 print("Outpost guild mates: the second to finish takes the first one's signed capture")
+
+-- 2.8.3: a keep is taken by at least KEEP_MIN_PLAYERS (5) players of our faction on its square.
+-- Fewer: no start (and the chat says how many are needed and how many are counted); a capture
+-- under way falls back while short, on the square, without the "left" line; it never completes
+-- short-handed and ends at zero. Raid mates are counted by their map position.
+do
+    op:ResetOutpostsForCampaign()
+    assert(control.KEEP_MIN_PLAYERS == 5)
+    guild, faction, Overlord.PlayerFaction = "Raid Guild", "Alliance", "Alliance"
+    local site, st = gk:GetSite("badlands"), op:GetState("badlands")
+    local L = Overlord.L
+    -- The line exists in all 7 languages with its three slots (keep, needed, counted), in order;
+    -- the tutorial says 5 in all 7.
+    local english, lines = nil, 0
+    for _, f in ipairs({ "Locales.lua", "Locales_ptBR.lua", "Locales_zhCN.lua" }) do
+        local s = io.open(f, "rb"):read("*a")
+        for v in s:gmatch('\nL%.FORTRESS_NEEDS_PLAYERS%s*=%s*"([^"]*)"') do
+            lines = lines + 1
+            english = english or v
+            local slots = {}
+            for slot in v:gmatch("%%(.)") do slots[#slots + 1] = slot end
+            assert(table.concat(slots) == "sdd", f .. ": keep line slots: " .. v)
+        end
+    end
+    assert(lines == 7, "keep line in " .. lines .. " languages")
+    local guide = io.open("GuideLocales.lua", "rb"):read("*a")
+    local bodies = 0
+    for body in guide:gmatch('GUIDE_GUILD_KEEP_BODY = "([^"]*)"') do
+        bodies = bodies + 1
+        local bullet = body:match("\\n%- [^\\]*\\n(%- [^\\]*)")
+        assert(bullet and bullet:find("5", 1, true), "tutorial keep bullet without 5: " .. tostring(bullet))
+        local slots = {}
+        for slot in body:gmatch("%%(.)") do slots[#slots + 1] = slot end
+        assert(table.concat(slots) == "sd", "tutorial keep body slots changed")
+    end
+    assert(bodies == 7, "tutorial keep body in " .. bodies .. " languages")
+    L.FORTRESS_NEEDS_PLAYERS = L.FORTRESS_NEEDS_PLAYERS or english
+    local mates, said = 0, {}
+    local saved = { IsInRaid = IsInRaid, UnitExists = UnitExists, UnitIsUnit = UnitIsUnit, UnitGUID = UnitGUID,
+        UnitIsConnected = UnitIsConnected, UnitInPhase = UnitInPhase, print = Overlord.PrintNotification,
+        GetZone = Overlord.Fronts.GetZone }
+    -- (No front in this harness: the keep is a standalone open-world site.)
+    Overlord.Fronts.GetZone = function() return nil end
+    local function mateIndex(u) return tonumber(type(u) == "string" and u:match("^raid(%d+)$") or nil) end
+    IsInRaid = function() return mates > 0 end
+    UnitExists = function(u) if u == "player" then return true end local i = mateIndex(u) return i ~= nil and i <= mates end
+    UnitIsUnit = function(a, b) return a == b end
+    UnitGUID = function(u) if u == "player" then return "Player-1-TEST" end local i = mateIndex(u) return i and ("Player-1-MATE" .. i) or nil end
+    UnitIsConnected = function() return true end
+    UnitInPhase = function() return true end
+    Overlord.PrintNotification = function(_, msg) said[#said + 1] = msg end
+    local function count(fmtKey)
+        local head = assert(L[fmtKey]:match("^%%s(.-)%%d"), "unexpected " .. fmtKey)
+        local n = 0
+        for _, m in ipairs(said) do if m:find(head, 1, true) then n = n + 1 end end
+        return n
+    end
+    local function step(dt) now = now + dt; control:Update(dt) end
+    -- 4 of us (3 mates): no start, one line naming 5 and 4.
+    mates = 3
+    step(3)
+    assert(st.status ~= "in_progress" and not st.isHolding, "a keep started with 4 players")
+    local want = string.format(L.FORTRESS_NEEDS_PLAYERS, op:GetDisplayName(site), 5, 4)
+    local found = false
+    for _, m in ipairs(said) do if m:find(want, 1, true) then found = true end end
+    assert(found, "the keep line does not say 5 needed, 4 counted")
+    for _ = 1, 30 do step(3) end
+    assert(st.status ~= "in_progress" and count("FORTRESS_NEEDS_PLAYERS") == 1,
+        "the keep line repeats while short-handed: " .. count("FORTRESS_NEEDS_PLAYERS"))
+    -- 5 of us: it starts and rises.
+    mates = 4
+    step(3)
+    assert(st.status == "in_progress" and st.isHolding and st.holdAuthorityLocal, "a keep did not start with 5")
+    for _ = 1, 33 do step(3) end
+    local high = st.holdTimeElapsed
+    assert(high >= 90 and not st.isPaused, "a keep with 5 did not progress: " .. tostring(high))
+    -- Down to 4: it falls back, on the square, with its heartbeat; no "left" line.
+    mates, sent = 3, {}
+    for _ = 1, 10 do step(3) end
+    assert(st.status == "in_progress" and st.isPaused and st.holdTimeElapsed < high,
+        "a short-handed keep did not fall back")
+    assert(high - st.holdTimeElapsed <= 31, "a short-handed keep fell faster than 1 s/s")
+    local beat = false
+    for _, message in ipairs(sent) do if message[1] == "OP" then beat = true end end
+    assert(beat, "a falling keep stopped its heartbeat")
+    if L.LEFT_ZONE then
+        local leftHead = L.LEFT_ZONE:match("^%%s(.-)%%") or L.LEFT_ZONE:sub(4, 20)
+        for _, m in ipairs(said) do assert(not m:find(leftHead, 1, true), "short-handed keep said 'left': " .. m) end
+    end
+    assert(count("FORTRESS_NEEDS_PLAYERS") == 2, "the keep line was not said on falling short")
+    -- Back to 5: it resumes from where it fell.
+    local low = st.holdTimeElapsed
+    mates = 4
+    step(3); step(3)
+    assert(not st.isPaused and st.holdTimeElapsed > low, "a keep back to 5 did not resume")
+    -- Short at the very end: it never completes with 4.
+    st.holdTimeElapsed = st.holdTimeRequired - 1
+    mates = 3
+    for _ = 1, 3 do step(3) end
+    assert(st.status == "in_progress" and st.holdTimeElapsed < st.holdTimeRequired, "a keep completed with 4")
+    -- Short until zero: the capture is lost.
+    st.holdTimeElapsed = 5
+    for _ = 1, 4 do step(3) end
+    assert(st.status ~= "in_progress" and not st.isHolding, "a short-handed keep never ended")
+    -- With 5 to the end: taken.
+    mates = 4
+    step(3)
+    assert(st.status == "in_progress", "a keep did not restart with 5")
+    for _ = 1, 210 do step(3) end
+    assert(st.status == "held" and st.ownerGuild == "Raid Guild", "a keep held by 5 was not taken: " .. tostring(st.status))
+    -- A guild mate outside the group (he counts himself alone) on the keep while the group holds it:
+    -- he stays an observer of the group's hold (resumed, he would fall back alone, refuse the
+    -- group's heartbeats and send a release). Counting 5, he resumes it as before.
+    op:ResetOutpostsForCampaign()
+    st = op:GetState("badlands") -- (the reset makes new state tables)
+    local function groupHold()
+        st.status, st.ownerGuild, st.ownerFaction, st.pool = "in_progress", "Raid Guild", "Alliance", "global"
+        st.holdAuthorityLocal, st.isHolding, st.isPaused, st.isContested = false, false, false, false
+        st.holdTimeElapsed, st.holdTimeRequired, st.updatedAt = 100, 600, now
+    end
+    mates, sent = 0, {}
+    groupHold()
+    for _ = 1, 3 do step(3); st.updatedAt = now end
+    assert(st.status == "in_progress" and not st.isHolding and not st.holdAuthorityLocal,
+        "a mate counted alone took over the group's keep hold")
+    assert(st.holdTimeElapsed == 100, "a mate counted alone changed the group's keep hold")
+    for _, message in ipairs(sent) do assert(message[1] ~= "OP", "a mate counted alone sent the keep state") end
+    mates = 4
+    step(3)
+    assert(st.isHolding and st.holdAuthorityLocal and st.holdTimeElapsed >= 100,
+        "a mate counting 5 did not resume the group's keep hold: " .. tostring(st.status) .. " " .. tostring(st.isHolding) .. " " .. tostring(st.holdAuthorityLocal) .. " " .. tostring(st.holdTimeElapsed) .. " " .. tostring(st.ownerGuild))
+    -- Outposts: one player, as before.
+    mates = 0
+    local ost, osite = op:GetState("silverpine"), op:GetSite("silverpine")
+    assert(not osite.isFortress)
+    -- (Our hold as StartHold leaves it: the player stands on the keep's map here.)
+    ost.status, ost.ownerGuild, ost.ownerFaction, ost.pool = "in_progress", "Raid Guild", "Alliance", "global"
+    ost.holdAuthorityLocal, ost.isHolding, ost.isPaused, ost.holdTimeElapsed = true, true, false, 0
+    ost.holdTimeRequired, ost.updatedAt = op:GetDefaultHoldTimeRequired(ost, osite), now
+    now = now + ost.holdTimeRequired
+    control:UpdateHoldTimer("silverpine", ost, osite, ost.holdTimeRequired, true)
+    assert(ost.status == "held", "an outpost no longer completes solo: " .. tostring(ost.status))
+    IsInRaid, UnitExists, UnitIsUnit, UnitGUID = saved.IsInRaid, saved.UnitExists, saved.UnitIsUnit, saved.UnitGUID
+    UnitIsConnected, UnitInPhase, Overlord.PrintNotification = saved.UnitIsConnected, saved.UnitInPhase, saved.print
+    Overlord.Fronts.GetZone = saved.GetZone
+    op:ResetOutpostsForCampaign()
+end
+print("Keep minimum: 5 to start, falls back below 5 on the square, never completes short, told once; outposts solo")

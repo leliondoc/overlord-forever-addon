@@ -3737,7 +3737,14 @@ function Overlord.Sync:RebaseRemoteObserverDisplay(
     local displayHold = tonumber(relayedDisplayHold)
     local displayAt = tonumber(relayedDisplayAt)
     local projected
-    if displayHold and displayAt and displayHold >= 0 and displayHold <= req
+    -- 2.8.3: a capture of ours on hold on its capturer's client (ZoneDefense): its time does not
+    -- run, so a late copy is not aged (it showed 5 to 10 s ahead, then fell back at the next tick).
+    local defense = Overlord.ZoneDefense
+    if zone.owner == Overlord.PlayerFaction and defense and defense.FollowedOnHold and defense:FollowedOnHold(zone) then
+        projected = math.min(req, raw)
+        -- (As told, also lower: its capturer's time may fall on hold. Not kept above it after.)
+        zone._observerDisplayHold = projected
+    elseif displayHold and displayAt and displayHold >= 0 and displayHold <= req
         and displayAt >= (tonumber(remoteTs) or 0) and displayAt <= now + 5 then
         -- Snapshot SR moderne : reprendre l'affichage deja projete par le relais,
         -- puis ajouter seulement le vrai temps de transport. Aucun double-age.

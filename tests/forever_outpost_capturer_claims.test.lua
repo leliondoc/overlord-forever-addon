@@ -462,7 +462,7 @@ print("Outpost claims: a capturer the ranking learns makes refused claims worth 
 -- ===== (15) long histories are served in slices, whole rows never starve
 resetWorld()
 tick()
-for i = 1, 20 do lb:RecordOutpostCapture("badlands", "Fortress Guild", "Alliance", base - i * 100, "global", third) end
+for i = 1, 20 do lb:RecordOutpostCapture("badlands", "Fortress Guild", "Alliance", base - i * 600, "global", third) end -- (2.8.3: separate takes, more than the keep gap apart)
 lb:RecordOutpostCapture("silverpine", "Night Guild", "Alliance", base - 50, "global", second)
 C_Timer.After = function(_, fn) fn() end
 lb:EnsureOutpostLedgerPrepared(true)
@@ -692,13 +692,23 @@ resetWorld()
 tick(300) -- the capturer of the previous scenarios is paced
 ts = now - 60
 sync:OnReceiveOutpostCapture(ocWire("silverpine", "Fortress Guild", "Alliance", ts, capper), capper .. "-Forever", "CHANNEL")
-know("Aaa Thief", "Fortress Guild")
+-- (2.8.3) A take keeps one signature, the same on every client whatever the order of
+-- arrival: in the same second the smaller name. A larger one never renames it...
+know("Zzz Late", "Fortress Guild")
 tick(5)
-sync:OnReceiveOutpostState(heldWire("silverpine", "Fortress Guild", "Alliance", ts, "Aaa Thief"), "Aaa Thief-Forever", "CHANNEL")
+sync:OnReceiveOutpostState(heldWire("silverpine", "Fortress Guild", "Alliance", ts, "Zzz Late"), "Zzz Late-Forever", "CHANNEL")
 assert(op:GetState("silverpine").heldCapturerName == capper and OverlordDB.outpostTenants.silverpine.capturer == capper
     and lb:GetOutpostCaptureCountRow("silverpine", "Fortress Guild", "global").events[tostring(ts)] == capper,
-    "a capture was re-attributed to another character")
-print("Outpost claims: an event keeps its first capturer")
+    "a capture was re-attributed to a larger name")
+-- ... a smaller one does, on the ledger, the tenant and the map alike, and the count stays one.
+know("Aaa Mate", "Fortress Guild")
+tick(5)
+sync:OnReceiveOutpostState(heldWire("silverpine", "Fortress Guild", "Alliance", ts, "Aaa Mate"), "Aaa Mate-Forever", "CHANNEL")
+local takeRow = lb:GetOutpostCaptureCountRow("silverpine", "Fortress Guild", "global")
+assert(op:GetState("silverpine").heldCapturerName == "Aaa Mate" and OverlordDB.outpostTenants.silverpine.capturer == "Aaa Mate"
+    and takeRow.events[tostring(ts)] == "Aaa Mate" and takeRow.count == 1,
+    "the same take kept a capturer that depends on the order of arrival")
+print("Outpost claims: a take keeps one capturer, the same whatever the order")
 
 -- ===== (26) a claim ahead of the clock never pins the map in the future
 resetWorld()
@@ -1367,5 +1377,230 @@ do
         "the watched assault did not end with its capture: " .. tostring(watched.status))
 end
 print("Outpost claims: a watched assault ends with its assailant's claim, nothing else")
+
+-- ===== (2.8.3) co-holders who finish one take together each sign it: one event, one capturer
+do
+    local gap = lb:GetOutpostSiteGap("silverpine")
+    local names = {}
+    for i, n in ipairs({ "Cosign Alpha", "Cosign Bravo", "Cosign Charlie", "Cosign Delta", "Cosign Echo", "Cosign Fox" }) do
+        know(n, "Pair Guild"); names[i] = n
+    end
+    local A, B = names[1], names[2]
+    local function take(siteKey) return lb:GetOutpostTakeWinner(siteKey, "Pair Guild", "Alliance", now - 100, "global") end
+    local function pace(name, at) return lb:IsOutpostCapturerPaced(name, at, gap) end
+    -- Ledger: the same second, in both orders.
+    for _, order in ipairs({ { B, A }, { A, B } }) do
+        resetWorld(); lb:ResetOutpostLedgerCounters(); tick(gap * 3)
+        local at = now - 100
+        lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", order[1])
+        lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", order[2])
+        local tsKept, kept = take("silverpine")
+        assert(count("silverpine", "Pair Guild") == 1 and tsKept == at and kept == A,
+            "same second: the take kept " .. tostring(kept) .. " x" .. count("silverpine", "Pair Guild"))
+        assert(OverlordDB.outpostTenants.silverpine.capturer == A, "same second: the tenant kept the order of arrival")
+        assert(pace(B, at + 10) and not pace(A, at + 10), "same second: the pace index kept the replaced capturer")
+    end
+    -- Ledger: a few seconds apart, in both orders; the earliest wins and the count stays one.
+    for _, order in ipairs({ { 3, 0 }, { 0, 3 }, { 1, 0 } }) do
+        resetWorld(); lb:ResetOutpostLedgerCounters(); tick(gap * 3)
+        local at = now - 100
+        lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at + order[1], "global", order[1] == 0 and B or A)
+        lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at + order[2], "global", order[2] == 0 and B or A)
+        local row = lb:GetOutpostCaptureCountRow("silverpine", "Pair Guild", "global")
+        local tsKept, kept = take("silverpine")
+        assert(row.count == 1 and tsKept == at and kept == B and row.lastTs == at and row.lastCapturer == B,
+            "seconds apart: kept " .. tostring(kept) .. "@" .. tostring(tsKept) .. " x" .. tostring(row.count))
+        assert(OverlordDB.outpostTenants.silverpine.capturer == B and OverlordDB.outpostTenants.silverpine.claimedAt == at,
+            "seconds apart: the tenant kept the later signature")
+        assert(pace(A, at + order[1] + 10), "seconds apart: the dropped signature still paces its capturer")
+    end
+    -- Two takes farther apart than the gap stay two captures.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(gap * 3)
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", now - 100 - gap, "global", A)
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", now - 100, "global", B)
+    assert(count("silverpine", "Pair Guild") == 2, "two real takes were merged")
+    -- The live finals (OC), the later one heard first: the map follows the take the ledger keeps.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(gap * 3)
+    local at = now - 30
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3]), names[3] .. "-Forever", "CHANNEL")
+    local st = op:GetState("silverpine")
+    assert(st.status == "held" and st.heldCapturerName == names[3], "fixture: the first final was refused")
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at, names[4]), names[4] .. "-Forever", "CHANNEL")
+    assert(st.status == "held" and st.claimedAt == at and st.heldCapturerName == names[4]
+        and count("silverpine", "Pair Guild") == 1, "the map kept the later signature: " .. tostring(st.heldCapturerName))
+    -- A co-holder's held heartbeat with his own (later) signature never renames the map.
+    tick(5)
+    sync:OnReceiveOutpostState(heldWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3], nil, now),
+        names[3] .. "-Forever", "CHANNEL")
+    assert(st.claimedAt == at and st.heldCapturerName == names[4] and count("silverpine", "Pair Guild") == 1,
+        "a co-holder's heartbeat renamed the take: " .. tostring(st.heldCapturerName) .. "@" .. tostring(st.claimedAt))
+    -- Saved before 2.8.3: two signatures of one take (a keep), the tenant and the map on the later
+    -- one. The ledger pass keeps the earliest, the tenant and the map follow.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    local early, late = now - 300, now - 297
+    OverlordDB.outpostCaptureCounts["badlands:global:pair guild"] = { siteKey = "badlands", guild = "Pair Guild",
+        guildKey = "pair guild", faction = "Alliance", pool = "global", count = 2, lastTs = late, lastCapturer = names[6],
+        events = { [tostring(early)] = names[5], [tostring(late)] = names[6] } }
+    assert(lb:GetOutpostCaptureCountRow("badlands", "Pair Guild", "global"), "fixture: the saved row key")
+    OverlordDB.outpostTenants.badlands = { guild = "Pair Guild", guildKey = "pair guild", faction = "Alliance",
+        claimedAt = late, pool = "global", capturer = names[6] }
+    local keep = op:GetState("badlands")
+    keep.status, keep.ownerGuild, keep.ownerFaction, keep.claimedAt, keep.updatedAt = "held", "Pair Guild", "Alliance", late, late
+    keep.heldCapturerName, keep.heldCapturerGuild, keep.pool = names[6], "Pair Guild", "global"
+    local after = C_Timer.After
+    C_Timer.After = function(_, fn) fn() end
+    lb:RequestOutpostLedgerRebuild()
+    lb:EnsureOutpostLedgerPrepared(true)
+    C_Timer.After = after
+    local row = lb:GetOutpostCaptureCountRow("badlands", "Pair Guild", "global")
+    assert(row.count == 1 and row.events[tostring(early)] == names[5] and row.events[tostring(late)] == nil
+        and row.lastTs == early, "the saved take kept two signatures: x" .. tostring(row.count))
+    assert(OverlordDB.outpostTenants.badlands.claimedAt == early and OverlordDB.outpostTenants.badlands.capturer == names[5],
+        "the saved tenant kept the dropped signature")
+    assert(keep.claimedAt == early and keep.heldCapturerName == names[5], "the map kept the dropped signature")
+    -- Saved with another guild's capture between them: two takes, the pass keeps both.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    early, late = now - 300, now - 297
+    OverlordDB.outpostCaptureCounts["badlands:global:pair guild"] = { siteKey = "badlands", guild = "Pair Guild",
+        guildKey = "pair guild", faction = "Alliance", pool = "global", count = 2, lastTs = late, lastCapturer = names[6],
+        events = { [tostring(early)] = names[5], [tostring(late)] = names[6] } }
+    OverlordDB.outpostCaptureCounts["badlands:global:other guild"] = { siteKey = "badlands", guild = "Other Guild",
+        guildKey = "other guild", faction = "Alliance", pool = "global", count = 1, lastTs = early + 1, lastCapturer = "Other Capper",
+        events = { [tostring(early + 1)] = "Other Capper" } }
+    C_Timer.After = function(_, fn) fn() end
+    lb:RequestOutpostLedgerRebuild()
+    lb:EnsureOutpostLedgerPrepared(true)
+    C_Timer.After = after
+    row = lb:GetOutpostCaptureCountRow("badlands", "Pair Guild", "global")
+    assert(row.count == 2 and row.events[tostring(late)] == names[6], "the pass merged two takes split by another guild's capture")
+    -- Another guild's capture between two signatures of one guild makes them two takes: a take
+    -- never moves behind it (alternating signatures would walk it back until the site went to its
+    -- previous holder), and a step that stays after it replaces the take as usual.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    local T = now - 100
+    lb:RecordOutpostCapture("silverpine", "Other Guild", "Alliance", T - 10, "global", "Other Capper")
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", T, "global", names[6])
+    assert(OverlordDB.outpostTenants.silverpine.guild == "Pair Guild", "fixture: the newest take is not the tenant")
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", T - gap + 1, "global", names[5])
+    local walked = lb:GetOutpostCaptureCountRow("silverpine", "Pair Guild", "global")
+    assert(walked.count == 2 and walked.events[tostring(T)] == names[6] and OverlordDB.outpostTenants.silverpine.guild == "Pair Guild"
+        and OverlordDB.outpostTenants.silverpine.claimedAt == T, "the take moved behind another guild's capture")
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", T - 5, "global", names[4])
+    assert(walked.count == 2 and walked.events[tostring(T - 5)] == names[4] and walked.events[tostring(T)] == nil
+        and OverlordDB.outpostTenants.silverpine.claimedAt == T - 5,
+        "an earlier signature that stays after the other guild's capture did not replace the take")
+    -- Two allied guilds finishing together (G at t and t+3, J at t+1): every order of arrival
+    -- ends with the same ledger and tenant, once the history rows went round.
+    local t0 = now - 400
+    local G1, G2, J1 = { "Pair Guild", t0, names[1] }, { "Pair Guild", t0 + 3, names[2] }, { "Other Guild", t0 + 1, "Other Capper" }
+    local outcomes = {}
+    for _, order in ipairs({ { G1, G2, J1 }, { G2, J1, G1 }, { G2, G1, J1 }, { J1, G2, G1 }, { G1, J1, G2 } }) do
+        resetWorld(); lb:ResetOutpostLedgerCounters()
+        for _, e in ipairs(order) do lb:RecordOutpostCapture("silverpine", e[1], "Alliance", e[2], "global", e[3]) end
+        -- (a later history round re-sends every row a peer holds)
+        for _, e in ipairs({ G1, G2, J1 }) do lb:RecordOutpostCapture("silverpine", e[1], "Alliance", e[2], "global", e[3]) end
+        local g = lb:GetOutpostCaptureCountRow("silverpine", "Pair Guild", "global")
+        local t = OverlordDB.outpostTenants.silverpine
+        outcomes[#outcomes + 1] = string.format("%d:%s:%s:%s@%d", g.count, tostring(g.events[tostring(t0)]),
+            tostring(g.events[tostring(t0 + 3)]), t.guild, t.claimedAt)
+    end
+    for i = 2, #outcomes do
+        assert(outcomes[i] == outcomes[1], "allied co-captures depend on the order of arrival: " .. table.concat(outcomes, " / "))
+    end
+    assert(outcomes[1] == string.format("2:%s:%s:Pair Guild@%d", names[1], names[2], t0 + 3), "allied co-captures: " .. outcomes[1])
+    -- On a map that does not hold the site, an assault naming the take's other signature as its
+    -- besieged tenant keeps that tenant, under the second the ledger keeps.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 60
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", names[4])
+    tick(5)
+    sync:OnReceiveOutpostState(string.format(
+        "v1:silverpine:in_progress:10:Horde Guild:H:0:0:%d:300:global:0:Pair Guild:A:%d:0:Horde Attacker", now, at + 2),
+        "Horde Attacker-Forever", "CHANNEL")
+    local named = op:GetState("silverpine")
+    assert(named.status == "in_progress" and named.previousOwnerGuild == "Pair Guild" and named.previousClaimedAt == at,
+        "an assault lost the besieged take named by its other signature: " .. tostring(named.previousOwnerGuild))
+    -- A co-holder's held heartbeat with his own later signature, while an enemy assault is watched:
+    -- merged as the kept take, it changes nothing (the assault stays, the besieged take is the kept one).
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 60
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at, names[4]), names[4] .. "-Forever", "CHANNEL")
+    local sieged = op:GetState("silverpine")
+    assert(sieged.status == "held" and sieged.claimedAt == at, "fixture: the kept take")
+    tick(5)
+    sync:OnReceiveOutpostState(string.format("v1:silverpine:in_progress:10:Horde Guild:H:0:0:%d:300:global:0:::0:0:Horde Attacker", now),
+        "Horde Attacker-Forever", "CHANNEL")
+    assert(sieged.status == "in_progress" and sieged.previousClaimedAt == at, "fixture: the watched assault")
+    for _ = 1, 2 do
+        tick(5)
+        sync:OnReceiveOutpostState(heldWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3], nil, now),
+            names[3] .. "-Forever", "CHANNEL")
+        assert(sieged.status == "in_progress" and sieged.previousClaimedAt == at and count("silverpine", "Pair Guild") == 1,
+            "a co-holder's later signature ended a watched assault: " .. tostring(sieged.status))
+    end
+    -- The assailant puts the besieged guild back with a co-holder's later signature (his map kept
+    -- it): the take the ledger keeps comes back.
+    tick(5)
+    sync:OnReceiveOutpostState(heldWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3], nil, now),
+        "Horde Attacker-Forever", "CHANNEL")
+    assert(sieged.status == "held" and sieged.claimedAt == at and sieged.heldCapturerName == names[4],
+        "the assailant's restore with a later signature was refused or renamed the take: " .. tostring(sieged.status))
+    -- The besieged take learns its kept signature during the assault; a release gives that one back.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 60
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at + 3, names[3]), names[3] .. "-Forever", "CHANNEL")
+    sieged = op:GetState("silverpine")
+    tick(5)
+    sync:OnReceiveOutpostState(string.format("v1:silverpine:in_progress:10:Horde Guild:H:0:0:%d:300:global:0:::0:0:Horde Attacker", now),
+        "Horde Attacker-Forever", "CHANNEL")
+    assert(sieged.status == "in_progress" and sieged.previousClaimedAt == at + 3, "fixture: the besieged take")
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", names[4])
+    assert(sieged.previousClaimedAt == at and sieged.heldCapturerName == names[4],
+        "the besieged take kept a dropped signature: " .. tostring(sieged.previousClaimedAt))
+    tick(5)
+    sync:OnReceiveOutpostState(string.format("v1:silverpine:neutral:0:::0:0:%d:300:global:0", now), "Horde Attacker-Forever", "CHANNEL")
+    assert(sieged.status == "held" and sieged.claimedAt == at and sieged.heldCapturerName == names[4],
+        "the release gave back a dropped signature: " .. tostring(sieged.heldCapturerName))
+    -- An earlier signature heard on any path (a history row here) renames the held map at once.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    early, late = now - 300, now - 297
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", late, "global", names[6])
+    local held = op:GetState("silverpine")
+    held.status, held.ownerGuild, held.ownerFaction, held.claimedAt, held.updatedAt = "held", "Pair Guild", "Alliance", late, late
+    held.heldCapturerName, held.heldCapturerGuild, held.pool = names[6], "Pair Guild", "global"
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", early, "global", names[5])
+    assert(held.claimedAt == early and held.heldCapturerName == names[5] and count("silverpine", "Pair Guild") == 1,
+        "the held map kept a dropped signature: " .. tostring(held.heldCapturerName))
+    -- A map take the ledger does not hold is looked for once per ledger change, never missed after one.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 60
+    held = op:GetState("silverpine")
+    held.status, held.ownerGuild, held.ownerFaction, held.claimedAt, held.updatedAt = "held", "Pair Guild", "Alliance", at, at
+    held.heldCapturerName, held.heldCapturerGuild, held.pool = names[3], "Pair Guild", "global"
+    assert(not op:AlignHeldToLedgerTake("silverpine") and not op:AlignHeldToLedgerTake("silverpine"), "fixture: nothing to align")
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at - 2, "global", names[4])
+    assert(op:AlignHeldToLedgerTake("silverpine") and held.claimedAt == at - 2 and held.heldCapturerName == names[4],
+        "a miss remembered past a ledger change kept the map off its take")
+    -- The kept signature came first by another path (the map did not hold the site yet): a later
+    -- co-holder's final puts the take on the map as the ledger keeps it, not as he signed it.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 30
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", names[4])
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3]), names[3] .. "-Forever", "CHANNEL")
+    held = op:GetState("silverpine")
+    assert(held.status == "held" and held.claimedAt == at and held.heldCapturerName == names[4],
+        "a later co-holder's final put his own signature on the map: " .. tostring(held.heldCapturerName))
+    -- The map already holds the guild under the later signature: his final renames it to the kept one.
+    resetWorld(); lb:ResetOutpostLedgerCounters(); tick(1200)
+    at = now - 30
+    lb:RecordOutpostCapture("silverpine", "Pair Guild", "Alliance", at, "global", names[4])
+    held = op:GetState("silverpine")
+    held.status, held.ownerGuild, held.ownerFaction, held.claimedAt, held.updatedAt = "held", "Pair Guild", "Alliance", at + 2, at + 2
+    held.heldCapturerName, held.heldCapturerGuild, held.pool = names[3], "Pair Guild", "global"
+    sync:OnReceiveOutpostCapture(ocWire("silverpine", "Pair Guild", "Alliance", at + 2, names[3]), names[3] .. "-Forever", "CHANNEL")
+    assert(held.claimedAt == at and held.heldCapturerName == names[4],
+        "the held map kept the later signature after its final: " .. tostring(held.heldCapturerName))
+end
+print("Outpost claims: co-holders' signatures of one take make one capture, the same capturer everywhere")
 
 print("Forever outpost capturer claims: forged rows refused, capturer believed live, catch-up by content, convergent ledger, purge, bounded probes, ledger buckets")

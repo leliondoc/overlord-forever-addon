@@ -1606,9 +1606,23 @@ function Overlord.ZoneControl:UpdateHoldTimer(zone, deltaTime)
                         end
                     end
                 end
+                -- 2.8.3: on hold on its capturer's client (a point it needs attacked, or taken
+                -- behind it: ZoneDefense, the same rule read on our map): nothing runs our timer
+                -- on (the wave's clock ran it on, then the next word sent it back), and we are
+                -- told why (every 5 s at most is looked at, each line once per 5 min).
+                local followedOnHold = defense ~= nil and defense.FollowedOnHold ~= nil and defense:FollowedOnHold(zone)
+                if followedOnHold and defense.NoteFollowedHold then
+                    local nowCheck = GetTime()
+                    if nowCheck - (zone._followHoldCheckAt or -1e9) >= 5 then
+                        zone._followHoldCheckAt = nowCheck
+                        defense:NoteFollowedHold(zone)
+                    end
+                end
                 -- Co-captureur sans autorite : timer pousse par le ZS du capteur officiel
                 -- uniquement. 2.1.1 : pas de ZS dans la guilde, l'horloge de la vague le pousse.
-                if waveClock then
+                if followedOnHold then
+                    -- (Held where the last word put it.)
+                elseif waveClock then
                     zone.holdTimeElapsed = math.max(zone.holdTimeElapsed or 0,
                         math.min(waveClock, zone.holdTimeRequired or 120))
                 else
