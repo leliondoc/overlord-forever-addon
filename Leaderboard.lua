@@ -5551,6 +5551,152 @@ local function outpostIndexInsert(list, ts, gap)
     table.insert(list, lo, { ts = ts, gap = gap })
 end
 
+local function outpostIndexRemove(index, capturer, ts)
+    local list = index and index[outpostCapturerKey(capturer)]
+    if not list then return end
+    local lo, hi = 1, #list
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        if list[mid].ts < ts then lo = mid + 1 else hi = mid - 1 end
+    end
+    if list[lo] and list[lo].ts == ts then table.remove(list, lo) end
+end
+
+-- (2.8.3) The row keys of each site, built once per ledger table (O(rows)), kept as rows are
+-- created (RecordOutpostCapture) and dropped with the counters (ResetOutpostLedgerCounters).
+-- Read through counts[key] each time: a row purged since is skipped.
+local function outpostSiteRowKeys(lb, siteKey)
+    local counts = lb:GetOutpostCaptureCountsTable()
+    local cache = lb._outpostSiteRowsCache
+    if not cache or cache.source ~= counts then
+        cache = { source = counts, bySite = {} }
+        for key, row in pairs(counts) do
+            if type(row) == "table" and type(row.siteKey) == "string" then
+                local list = cache.bySite[row.siteKey]
+                if not list then list = {}; cache.bySite[row.siteKey] = list end
+                list[#list + 1] = key
+            end
+        end
+        lb._outpostSiteRowsCache = cache
+    end
+    return cache.bySite[siteKey] or {}, counts
+end
+
+local function outpostNoteSiteRow(lb, counts, siteKey, rowKey)
+    local cache = lb._outpostSiteRowsCache
+    if not cache or cache.source ~= counts then return end
+    local list = cache.bySite[siteKey]
+    if not list then list = {}; cache.bySite[siteKey] = list end
+    list[#list + 1] = rowKey
+end
+
+-- (2.8.3) The site's tenant from the ledger alone: the newest event of its rows (ties as in
+-- applyOutpostTenant). Used when the take that made the tenant lost a signature. Rare path.
+local function outpostNewestSiteTenant(lb, siteKey, poolTag)
+    local best, bestTs, bestTie = nil, 0, nil
+    local keys, counts = outpostSiteRowKeys(lb, siteKey)
+    for i = 1, #keys do
+        local row = counts[keys[i]]
+        if type(row) == "table" and row.siteKey == siteKey and resolveOutpostLbPoolTag(row.pool) == poolTag then
+            local ts = math.floor(tonumber(row.lastTs) or 0)
+            local capturer = normalizeOutpostCapturer(row.lastCapturer)
+            local guild = sanitizeGuildName(row.guild or "")
+            local faction = row.faction
+            if ts > 0 and capturer and guild ~= "" and (faction == "Alliance" or faction == "Horde") then
+                local tie = guild:lower() .. ":" .. poolTag .. ":" .. faction
+                if ts > bestTs or (ts == bestTs and tie < bestTie) then
+                    bestTs, bestTie = ts, tie
+                    best = { guild = guild, guildKey = guild:lower(), faction = faction,
+                        claimedAt = ts, pool = poolTag, capturer = capturer }
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- (2.8.3) True when another guild's row of this site holds an event in [fromTs, toTs] (a span
+-- shorter than the gap): two signatures of one guild with such a capture between them are two
+-- takes, never one (the site changed hands). Judged by content, so every client that holds the
+-- same events decides alike, whatever the order they came in. O(site rows), rare.
+local function outpostSiteCapturedBetween(lb, siteKey, guildKey, poolTag, fromTs, toTs)
+    if toTs < fromTs then fromTs, toTs = toTs, fromTs end
+    local span = toTs - fromTs + 1
+    local keys, counts = outpostSiteRowKeys(lb, siteKey)
+    for i = 1, #keys do
+        local row = counts[keys[i]]
+        if type(row) == "table" and row.siteKey == siteKey and type(row.events) == "table"
+            and (row.guildKey or sanitizeGuildName(row.guild or ""):lower()) ~= guildKey
+            and resolveOutpostLbPoolTag(row.pool) == poolTag then
+            if math.floor(tonumber(row.count) or 0) <= span then
+                for key, name in pairs(row.events) do
+                    local t = math.floor(tonumber(key) or 0)
+                    if t >= fromTs and t <= toTs and type(name) == "string" then return true end
+                end
+            else
+                for t = fromTs, toTs do
+                    if type(row.events[tostring(t)]) == "string" then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- (2.8.3) One take, one event. Co-holders who finish a capture together each sign it, in
+-- the same second or a few seconds apart. A guild cannot really take the same site twice
+-- within the site's gap (its shortest contract), so events of one ledger row closer than
+-- the gap are one take. The take keeps its earliest signature, and in the same second the
+-- smallest capturer key: every client that hears the same signatures keeps the same one,
+-- whatever the order of arrival. Before, the capturer depended on that order, and two
+-- different seconds made two captures (guild count and rating counted twice).
+local function outpostTakeBeats(tsA, capA, tsB, capB)
+    if tsA ~= tsB then return tsA < tsB end
+    return outpostCapturerKey(capA) < outpostCapturerKey(capB)
+end
+
+-- The other events of this row's take around ts: within the gap, with no other guild's capture
+-- of the site between (lb, siteKey given), { ts, key, capturer } each. A row is read whole
+-- while it is small, else second by second over the gap (bounded either way).
+local outpostTakeCandidates
+local function outpostTakeRivals(row, ts, gap, lb, siteKey)
+    local rivals = outpostTakeCandidates(row, ts, gap)
+    if #rivals == 0 or not lb then return rivals end
+    local guildKey = row.guildKey or sanitizeGuildName(row.guild or ""):lower()
+    local poolTag = resolveOutpostLbPoolTag(row.pool)
+    local kept = {}
+    for i = 1, #rivals do
+        if not outpostSiteCapturedBetween(lb, siteKey, guildKey, poolTag, ts, rivals[i].ts) then
+            kept[#kept + 1] = rivals[i]
+        end
+    end
+    return kept
+end
+outpostTakeCandidates = function(row, ts, gap)
+    local rivals = {}
+    local events = type(row) == "table" and row.events or nil
+    if type(events) ~= "table" then return rivals end
+    if math.floor(tonumber(row.count) or 0) <= 2 * gap then
+        for key, capturer in pairs(events) do
+            local t = math.floor(tonumber(key) or 0)
+            if t > 0 and t ~= ts and math.abs(t - ts) < gap and type(capturer) == "string" then
+                rivals[#rivals + 1] = { ts = t, key = key, capturer = capturer }
+            end
+        end
+    else
+        for t = ts - gap + 1, ts + gap - 1 do
+            if t ~= ts then
+                local key = tostring(t)
+                local capturer = events[key]
+                if type(capturer) == "string" then
+                    rivals[#rivals + 1] = { ts = t, key = key, capturer = capturer }
+                end
+            end
+        end
+    end
+    return rivals
+end
+
 -- Rows and events held, counted once per table (O(rows + events)) then kept
 -- incrementally, with the sorted capture times of every capturer (the pace by
 -- content: a character captures at most once per contract, on every path).
@@ -5586,6 +5732,7 @@ function Overlord.Leaderboard:ResetOutpostLedgerCounters()
     self._outpostLedgerCountersSource = nil
     self._outpostLedgerRows, self._outpostLedgerEvents = nil, nil
     self._outpostCapturerIndex = nil
+    self._outpostSiteRowsCache = nil
     -- Any counters a sliced pass (EnsureOutpostLedgerPrepared) built before this are stale.
     self._outpostLedgerCountersEpoch = (tonumber(self._outpostLedgerCountersEpoch) or 0) + 1
 end
@@ -5632,6 +5779,37 @@ function Overlord.Leaderboard:GetOutpostEventCapturer(siteKey, guild, faction, c
     local row = self:GetOutpostCaptureCountRow(siteKey, guild, poolTag)
     if type(row) ~= "table" or row.faction ~= faction or type(row.events) ~= "table" then return nil end
     return normalizeOutpostCapturer(row.events[tostring(captureTs)])
+end
+
+-- (2.8.3) The signature the ledger keeps for the take of this guild around captureTs
+-- (the event of that second or one within the site's gap): ts, capturer; nil when none.
+function Overlord.Leaderboard:GetOutpostTakeWinner(siteKey, guild, faction, captureTs, poolTag)
+    captureTs = math.floor(tonumber(captureTs) or 0)
+    if captureTs <= 0 then return nil end
+    local row = self:GetOutpostCaptureCountRow(siteKey, guild, poolTag)
+    if type(row) ~= "table" or row.faction ~= faction or type(row.events) ~= "table" then return nil end
+    local bestTs, best = nil, nil
+    local own = row.events[tostring(captureTs)]
+    if type(own) == "string" then bestTs, best = captureTs, own end
+    local rivals = outpostTakeRivals(row, captureTs, outpostSiteGap(siteKey), self, siteKey)
+    for i = 1, #rivals do
+        local r = rivals[i]
+        if not bestTs or outpostTakeBeats(r.ts, r.capturer, bestTs, best) then bestTs, best = r.ts, r.capturer end
+    end
+    best = normalizeOutpostCapturer(best)
+    if not best then return nil end
+    return bestTs, best
+end
+
+-- (2.8.3) A signature of a second the ledger already holds under another capturer wins
+-- that second only with the smaller capturer key (O(1); RecordOutpostCapture then judges
+-- the whole take).
+function Overlord.Leaderboard:OutpostClaimWinsTake(siteKey, guild, faction, captureTs, capturer, poolTag)
+    capturer = normalizeOutpostCapturer(capturer)
+    if not capturer then return false end
+    local kept = self:GetOutpostEventCapturer(siteKey, guild, faction, captureTs, poolTag)
+    if not kept then return false end
+    return outpostCapturerKey(capturer) < outpostCapturerKey(kept)
 end
 
 -- The ledger knows a capture of this site newer than anything the map holds: the
@@ -5685,7 +5863,26 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
     local row = counts[rowKey]
     local eventKey = tostring(captureTs)
     local stored = row and type(row.events) == "table" and row.events[eventKey] or nil
-    if type(stored) ~= "string" and (self._outpostLedgerEvents or 0) >= OUTPOST_LEDGER_EVENTS_MAX then
+    if type(stored) == "string" and outpostCapturerKey(stored) == outpostCapturerKey(capturer) then
+        stored = capturer
+    end
+    -- (2.8.3) One take, one event: this signature replaces the take's others only when it
+    -- beats every one of them, otherwise the ledger keeps the take as it is. A repeat of a
+    -- kept signature has no rival left (O(1) on every held heartbeat; duplicates saved
+    -- before 2.8.3 are the sliced ledger pass's work).
+    -- (Another guild's capture between two signatures makes them two takes: a take never moves
+    -- behind it, and the result does not depend on which of the three came first.)
+    local rivals = stored == capturer and {} or outpostTakeRivals(row, captureTs, outpostSiteGap(siteKey), self, siteKey)
+    for i = 1, #rivals do
+        if not outpostTakeBeats(captureTs, capturer, rivals[i].ts, rivals[i].capturer) then return false, false end
+    end
+    local sameSecondRival = false
+    if type(stored) == "string" and stored ~= capturer then
+        if not outpostTakeBeats(captureTs, capturer, captureTs, stored) then return false, false end
+        sameSecondRival = true
+    end
+    if type(stored) ~= "string" and #rivals == 0
+        and (self._outpostLedgerEvents or 0) >= OUTPOST_LEDGER_EVENTS_MAX then
         return false, false
     end
     if not row then
@@ -5702,26 +5899,67 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
         }
         counts[rowKey] = row
         self._outpostLedgerRows = (self._outpostLedgerRows or 0) + 1
+        outpostNoteSiteRow(self, counts, siteKey, rowKey)
     end
     if type(row.events) ~= "table" then row.events = {} end
     local count = math.max(0, math.floor(tonumber(row.count) or 0))
+    if type(stored) ~= "string" and #rivals == 0 and count >= PLAUSIBLE_OUTPOST_CAPTURE_COUNT then
+        return false, false
+    end
     local incremented, changed = false, false
+    local index = self._outpostCapturerIndex
+    -- The signatures this one beats leave the ledger (the take keeps one event, one
+    -- capturer); the tenant they made follows the winner.
+    local tenantFollows = false
+    local replaced = sameSecondRival or #rivals > 0
+    if replaced then
+        local tenant = self:GetOutpostTenantsTable()[siteKey]
+        local tenantTs = type(tenant) == "table" and math.floor(tonumber(tenant.claimedAt) or 0) or 0
+        local tenantOurs = type(tenant) == "table" and (tenant.guildKey or "") == guildKey
+            and resolveOutpostLbPoolTag(tenant.pool) == poolTag
+        local lastTs = math.floor(tonumber(row.lastTs) or 0)
+        local lastGone = false
+        for i = 1, #rivals do
+            local r = rivals[i]
+            row.events[r.key] = nil
+            count = math.max(0, count - 1)
+            self._outpostLedgerEvents = math.max(0, (self._outpostLedgerEvents or 0) - 1)
+            outpostIndexRemove(index, r.capturer, r.ts)
+            if tenantOurs and tenantTs == r.ts then tenantFollows = true end
+            if r.ts == lastTs then lastGone = true end
+        end
+        if sameSecondRival then
+            outpostIndexRemove(index, stored, captureTs)
+            row.events[eventKey] = nil
+            count = math.max(0, count - 1)
+            self._outpostLedgerEvents = math.max(0, (self._outpostLedgerEvents or 0) - 1)
+            if tenantOurs and tenantTs == captureTs then tenantFollows = true end
+            if captureTs == lastTs then lastGone = true end
+        end
+        row.count = count
+        if lastGone then
+            local newest, newestCapturer = 0, nil
+            for key, name in pairs(row.events) do
+                local t = math.floor(tonumber(key) or 0)
+                if t > newest and type(name) == "string" then newest, newestCapturer = t, name end
+            end
+            row.lastTs, row.lastCapturer = newest, newestCapturer
+        end
+        -- (A repeat of the kept signature itself stays as it is: only its rivals left.)
+        if sameSecondRival then stored = nil end
+        changed = true
+    end
     if type(stored) ~= "string" then
-        if count >= PLAUSIBLE_OUTPOST_CAPTURE_COUNT then return false, false end
         row.events[eventKey] = capturer
         row.count = count + 1
         self._outpostLedgerEvents = (self._outpostLedgerEvents or 0) + 1
-        local index = self._outpostCapturerIndex
         if index then
             local key = outpostCapturerKey(capturer)
             local list = index[key]
             if not list then list = {}; index[key] = list end
             outpostIndexInsert(list, captureTs, outpostSiteGap(siteKey))
         end
-        incremented, changed = true, true
-    elseif outpostCapturerKey(stored) ~= outpostCapturerKey(capturer) then
-        -- An event keeps the first capturer it was accepted with, never a rename.
-        return false, false
+        incremented, changed = not replaced, true
     end
     local lastTs = math.floor(tonumber(row.lastTs) or 0)
     if captureTs > lastTs or (captureTs == lastTs and row.lastCapturer ~= row.events[eventKey]) then
@@ -5732,12 +5970,25 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
     row.guild = guild
     if mergeOutpostRowFaction(row, faction) then changed = true end
     row.pool = poolTag
-    local tenantChanged = applyOutpostTenant(self, siteKey, guild, faction, captureTs, poolTag, capturer)
+    local tenantChanged
+    if tenantFollows then
+        self:GetOutpostTenantsTable()[siteKey] = outpostNewestSiteTenant(self, siteKey, poolTag) or {
+            guild = guild, guildKey = guildKey, faction = faction,
+            claimedAt = captureTs, pool = poolTag, capturer = capturer,
+        }
+        tenantChanged = true
+    else
+        tenantChanged = applyOutpostTenant(self, siteKey, guild, faction, captureTs, poolTag, capturer)
+    end
     if changed or tenantChanged then
         self:MarkDirty()
         self:RequestOutpostLedgerRebuild()
     end
-    return incremented, tenantChanged
+    -- The map names the take as the ledger now keeps it (no packet: local only).
+    if replaced and Overlord.Outpost and Overlord.Outpost.AlignHeldToLedgerTake then
+        Overlord.Outpost:AlignHeldToLedgerTake(siteKey)
+    end
+    return incremented or replaced, tenantChanged
 end
 
 -- Lignes LO pour reponses SR (tenants avant-postes et fortins, un par site).
@@ -5894,8 +6145,7 @@ function Overlord.Leaderboard:EnsureOutpostLedgerPrepared(requireCurrent)
                         local rawCapturer = capturer
                         capturer = normalizeOutpostCapturer(capturer)
                         if eventTs > 0 and capturer then
-                            events[#events + 1] = { ts = eventTs, capturer = capturer }
-                            if eventTs > lastTs then lastTs, lastCapturer = eventTs, capturer end
+                            events[#events + 1] = { ts = eventTs, capturer = capturer, key = eventKey }
                             if primeIndex then
                                 primeGap = primeGap or outpostSiteGap(row.siteKey)
                                 local key = outpostCapturerKey(rawCapturer)
@@ -5914,11 +6164,40 @@ function Overlord.Leaderboard:EnsureOutpostLedgerPrepared(requireCurrent)
                     if a.ts ~= b.ts then return a.ts > b.ts end
                     return a.capturer < b.capturer
                 end, yieldWork)
+                -- (2.8.3) One take, one event: signatures of one take saved before this
+                -- version (co-holders a few seconds apart) keep the earliest, as
+                -- RecordOutpostCapture does for those heard from now on.
+                local drops = nil
+                if #events > 1 and isValidOutpostSite(tostring(row.siteKey or "")) then
+                    local takeGap = outpostSiteGap(row.siteKey)
+                    local takeGuildKey = row.guildKey or sanitizeGuildName(row.guild or ""):lower()
+                    local takePool = resolveOutpostLbPoolTag(row.pool)
+                    local keptAsc, keptEvent = {}, nil
+                    for i = #events, 1, -1 do
+                        local e = events[i]
+                        if keptEvent and e.ts - keptEvent.ts < takeGap
+                            and not outpostSiteCapturedBetween(self, tostring(row.siteKey), takeGuildKey, takePool,
+                                keptEvent.ts, e.ts) then
+                            drops = drops or {}
+                            drops[#drops + 1] = { key = e.key, ts = e.ts, capturer = e.capturer, winner = keptEvent }
+                        else
+                            keptEvent = e
+                            keptAsc[#keptAsc + 1] = e
+                        end
+                        yieldWork()
+                    end
+                    if drops then
+                        events = {}
+                        for i = #keptAsc, 1, -1 do events[#events + 1] = keptAsc[i] end
+                    end
+                end
+                if events[1] then lastTs, lastCapturer = events[1].ts, events[1].capturer end
                 local count = math.min(#events, PLAUSIBLE_OUTPOST_CAPTURE_COUNT)
-                if math.floor(tonumber(row.count) or 0) ~= count
+                if drops or math.floor(tonumber(row.count) or 0) ~= count
                     or math.floor(tonumber(row.lastTs) or 0) ~= lastTs
                     or row.lastCapturer ~= lastCapturer then
-                    repairs[#repairs + 1] = { row = row, count = count, lastTs = lastTs, lastCapturer = lastCapturer }
+                    repairs[#repairs + 1] = { row = row, count = count, lastTs = lastTs, lastCapturer = lastCapturer,
+                        drops = drops }
                 end
                 local siteKey = tostring(row.siteKey or "")
                 local guild = sanitizeGuildName(row.guild or "")
@@ -6029,12 +6308,43 @@ function Overlord.Leaderboard:EnsureOutpostLedgerPrepared(requireCurrent)
         end
         if type(repairs) == "table" and #repairs > 0
             and (tonumber(self._outpostLedgerRevision) or 0) == buildRevision then
+            local alignSites, tenantSites = nil, nil
+            local tenants = self:GetOutpostTenantsTable()
             for i = 1, #repairs do
                 local r = repairs[i]
+                local siteKey = tostring(r.row.siteKey or "")
+                if r.drops and type(r.row.events) == "table" and isValidOutpostSite(siteKey) then
+                    -- The take's later signatures leave; a tenant one of them made is recomputed.
+                    local t = tenants[siteKey]
+                    local rowGuildKey = sanitizeGuildName(r.row.guild or ""):lower()
+                    local rowPool = resolveOutpostLbPoolTag(r.row.pool)
+                    for j = 1, #r.drops do
+                        local d = r.drops[j]
+                        r.row.events[d.key] = nil
+                        if type(t) == "table" and (t.guildKey or "") == rowGuildKey
+                            and resolveOutpostLbPoolTag(t.pool) == rowPool
+                            and math.floor(tonumber(t.claimedAt) or 0) == d.ts then
+                            tenantSites = tenantSites or {}
+                            tenantSites[siteKey] = rowPool
+                        end
+                    end
+                    alignSites = alignSites or {}
+                    alignSites[siteKey] = true
+                end
                 r.row.count, r.row.lastTs, r.row.lastCapturer = r.count, r.lastTs, r.lastCapturer
+            end
+            for siteKey, rowPool in pairs(tenantSites or {}) do
+                tenants[siteKey] = outpostNewestSiteTenant(self, siteKey, rowPool)
             end
             self:ResetOutpostLedgerCounters()
             changed = true
+            if alignSites then
+                if Overlord.Outpost and Overlord.Outpost.AlignHeldToLedgerTake then
+                    for siteKey in pairs(alignSites) do Overlord.Outpost:AlignHeldToLedgerTake(siteKey) end
+                end
+                -- The counters and the views follow at once (a sliced pass primes them again).
+                self:RequestOutpostLedgerRebuild()
+            end
         end
         -- Published only when nothing touched the ledger during the pass (a capture heard
         -- meanwhile built the counters itself, a repair or a reset dropped them: kept as is).

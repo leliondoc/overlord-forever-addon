@@ -757,22 +757,49 @@ function Overlord.Zones:GetObserverHoldTimeElapsed(zone)
         if zone then
             zone._observerDisplayHold = nil
             zone._observerDisplayNetworkFloor = nil
+            zone._observerHoldFrozen = nil
         end
         return tonumber(zone and zone.holdTimeElapsed) or 0
     end
     if zone.isHolding and zone.holdAuthorityLocal then
         return tonumber(zone.holdTimeElapsed) or 0
     end
+    local base = math.max(tonumber(zone.holdTimeElapsed) or 0,
+        tonumber(zone._observerDisplayNetworkFloor) or 0)
+    -- 2.8.3: a capture of ours on hold on its capturer's client (ZoneDefense): the timer stops where
+    -- it stood when the hold was seen (run on by the clock, it jumped back at the next word), and
+    -- never goes below it (the time last told may be older than what was shown). Standing on the
+    -- point or not.
+    local defense = Overlord.ZoneDefense
+    local frozen = zone._observerHoldFrozen
+    if zone.owner == Overlord.PlayerFaction and defense and defense.FollowedOnHold and defense:FollowedOnHold(zone) then
+        local wave = zone._remoteCaptureLease and zone._remoteCaptureLease.waveId
+        local told = tonumber(zone.holdTimeElapsed) or 0
+        if not frozen or frozen.wave ~= wave then
+            zone._observerHoldFrozen = nil
+            frozen = { wave = wave, told = told, value = self:_ObserverRunningHold(zone, base) }
+            zone._observerHoldFrozen = frozen
+        elseif told < frozen.told then
+            -- (Its capturer's time falls while on hold: enemies on the point, or he left it to
+            -- retake the point taken. Shown falling, as told.)
+            frozen.told, frozen.value = told, base
+        elseif told > frozen.told then
+            frozen.told = told
+        end
+        return math.max(base, frozen.value)
+    end
+    if frozen then zone._observerHoldFrozen = nil end
     if zone.isHolding and zone.holdStartTime then
         -- Co-captureur : affichage fluide entre deux ZS (n'altere pas holdTimeElapsed sync).
         local req = tonumber(zone.holdTimeRequired) or 120
-        local base = math.max(tonumber(zone.holdTimeElapsed) or 0,
-            tonumber(zone._observerDisplayNetworkFloor) or 0)
         local interp = GetTime() - zone.holdStartTime
         return math.min(req, math.max(base, interp))
     end
-    local base = math.max(tonumber(zone.holdTimeElapsed) or 0,
-        tonumber(zone._observerDisplayNetworkFloor) or 0)
+    return self:_ObserverRunningHold(zone, base)
+end
+
+-- The timer of a capture we only watch, run on between two words (GetObserverHoldTimeElapsed).
+function Overlord.Zones:_ObserverRunningHold(zone, base)
     -- 2.1.1 : pas de ticks dans la guilde : l'horloge de la vague est tout ce qu'il y a a montrer.
     local waveClock = Overlord.GuildLane and Overlord.GuildLane:WaveClock(zone)
     if waveClock then
@@ -2041,13 +2068,14 @@ function Overlord.Zones:_DoUpdateAvailableZones(suppressNotifications)
                     -- (ZoneDefense): ours waits on hold instead of being cancelled. Each side
                     -- hears the other seconds late; before, both started and cancelled each other,
                     -- and one enemy stepping on a back point cancelled a siege of eight minutes.
+                    -- 2.8.3: a siege also waits a while after such a point was taken (to be retaken).
                     local defense = Overlord.ZoneDefense
-                    local held, blocker
+                    local held, blocker, taken
                     if defense and defense.ChainHeldByYoungerWaves then
-                        held, blocker = defense:ChainHeldByYoungerWaves(zone)
+                        held, blocker, taken = defense:ChainHeldByYoungerWaves(zone)
                     end
                     if held then
-                        defense:SetFrozen(zone, true, blocker)
+                        defense:SetFrozen(zone, true, blocker, taken)
                     else
                         if defense and defense.SetFrozen then defense:SetFrozen(zone, false) end
                         invalidateInProgressCapture(zone)

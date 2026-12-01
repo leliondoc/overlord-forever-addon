@@ -20,6 +20,9 @@ Overlord.PrintNotification = function() end
 local siteKey = "badlands"
 local site = op:GetSite(siteKey)
 assert(site and site.holdTimeRequired == 600, "fixture: badlands is not a 600 s fortress")
+-- (These cases are one player's; the 2.8.3 keep minimum of 5 has its own test in
+-- forever_fortress_outpost.test.lua.)
+control.KEEP_MIN_PLAYERS = 1
 
 -- Nameplate enemies stand on the point (the stubbed map position is the same for every unit).
 local enemies = 0

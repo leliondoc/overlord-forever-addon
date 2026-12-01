@@ -416,7 +416,8 @@ do
     assert(Defense:ChainHeldByYoungerWaves(siege), "a tie must go to the same capture on both sides (the other way)")
     flank.id = "flank"
     restore(flank, "Alliance")
-    -- A point really lost breaks the chain for good; so does anything else in the way.
+    -- A point lost before our capture began breaks the chain for good; so does anything else in the
+    -- way. (Taken after it began: see 2.8.3 below.)
     ourSiege(10200)
     mono = 10300
     enemyWave(back, "Hugo Sky", "wyoung2", 0)
@@ -1108,6 +1109,186 @@ do
     GetUnitName, IsInRaid, UnitIsDead, UnitIsConnected, Overlord.Sync.SendToGroup = nil, nil, nil, nil, nil
 end
 
+-- ---------------------------------------------------------------------------
+-- 2.8.3: followers of a capture on hold are told (Kaelith, 2026-12-01)
+-- ---------------------------------------------------------------------------
+do
+    local function wid(at) return string.format("w%x_1_1", wall + at) end
+    -- A capture of our group on hold on its capturer's client: those who follow it are told too.
+    Defense:_Reset()
+    printed = {}
+    mono = 92000
+    local ally = Lease:ValidateProgress(capital.id, "Alliance", "Ally Mate", wid(92000), wall + 92000, 30, 0, 480, 3, "Ally Mate")
+    assert(ally and Lease:AdoptRemote(capital, "Alliance", "Ally Mate", ally), "fixture: our group's siege")
+    capital.status, capital.owner, capital.previousOwner = "in_progress", "Alliance", "Horde"
+    assert(not Defense:NoteFollowedHold(capital) and #printed == 0, "a hold said with nothing in the way")
+    mono = 92060
+    enemyWave(back, "Hugo Sky", wid(92060), 0)
+    assert(Defense:NoteFollowedHold(capital) and #printed == 1 and printed[1]:find("back", 1, true),
+        "a follower was not told why the timer stopped")
+    assert(not Defense:NoteFollowedHold(capital) and #printed == 1, "the follower is told again at once")
+    restore(back, "Alliance")
+    Lease:ExpireRemote(capital, "release")
+    capital._remoteCaptureLease = nil
+    restore(capital, "Horde")
+end
+
+-- ---------------------------------------------------------------------------
+-- 2.8.3: a point taken behind a capture after it began holds it (time kept) RETAKE_WAIT seconds
+-- (Kaelith, 2026-12-01: a back point taken on another layer by a player who never heard of the
+-- siege cancelled it at once)
+-- ---------------------------------------------------------------------------
+do
+    Defense:_Reset()
+    printed = {}
+    local function wid(at) return string.format("w%x_1_1", wall + at) end
+    local siege = capital
+    local function ourSiege(at)
+        siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
+        siege.isHolding, siege.holdAuthorityLocal, siege._localCaptureWaveId, siege._localCaptureOpenedAt = true, true, wid(at), at
+    end
+    local function taken(point, at)
+        point.owner, point.status, point.previousOwner, point.capturedTime = "Horde", "captured", nil, wall + at
+    end
+    local function ours(point)
+        point.owner, point.status, point.previousOwner, point.capturedTime = "Alliance", "captured", nil, wall - 500
+        point._remoteCaptureLease = nil
+    end
+    mono = 93000
+    ourSiege(93000)
+    siege.holdTimeRequired = 480
+    -- Taken before our siege began: the chain was broken, nothing to wait for (as before).
+    mono = 93100
+    taken(back, 92900)
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "a point lost before the siege began held it")
+    -- Taken after it began: on hold, the point named, the time it leaves to retake it.
+    taken(back, 93100)
+    local held, blocker, at = Defense:ChainHeldByYoungerWaves(siege)
+    assert(held and blocker == back and at == wall + 93100, "a point taken behind the siege cancelled it")
+    Defense:SetFrozen(siege, true, blocker, at)
+    assert(Defense:IsFrozen(siege) and #printed == 1 and printed[1]:find("back", 1, true) and printed[1]:find("5 min", 1, true),
+        "the raid is not told what to retake, and how long it has: " .. tostring(printed[1]))
+    Defense:SetFrozen(siege, true, blocker, at)
+    assert(#printed == 1 and Defense.stats.heldTaken == 1, "said or counted twice")
+    assert(Defense:GetDiagnostics():find("1 of them kept on hold", 1, true), "/ov network does not count it: " .. Defense:GetDiagnostics())
+    -- Only for a siege (only a siege is told again while it runs), and only switched on.
+    siege.holdTimeRequired = 120
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "an ordinary capture waited five minutes for a point taken behind it")
+    siege.holdTimeRequired = 480
+    Defense.HOLD_TAKEN_ON = false
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "switched off, a point taken behind still held the siege")
+    Defense.HOLD_TAKEN_ON = true
+    -- On hold first while the point was attacked, then taken: both are said, once each.
+    Defense:_Reset()
+    printed = {}
+    siege._chainFrozen, siege._chainFrozenTold = nil, nil
+    Defense:SetFrozen(siege, true, back)
+    Defense:SetFrozen(siege, true, back, at)
+    Defense:SetFrozen(siege, true, back, at)
+    assert(#printed == 2 and printed[2]:find("5 min", 1, true), "the hold changed kind and nobody was told")
+    -- Being retaken by us: still on hold (it resumes once that capture completes).
+    back.status, back.owner, back.previousOwner = "in_progress", "Alliance", "Horde"
+    assert(Defense:ChainHeldByYoungerWaves(siege), "our own retake of the point cancelled the siege")
+    -- Retaken: nothing in the way any more.
+    ours(back)
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "fixture: the chain is whole")
+    -- Several points taken: RETAKE_WAIT counts from the first.
+    taken(back, 93100)
+    mono = 93300
+    taken(flank, 93300)
+    assert(Defense:ChainHeldByYoungerWaves(siege), "two points taken behind cancelled the siege at once")
+    mono = 93100 + Defense.RETAKE_WAIT - 1
+    assert(Defense:ChainHeldByYoungerWaves(siege), "the wait ended early")
+    mono = 93100 + Defense.RETAKE_WAIT + 1
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "a second point taken made the wait longer, or it never ends")
+    -- Every such point being retaken when the wait ends: RETAKE_GRACE more (a retake begun in time).
+    for _, point in ipairs({ back, flank }) do point.status, point.owner, point.previousOwner = "in_progress", "Alliance", "Horde" end
+    assert(Defense:ChainHeldByYoungerWaves(siege), "a retake begun in time was cut off by the wait")
+    flank.status, flank.owner, flank.previousOwner = "captured", "Horde", nil
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "one point being retaken stretched the wait for another nobody retakes")
+    flank.status, flank.owner, flank.previousOwner = "in_progress", "Alliance", "Horde"
+    mono = 93100 + Defense.RETAKE_WAIT + Defense.RETAKE_GRACE - 1
+    assert(Defense:ChainHeldByYoungerWaves(siege), "the grace ended early")
+    mono = 93100 + Defense.RETAKE_WAIT + Defense.RETAKE_GRACE + 1
+    assert(not Defense:ChainHeldByYoungerWaves(siege), "a retake stretched the wait for good")
+    taken(back, 93100)
+    ours(flank)
+    -- Taken behind and attacked after it began, together: on hold.
+    mono = 93150
+    enemyWave(flank, "Hugo Sky", wid(93150), 0)
+    local heldBoth, named = Defense:ChainHeldByYoungerWaves(siege)
+    assert(heldBoth and named == back, "a point taken plus a younger attack cancelled the siege")
+    restore(flank, "Alliance")
+    flank.capturedTime = wall - 500
+    -- The point named to retake is the one taken, never one only attacked that comes first in the chain.
+    restore(back, "Alliance")
+    back.capturedTime = wall - 500
+    taken(flank, 93120)
+    enemyWave(back, "Hugo Sky", wid(93150), 0)
+    heldBoth, named = Defense:ChainHeldByYoungerWaves(siege)
+    assert(heldBoth and named == flank, "the retake line named the point under attack: " .. tostring(named and named.id))
+    restore(back, "Alliance")
+    ours(flank)
+    taken(back, 93100)
+    -- Those who follow the siege are told the same.
+    Defense:_Reset()
+    printed = {}
+    siege.holdAuthorityLocal, siege.isHolding = nil, nil
+    local follow = Lease:ValidateProgress(siege.id, "Alliance", "Ally Mate", wid(93000), wall + 93150, 60, 0, 480, 3, "Ally Mate")
+    assert(follow and Lease:AdoptRemote(siege, "Alliance", "Ally Mate", follow), "fixture: a followed siege")
+    siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
+    assert(Defense:NoteFollowedHold(siege) and #printed == 1 and printed[1]:find("back", 1, true) and printed[1]:find("5", 1, true),
+        "a follower was not told what to retake: " .. tostring(printed[1]))
+    -- Followers' timer stops on hold, and falls as told when its capturer's time falls (enemies on
+    -- the capital, or the capturer gone to retake the point).
+    do
+        -- (Zones.lua's own function, loaded beside this harness's map.)
+        local stub, activate = Overlord.Zones, Overlord.Fronts.Activate
+        Overlord.Fronts.Activate = activate or function() end
+        wipe = wipe or function(t) for k in pairs(t) do t[k] = nil end return t end
+        dofile("Zones.lua")
+        local realZones = Overlord.Zones
+        Overlord.Zones, Overlord.Fronts.Activate = stub, activate
+        siege.holdTimeElapsed, siege._observerDisplayHold, siege._observerDisplayNetworkFloor = 300, nil, nil
+        siege._observerHoldFrozen, siege.updatedAt = nil, wall + mono
+        assert(Defense:FollowedOnHold(siege), "fixture: the followed siege is on hold")
+        local shown = realZones:GetObserverHoldTimeElapsed(siege)
+        assert(shown >= 300, "a followed siege on hold showed less than told: " .. shown)
+        mono = mono + 20
+        assert(realZones:GetObserverHoldTimeElapsed(siege) == shown, "a followed siege on hold ran on with the clock")
+        siege.holdTimeElapsed = 250
+        assert(realZones:GetObserverHoldTimeElapsed(siege) == 250,
+            "the capturer's time fell on hold and followers still showed the frozen value: " .. realZones:GetObserverHoldTimeElapsed(siege))
+        siege.holdTimeElapsed = 240
+        assert(realZones:GetObserverHoldTimeElapsed(siege) == 240, "the second fall was not shown")
+        mono = mono + 5
+        assert(realZones:GetObserverHoldTimeElapsed(siege) == 240, "after a fall, the hold ran on again")
+        siege.holdTimeElapsed, siege._observerHoldFrozen = 0, nil
+        mono = 93150
+    end
+    -- The time left to retake, not always five minutes: told 3 minutes after the point was taken, 2.
+    Defense:_Reset()
+    printed = {}
+    mono = 93100 + 180
+    Defense:SayHold(siege, back, wall + 93100)
+    assert(#printed == 1 and printed[1]:find("2 min", 1, true), "the line did not say what is left: " .. tostring(printed[1]))
+    mono = 93150
+    -- The other faction (the back point's taker) asks for no map: ours misses nothing.
+    Overlord.PlayerFaction = "Horde"
+    assert(Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "a siege on hold for a point we took made us ask for maps")
+    mono = 93100 + Defense.RETAKE_WAIT + 1
+    assert(not Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "past the wait (the siege cancelled there), our map was never asked for")
+    mono = 93150
+    taken(back, 92900)
+    assert(not Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "a point we took before the siege is a real difference")
+    Overlord.PlayerFaction = "Alliance"
+    ours(back)
+    Lease:ExpireRemote(siege, "release")
+    siege._remoteCaptureLease = nil
+    restore(siege, "Horde")
+    siege.holdTimeRequired = 120
+end
+
 -- Every language has the six lines, with their slots.
 do
     local files = { "Locales.lua", "GuideLocales.lua", "Locales_ptBR.lua", "Locales_zhCN.lua" }
@@ -1129,10 +1310,14 @@ do
             loc .. ": CAPTURE_RELIEVED")
         assert(type(L.CAPTURE_HANDED_ON) == "string" and slots(L.CAPTURE_HANDED_ON) == 2 and string.format(L.CAPTURE_HANDED_ON, "Z", "N"),
             loc .. ": CAPTURE_HANDED_ON")
+        -- 2.8.3
+        assert(type(L.CAPTURE_ON_HOLD_RETAKE) == "string" and slots(L.CAPTURE_ON_HOLD_RETAKE) == 3
+            and string.format(L.CAPTURE_ON_HOLD_RETAKE, "Z", "B", 5), loc .. ": CAPTURE_ON_HOLD_RETAKE")
         if loc ~= "enUS" then
             local english = { L = {} }
             Overlord, GetLocale = english, function() return "enUS" end
             for _, file in ipairs(files) do assert(loadfile(file))() end
+            assert(L.CAPTURE_ON_HOLD_RETAKE ~= english.L.CAPTURE_ON_HOLD_RETAKE, loc .. ": the 2.8.3 line is still in English")
             assert(L.CAPTURE_ON_HOLD ~= english.L.CAPTURE_ON_HOLD
                 and L.DEFENSE_UNSEEN_ATTACKER_INFO ~= english.L.DEFENSE_UNSEEN_ATTACKER_INFO
                 and L.CAPTURE_RELIEVED ~= english.L.CAPTURE_RELIEVED and L.CAPTURE_HANDED_ON ~= english.L.CAPTURE_HANDED_ON,
