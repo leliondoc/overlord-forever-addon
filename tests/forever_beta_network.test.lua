@@ -26,11 +26,16 @@ local function step()
     local item = table.remove(pending, 1)
     now = item.at; item.run(); calls = calls + 1
     for _, replica in ipairs(clients) do
-        local bytes = replica.Relay.stats.bytes or 0
+        -- (2.8.2: the arena's bytes come from its own bucket, 450 B and 150 B/s, never the shared one.)
+        local arena = replica.Relay.stats.arenaBytes or 0
+        local bytes = (replica.Relay.stats.bytes or 0) - arena
         local credit = math.min(500, (replica.credit or 500) + (now - (replica.checkedAt or 100)) * 1000)
         assert(bytes - (replica.checkedBytes or 0) <= credit + 0.001, "Shared transport budget exceeded")
         replica.credit = credit - (bytes - (replica.checkedBytes or 0))
-        replica.checkedAt, replica.checkedBytes = now, bytes
+        local arenaCredit = math.min(450, (replica.arenaCredit or 450) + (now - (replica.checkedAt or 100)) * 150)
+        assert(arena - (replica.checkedArena or 0) <= arenaCredit + 0.001, "Arena byte budget exceeded")
+        replica.arenaCredit = arenaCredit - (arena - (replica.checkedArena or 0))
+        replica.checkedAt, replica.checkedBytes, replica.checkedArena = now, bytes, arena
     end
     assert(calls < 100000, "Relay loop / unbounded pump")
 end
@@ -597,10 +602,30 @@ do
     -- (One 282 B fragment a tick: started, not finished.)
     assert(spent > 0 and spent < 500, "fixture: the arena packet was not started: " .. spent)
     local src = io.open("SyncRelay.lua", "rb"):read("*a")
-    assert(src:find("spend(task.bytes, task.reserve)", 1, true)
-        and src:find("for _, task in ipairs(item.tasks) do task.reserve = ARENA.reserve end", 1, true)
-        and src:find("math.min(reserve or 0, math.max(0, 500 - bytes))", 1, true),
-        "the arena no longer leaves a byte reserve to the others")
+    -- 2.8.2: the arena never spends the others' bytes: its own bucket, only while the shared one is full.
+    assert(src:find("elseif not spend(task.bytes) then", 1, true)
+        and src:find("if tokens < 500 then return false end", 1, true)
+        and src:find("ARENA.bytes = ARENA.bytes - task.bytes", 1, true)
+        and src:find("task.reserve = ARENA.reserve", 1, true) == nil,
+        "the arena spends the others' relay bytes")
+    -- 2.8.2: an arena capture's member-list cover goes back unless one of its whispers really left
+    -- (a refused or deferred whisper is lost for the arena and never counts).
+    assert(src:find("if isArena(item.p) and task.sentReal then", 1, true)
+        and src:find("if task.chain then item.p.chainLeft = true end", 1, true)
+        and src:find("if isArena(item.p) then ARENA.uncover(item) end", 1, true)
+        and src:find("if not p.chainCover or p.chainLeft then return end", 1, true)
+        and src:find('if task.arenaEpoch ~= ARENA.epoch() then return "drop" end', 1, true)
+        and src:find("p.chainEpoch == ARENA.epoch() and p.chainSpent or nil", 1, true),
+        "an arena cover is kept for whispers that never left, or a refusal is undone")
+    -- 2.8.2: nothing of the others' moves for the arena: their Battle.net wheel, their retry ring,
+    -- the queue size our own capture's late copy reads, the busy test of their content dedup.
+    assert(src:find("local wheel = isArena(p) and ARENA or net", 1, true)
+        and src:find("elseif not retryForward and not isArena(p) then", 1, true)
+        and src:find("return { total = queuedCount() - arena, arena = arena", 1, true)
+        and src:find("or (queuedCount() - arena) * 4 >= MAX_QUEUE * 3", 1, true)
+        and src:find("elseif task.retries <= 3 and ARENA.room(retryLane, item.p) then", 1, true)
+        and src:find("elseif ARENA.room(deferLane, item.p) then", 1, true),
+        "the arena moves something of the others'")
     for i = 1, 83 do assert(res.Relay:Send("K", "reserve-" .. i)) end
     assert(res.Relay:Send("K", "reserve-84"), "a started arena packet kept its slot against a kill")
     assert(res.Relay.stats.arenaDropped == 1, "the started arena packet given up was not counted")

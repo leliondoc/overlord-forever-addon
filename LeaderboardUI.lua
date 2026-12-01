@@ -1351,8 +1351,15 @@ end
 
 function SitesWeek.ArenaAgo(ts)
     local sec = math.max(0, (GetServerTime and GetServerTime() or ts) - ts)
-    if SecondsToTime then return SecondsToTime(math.max(60, sec), true, false, 1) end
-    return math.floor(sec / 60) .. " min"
+    -- (2026-11-30: two players' boards read "held by X for" / " ago" for a capture minutes old,
+    -- hours old read right; the game's SecondsToTime is the likely cause, not confirmed. Under
+    -- an hour, and whenever it gives nothing, our own minutes.)
+    if sec >= 3600 and SecondsToTime then
+        local ok, text = pcall(SecondsToTime, sec, true, false, 1)
+        text = ok and type(text) == "string" and text:gsub("%s+$", "") or ""
+        if text ~= "" then return text end
+    end
+    return string.format(L.ARENA_MINUTES or "%d min", math.max(1, math.floor(sec / 60)))
 end
 
 function SitesWeek.FillArenaRecent(cells, r)

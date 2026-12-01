@@ -39,6 +39,10 @@ AR.PAGES_MAX = 12
 AR.RECENT_MAX = 40
 AR.CATCHUP_DELAY = 90
 AR.CATCHUP_EVERY = 600
+-- The background catch-up's clock: a check a minute (one comparison), so rounds really come
+-- CATCHUP_EVERY apart (a round ends just after a tick: a 300 s clock made them 900 s apart).
+AR.PULL_TICK = 60
+AR.RETRY_GAP = 120
 AR.ASK_TIMEOUT = 20
 AR.ASK_TRIES = 3
 AR.ANSWER_PER_ASKER_SEC = 20
@@ -49,6 +53,10 @@ AR.FOLD_TTL = 30
 -- Chat lines (taken for us, taken from us): one of each kind every 30 minutes at most, kept
 -- across /reload. A pit that changes hands every 5 minutes prints twice an hour, not twelve times.
 AR.CHAT_GAP_SEC = 1800
+-- 2.8.2: our capture is told again by us while it is still read live (LIVE_SEC): the relay and
+-- the member-list chain both send the arena last and may leave the first copy behind. Free on
+-- the chain once a copy passed (its cover, 360 s); receivers holding it drop the repeat as known.
+AR.ANNOUNCE_AGAIN = { 30, 75, 120 }
 
 local function T(key, fallback)
     local L = Overlord.L
@@ -349,6 +357,17 @@ function AR:Broadcast(row)
     return (net:Broadcast("AC", payload) or 0) > 0
 end
 
+-- The same capture told again after each delay, while it is still read live (see ANNOUNCE_AGAIN).
+function AR:TellAgain(row, delays)
+    if not (C_Timer and C_Timer.After) then return end
+    for _, delay in ipairs(delays) do
+        C_Timer.After(delay, function()
+            if Overlord.InstanceSuspended or math.abs(row.ts - ServerNow()) > AR.LIVE_SEC - 5 then return end
+            AR:Broadcast(row)
+        end)
+    end
+end
+
 local function RelayHops()
     local net = Overlord.Relay
     local ctx = net and net.context
@@ -384,6 +403,34 @@ function AR:OnCapture(payload, sender)
     if added then self:TellGuild(before, self:Fold().holder) end
 end
 
+-- The member-list chain (SyncDirectory chainShape/ChainTargets) passes a capture on, its own
+-- copy or another's, only when our own ledger took it (the relay delivers a packet before it
+-- passes it on): our ruleset, dated about now (never ahead of what AddRow takes), this week, and
+-- its row kept here, believed or waiting for a capturer our ranking does not know yet. A row we
+-- refuse, or one our ranking contradicts (another guild), is never carried further. (Waiting rows
+-- still go on: a relay that does not know the capturer, often one of the other faction, must not
+-- stop the capture for everyone behind it; measured, believed rows only left half the ruleset on
+-- the old holder 25 minutes on.) Its key: one capture is one fact whoever tells it (nil: not
+-- passed on). Without the realm channel (refused since the launch) the chain is the only way a
+-- capture reaches beyond Battle.net friends and the capturer's direct neighbours.
+function AR:ChainKey(payload)
+    if type(payload) ~= "string" then return nil end
+    local version, pool, ts, code, capturer, guild = strsplit(":", payload, 6)
+    if version ~= "1" or pool ~= Pool() or not FactionOf(code) then return nil end
+    if type(ts) ~= "string" or not ts:match("^%d+$") then return nil end
+    ts = tonumber(ts)
+    local now = ServerNow()
+    if not ts or ts > now + 60 or now - ts > self.LIVE_SEC or not InWeek(ts) then return nil end
+    if type(capturer) ~= "string" or Canonical(capturer) ~= capturer then return nil end
+    if type(guild) ~= "string" or guild == "" or Sanitize(guild) ~= guild then return nil end
+    local s = self:Store()
+    local row = s and s.rows and s.rows[ts .. "|" .. capturer:lower() .. "|" .. guild:lower()]
+    if not row or row.faction ~= FactionOf(code) then return nil end
+    if not row.trusted and self:JudgeContent(row) ~= "wait" then return nil end
+    -- (Second value: still waiting here; SyncDirectory gives it the minute's last pass only.)
+    return "AC|" .. ts .. "|" .. capturer:lower(), not row.trusted
+end
+
 -- One chat line, only for the guilds concerned (the taker, the one that lost it): an arena that
 -- changes hands every 5 minutes is not news for everybody. Each kind at most every CHAT_GAP_SEC.
 function AR:TellGuild(before, after)
@@ -417,22 +464,47 @@ function AR:TellGuild(before, after)
 end
 
 -- Catch-up: one direct neighbour asked at a time, a few tries, each answer checked against the ask.
-function AR:CatchUp(force)
+-- background (the PULL_TICK clock): the round reads the answerer's first page only, its newest
+-- PAGE_ROWS captures (a live miss is recent); login, instance exit and board open walk on. Two
+-- clocks: caughtUpAt (the last walk) gates walks; a background round also waits for bgAt (the
+-- last background round) and for a walk CATCHUP_EVERY old, so it never takes a walk's place.
+-- Before any walk this session (nobody to ask at login yet), the background clock walks.
+function AR:CatchUp(force, background)
     if Overlord.InstanceSuspended or self.ask then return false end
     local now = GetTime and GetTime() or 0
-    if not force and self.caughtUpAt and now - self.caughtUpAt < self.CATCHUP_EVERY then return false end
+    -- (A retry within a round passes its own kind: self.roundBackground.)
+    local midRound = self.tried ~= nil and not force
+    if background and not self.caughtUpAt then background = false end
+    if not force and not midRound then
+        -- Nobody to ask the last time: not before RETRY_GAP (a solo player's tick stays cheap).
+        if self.noPeerAt and now - self.noPeerAt < self.RETRY_GAP then return false end
+        if self.caughtUpAt and now - self.caughtUpAt < self.CATCHUP_EVERY then return false end
+        if background and self.bgAt and now - self.bgAt < self.CATCHUP_EVERY then return false end
+    end
     local net = Net()
     if not net or not net.GetDirectPeers or not net.Send then return false end
+    if not midRound then
+        self.roundBackground = background and true or nil
+    elseif not background then
+        -- A board open during a background round: it walks.
+        self.roundBackground = nil
+    end
     self.tried = (self.tried and not force) and self.tried or {}
     local peers, pick = net:GetDirectPeers(), nil
     local candidates = {}
     for _, name in ipairs(peers) do if not self.tried[name] then candidates[#candidates + 1] = name end end
     if #candidates == 0 then
         -- Every neighbour tried, none answered: this round ends; the next one comes with the next
-        -- login, instance exit or board open, CATCHUP_EVERY apart.
-        if next(self.tried) then self:EndRound() end
+        -- login, instance exit, board open or background tick (PULL_TICK), CATCHUP_EVERY apart.
+        if next(self.tried) then
+            self:EndRound()
+        else
+            -- Nobody at all: no round to keep open; asked again RETRY_GAP later.
+            self.tried, self.roundBackground, self.noPeerAt = nil, nil, now
+        end
         return false
     end
+    self.noPeerAt = nil
     pick = candidates[math.random(1, #candidates)]
     self.tried[pick] = true
     if self:Ask(pick, 1) then
@@ -445,16 +517,31 @@ function AR:CatchUp(force)
     self.askFails = (self.askFails or 0) + 1
     if self.askFails >= self.ASK_TRIES then
         self.askFails = 0
-        self:EndRound()
-    elseif C_Timer and C_Timer.After then
-        C_Timer.After(30, function() AR:CatchUp(false) end)
+        -- Nothing left: the next round in RETRY_GAP, not CATCHUP_EVERY.
+        self:EndRound(true)
+    elseif C_Timer and C_Timer.After and not self.retryPending then
+        self.retryPending = true
+        C_Timer.After(30, function()
+            AR.retryPending = nil
+            AR:CatchUp(false, AR.roundBackground)
+        end)
     end
     return false
 end
 
-function AR:EndRound()
-    self.caughtUpAt = GetTime and GetTime() or 0
-    self.tried = nil
+-- The PULL_TICK clock: never on top of a pending 30 s retry (one retry chain per round).
+function AR:PullTick()
+    if self.retryPending then return false end
+    return self:CatchUp(false, true)
+end
+
+-- short: no ask ever left (the relay refused them all): the next round RETRY_GAP later.
+function AR:EndRound(short)
+    self.askFails = 0
+    local now = GetTime and GetTime() or 0
+    local at = short and (now - self.CATCHUP_EVERY + self.RETRY_GAP) or now
+    if self.roundBackground then self.bgAt = at else self.caughtUpAt = at end
+    self.tried, self.roundBackground = nil, nil
 end
 
 function AR:Ask(peer, page)
@@ -475,7 +562,7 @@ function AR:Ask(peer, page)
             local tries = 0
             for _ in pairs(self.tried or {}) do tries = tries + 1 end
             if page == 1 and tries < self.ASK_TRIES then
-                self:CatchUp(false)
+                self:CatchUp(false, self.roundBackground)
             else
                 -- (A later page unanswered, or the tries spent: the rows taken so far stay.)
                 self:EndRound()
@@ -570,10 +657,26 @@ function AR:OnAnswer(payload, sender)
     local theirs = tostring(tonumber(count) or 0) .. ":" .. tostring(tonumber(sum) or 0)
     local myN, mySum = self:Digest()
     local differs = theirs ~= (myN .. ":" .. mySum)
-    if pages > page and page < self.PAGES_MAX and differs and (added > 0 or self.walked ~= theirs) then
+    if pages > page and page < self.PAGES_MAX and differs and (added > 0 or self.walked ~= theirs)
+        and not self.roundBackground then
         if not self:Ask(ask.peer, page + 1) then self:EndRound() end
     else
         if differs and pages <= page then self.walked = theirs end
+        -- 2.8.2: in a background round, a neighbour that taught us nothing while our ledgers still
+        -- differ (it knows less, or other rows) is not the end of the round: the next neighbour,
+        -- ASK_TRIES in all. Once per answerer's ledger (dull): the same ledger teaches nothing the
+        -- next time either, so two ledgers that differ for good (a row believed on one side only)
+        -- cost one extra ask, not three every round. Equal ledgers end at the first answer; walks
+        -- (login, board open) never hop: one ledger's pages per walk.
+        local tries = 0
+        for _ in pairs(self.tried or {}) do tries = tries + 1 end
+        local dull = self.dull or {}
+        if self.roundBackground and differs and added == 0 and tries < self.ASK_TRIES and not dull[theirs] then
+            if (self.dullCount or 0) >= 32 then dull, self.dullCount = {}, 0 end
+            dull[theirs], self.dull, self.dullCount = true, dull, (self.dullCount or 0) + 1
+            self:CatchUp(false, true)
+            return
+        end
         self:EndRound()
     end
 end
@@ -693,12 +796,9 @@ function AR:Complete(guild)
     local before = self:Fold().holder
     local row = { ts = ServerNow(), faction = Overlord.PlayerFaction, capturer = capturer, guild = Sanitize(guild) }
     if not self:AddRow(row.ts, row.faction, row.capturer, row.guild, "own") then return false end
-    if not self:Broadcast(row) and C_Timer and C_Timer.After then
-        -- (Within FRESH_SEC: the retry is still the capturer's own word.)
-        C_Timer.After(30, function()
-            if not Overlord.InstanceSuspended then AR:Broadcast(row) end
-        end)
-    end
+    self:Broadcast(row)
+    -- (The first repeat is within FRESH_SEC: still the capturer's own word for his neighbours.)
+    self:TellAgain(row, self.ANNOUNCE_AGAIN)
     -- (Two guilds out of sight of each other can both finish: the fold keeps the first, and the
     -- second hears nothing it did not win.)
     local after = self:Fold().holder
@@ -735,11 +835,19 @@ end
 
 function AR:OnInstanceSuspend()
     self:StopTicker()
-    self.ask = nil
+    -- (A round under way stops whole: a new one after the instance, spaced as usual.)
+    self.ask, self.tried, self.roundBackground, self.askFails = nil, nil, nil, 0
+    if self.pullTicker then
+        self.pullTicker:Cancel()
+        self.pullTicker = nil
+    end
 end
 
 function AR:OnInstanceResume()
     self:CheckZone()
+    if C_Timer and C_Timer.NewTicker and not self.pullTicker then
+        self.pullTicker = C_Timer.NewTicker(self.PULL_TICK, function() AR:PullTick() end)
+    end
     if C_Timer and C_Timer.After then
         C_Timer.After(self.CATCHUP_DELAY, function() AR:CatchUp(false) end)
     end
@@ -755,6 +863,13 @@ if CreateFrame then
         if event == "PLAYER_LOGIN" then
             if C_Timer and C_Timer.After then
                 C_Timer.After(AR.CATCHUP_DELAY, function() AR:CatchUp(false) end)
+            end
+            -- 2.8.2: and background rounds on the PULL_TICK clock (CatchUp spaces new rounds by
+            -- CATCHUP_EVERY; a round under way goes on), not only at board opens: a capture that
+            -- missed us live came back only if we opened the board, and the boards of a ruleset
+            -- never met. In an instance the ticker waits for OnInstanceResume.
+            if C_Timer and C_Timer.NewTicker and not AR.pullTicker and not Overlord.InstanceSuspended then
+                AR.pullTicker = C_Timer.NewTicker(AR.PULL_TICK, function() AR:PullTick() end)
             end
             return
         end

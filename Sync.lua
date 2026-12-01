@@ -2453,7 +2453,10 @@ function Overlord.Sync:SendAddonChecked(msg, chatType, target, prefix)
         local directory = chatType == "WHISPER"
             and (not prefix or prefix == PREFIX or result == 3)
             and Overlord.ChannelDirectory
-        if directory and directory.chain then directory.chain.tokens, directory.chain.at = 0, GetTime() end
+        -- 2.8.2: an arena whisper refused stops the arena alone (SyncDirectory NoteWhisperRefused).
+        if directory and directory.NoteWhisperRefused then
+            directory:NoteWhisperRefused(self._arenaSending == true)
+        end
     end
     if chatType == "CHANNEL" then
         self:NoteChannelSendKind(self._channelSendKind or msg:match("^([^:]+)") or "?", ok, #msg)
@@ -2527,7 +2530,10 @@ Overlord.Sync.CHANNEL_MSG_BURST = 1
 Overlord.Sync.CHANNEL_KILL_INTERVAL = 30
 -- Donnees lentes ou deja portees par les rattrapages cibles (HR, SR whisper,
 -- rattrapage de carte) : jamais sur le canal, ou elles etaient refusees a 100 %.
-Overlord.Sync.CHANNEL_OFF_KINDS = { GK = true, GC = true, GA = true, GH = true, G7 = true, LO = true, LOC = true, LK = true, LC = true, LR = true, ZA = true }
+-- 2.8.2: the Gurubashi Arena (AC, AQ, AL) neither: the channel's and the group's one message a
+-- second belongs to the kills (SyncRelay ARENA).
+Overlord.Sync.CHANNEL_OFF_KINDS = { GK = true, GC = true, GA = true, GH = true, G7 = true, LO = true, LOC = true, LK = true, LC = true, LR = true, ZA = true,
+    AC = true, AQ = true, AL = true }
 
 function Overlord.Sync:TakeChannelToken(critical)
     local now = GetTime()

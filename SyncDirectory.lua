@@ -924,6 +924,24 @@ dir.GW_PER_MIN, dir.GW_COVER_SEC = 2, 600
 -- Never from the tokens kept for captures and sieges (the fights' reserve); those we pass on,
 -- GP_PER_MIN a minute (two Commanders, one per faction, make two).
 dir.GP_COVER_SEC, dir.GP_PER_MIN = 55, 4
+-- 2.8.2: Gurubashi Arena captures (AC, Arena.lua), a small fun feature, last of all: they leave or
+-- pass on only with the bucket's spare (arenaSpare), ARENA_PER_MIN a minute passed on for others,
+-- the fights' fan. They never count in the chain's PER_MIN / PER_GATEWAY intake, but a minute or
+-- a gateway the others filled stops them too.
+-- The spare is what a full bucket throws away (refill past CHAIN_BURST), at most ARENA_SPARE_MAX:
+-- the arena never takes a token our kill total, its settle rotation, fights or captures could use.
+-- (A floor under CHAIN_BURST still did: its last tokens were gone when a kill came 4 s later.) The
+-- arena's own whispers (catch-up asks and pages, SyncRelay) take the same spare.
+-- A copy the relay gives up whole before any of its whispers left gives its cover back
+-- (UncoverArena): the capturer's repeats and the next copies still pass. One capture is one fact for
+-- ARENA_COVER_SEC (Arena:ChainKey), whoever tells it. (Before, the chain carried none: without
+-- the channel a capture reached only Battle.net friends and each board showed its own captures.)
+-- ARENA_FAN: at most that many whispers per arena copy, leaves included (the spare may hold more;
+-- a wider fan only multiplied the copies down the line, and each whisper to a player gone offline
+-- empties the bucket for everybody's kills).
+-- ARENA_REFUSAL_HOLD: after any refused whisper the arena whispers nothing for that long.
+dir.ARENA_SPARE_MAX, dir.ARENA_PER_MIN, dir.ARENA_COVER_SEC, dir.ARENA_FAN = 3, 2, 360, 3
+dir.ARENA_REFUSAL_HOLD = 60
 -- Our own kill total (K) also goes to RAMPAGE_COLLECTORS guild mates (the same ones for the whole
 -- guild: the lowest hash of guild and name among the mates reached directly), inside the K fan.
 -- A rampage (GuildKillAlert) needs one client to hear five members of a guild; with the totals
@@ -948,8 +966,10 @@ dir.START_MEMORY, dir.OWN_COVER_SEC = 300, 10
 -- (chainShape); how many hands a start remembers for its release, over those tellings.
 dir.BEAT_MIN_HOLD, dir.START_HANDS = 300, 16
 dir.CHAIN_ROWS = 256
+-- arenaCover: the arena's covers, apart (ARENA_COVERS at most): never a row of the others' book.
 dir.chain = { tokens = dir.CHAIN_BURST, cover = {}, starts = {}, intake = {}, rows = 0,
-    minute = { at = -1000, count = 0 } }
+    minute = { at = -1000, count = 0 }, arenaCover = {}, arenaCovers = 0 }
+dir.ARENA_COVERS = 32
 for _, key in ipairs({ "chainOwn", "chainForwarded", "chainWhispers", "chainCovered", "chainCapped",
     "chainNoContact", "chainLeft", "chainStranger", "chainRetold", "chainUnvouched", "chainRampage" }) do dir.stats[key] = 0 end
 
@@ -1006,6 +1026,11 @@ local function chainShape(p)
         return gka and gka.ChainCoverKey and gka:ChainCoverKey(payload) and "fact" or nil
     end
     if kind == "K" then return #p.path == 1 and "rank" or nil end
+    -- Gurubashi Arena capture (Arena.lua AC): last of all (the bucket's spare, ARENA_PER_MIN).
+    if kind == "AC" then
+        local arena = addon.Arena
+        return arena and arena.ChainKey and arena:ChainKey(payload) and "fact" or nil
+    end
     -- 2.5.0: a Commander's position (its cover and pace: ChainTargets).
     if kind == "GP" then
         return payload:match("^[AH]:[^:]*:%-?%d+:%-?%d+:%d+:%d+:%d+:%d+$") and "fact" or nil
@@ -1311,8 +1336,11 @@ local function keep(book, key, value)
         if chain.rows > dir.CHAIN_ROWS then
             local at, rows = now(), 0
             for k, row in pairs(chain.cover) do
-                -- (Rampages are covered GW_COVER_SEC; everything else 300 s, or the book overflows.)
-                local limit = k:sub(1, 3) == "GW|" and math.max(300, dir.GW_COVER_SEC) or 300
+                -- (Rampages are covered GW_COVER_SEC, arena captures ARENA_COVER_SEC; everything
+                -- else 300 s, or the book overflows.)
+                local head = k:sub(1, 3)
+                local limit = (head == "GW|" and math.max(300, dir.GW_COVER_SEC))
+                    or (head == "AC|" and math.max(300, dir.ARENA_COVER_SEC)) or 300
                 if at - row.at > limit then chain.cover[k] = nil else rows = rows + 1 end
             end
             for k, row in pairs(chain.starts) do
@@ -1337,7 +1365,12 @@ end
 -- Every whisper counts: a fact of two fragments costs two tokens per contact.
 local function takeTokens(wanted, fragments)
     local chain, at = dir.chain, now()
-    chain.tokens = math.min(dir.CHAIN_BURST, chain.tokens + math.max(0, at - (chain.at or at)) * dir.CHAIN_RATE)
+    local raw = chain.tokens + math.max(0, at - (chain.at or at)) * dir.CHAIN_RATE
+    -- 2.8.2: what a full bucket throws away is the arena's (see ARENA_SPARE_MAX).
+    if raw > dir.CHAIN_BURST then
+        chain.arenaSpare = math.min(dir.ARENA_SPARE_MAX, (chain.arenaSpare or 0) + raw - dir.CHAIN_BURST)
+    end
+    chain.tokens = math.min(dir.CHAIN_BURST, raw)
     chain.at = at
     fragments = math.max(1, tonumber(fragments) or 1)
     local granted = math.min(wanted, math.floor(chain.tokens / fragments))
@@ -1395,6 +1428,13 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     if p.kind == "GW" then
         -- (Read once more here: its date may have just aged past the limit since chainShape.)
         key, window = addon.GuildKillAlert:ChainCoverKey(p.payload), self.GW_COVER_SEC
+        if not key then return nil end
+    end
+    local arena = p.kind == "AC"
+    local arenaWaiting
+    if arena then
+        key, arenaWaiting = addon.Arena:ChainKey(p.payload)
+        window = self.ARENA_COVER_SEC
         if not key then return nil end
     end
     local beat = p.kind == "GP"
@@ -1501,7 +1541,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     elseif shape ~= "retelling" then
         -- Told already. Our own report of a capture gives way only to a copy heard just now and
         -- dated at least as late (a copy made up in advance must not silence the capturer).
-        local cover = chain.cover[key]
+        local cover = (arena and chain.arenaCover or chain.cover)[key]
         local limit = (own and date) and math.min(window, self.OWN_COVER_SEC) or window
         if cover and at - cover.at < limit and not (date and date > (cover.date or 0)) then
             stats.chainCovered = stats.chainCovered + 1
@@ -1575,21 +1615,28 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
                 return nil
             end
         end
+        -- (2.8.2: an arena copy only reads the minute and the gateway's count: it never starts a
+        -- window nor takes a row of the book.)
         local minute = chain.minute
-        if at - minute.at >= 60 then minute.at, minute.count = at, 0 end
+        local minuteFull = at - minute.at < 60 and minute.count >= self.PER_MIN
+        if not arena and at - minute.at >= 60 then minute.at, minute.count = at, 0 end
         local gatewayKey = tostring(gateway or ""):lower()
         local intake = chain.intake[gatewayKey]
         if not intake or at - intake.at >= 60 then
-            intake = { at = at, count = 0 }
-            keep("intake", gatewayKey, intake)
+            if arena then
+                intake = nil
+            else
+                intake = { at = at, count = 0 }
+                keep("intake", gatewayKey, intake)
+            end
         end
-        if minute.count >= self.PER_MIN or intake.count >= self.PER_GATEWAY then
+        if minuteFull or (intake and intake.count >= self.PER_GATEWAY) then
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
         -- (2.2.2: counted once a whisper leaves, below: a fact capped by the tokens or without a
         -- contact spent the minute's intake for nothing.)
-        chain.pendingIntake = intake
+        chain.pendingIntake = not arena and intake or nil
     else
         chain.pendingIntake = nil
     end
@@ -1675,7 +1722,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     local wanted = math.min(shape == "rank" and self.RANK_FAN or self:FanFor(level), #view + #forced)
     wanted = math.max(0, math.min(wanted - #forced, #view))
     local rampage = p.kind == "GW"
-    local fight = p.kind == "FK" or rampage
+    local fight = p.kind == "FK" or rampage or arena
     if fight then wanted = math.max(0, math.min(wanted, self.FK_FAN - #forced)) end
     -- Leaves after the contacts, never for our own first-hand total (its settle rotation, SettleNext,
     -- reaches leaves too: a K is credited from its owner only, whoever receives it).
@@ -1700,7 +1747,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         end
     end
     local granted
-    local minuteKey = rampage and "gwMinute" or "fkMinute"
+    local minuteKey = rampage and "gwMinute" or (arena and "acMinute") or "fkMinute"
     if fight then
         local fk = chain[minuteKey]
         if not fk or at - fk.at >= 60 then
@@ -1709,18 +1756,26 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         end
         -- (The minute cap is for the fights we pass on: our own front's fight always leaves,
         -- paced by Recent activity itself; before, a busy evening's forwards silenced it.)
-        if not own and fk.count >= (rampage and self.GW_PER_MIN or self.FK_PER_MIN) then
+        if not own and fk.count >= (rampage and self.GW_PER_MIN or (arena and self.ARENA_PER_MIN) or self.FK_PER_MIN) then
+            stats.chainCapped = stats.chainCapped + 1
+            return nil
+        end
+        -- (A capture still waiting for its capturer to be known takes the minute's last arena
+        -- pass only: made-up names never crowd out the captures we believe.)
+        if arenaWaiting and not own and fk.count >= self.ARENA_PER_MIN - 1 then
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
     end
-    local reserve = (fight or beat) and self.FK_RESERVE or (not own and self.FORWARD_RESERVE) or nil
+    local reserve = (not arena and (fight or beat) and self.FK_RESERVE)
+        or (not own and self.FORWARD_RESERVE) or nil
     local total = #forced + wanted + leafCount
     local frags = math.max(1, tonumber(fragmentCount) or 1)
     -- Refill tokens once without spending yet (allows deferred commit on queue admission).
     takeTokens(0, 1)
-    local avail = reserve and math.max(0, chain.tokens - reserve) or chain.tokens
+    local avail = (arena and (self:ArenaMayWhisper() and chain.arenaSpare or 0)) or (reserve and math.max(0, chain.tokens - reserve)) or chain.tokens
     granted = math.min(total, math.floor(avail / frags))
+    if arena then granted = math.min(granted, self.ARENA_FAN) end
     if granted == 0 then
         chain.pendingIntake = nil
         stats.chainCapped = stats.chainCapped + 1
@@ -1751,6 +1806,58 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     return targets
 end
 
+-- (SyncRelay: an arena copy lost whole, none of its whispers sent.) row: the cover that copy wrote;
+-- a later copy's cover (another row) stays, and an earlier copy's cover it replaced comes back
+-- unless that copy was lost too (dead). spent: the spare it took, given back.
+function dir:UncoverArena(key, row, spent)
+    local chain = self.chain
+    spent = tonumber(spent)
+    if spent and spent > 0 then
+        chain.arenaSpare = math.min(self.ARENA_SPARE_MAX, (chain.arenaSpare or 0) + spent)
+    end
+    if type(key) ~= "string" or row == nil then return end
+    if chain.arenaCover[key] ~= row then
+        row.dead = true
+        return
+    end
+    if row.prev and not row.prev.dead then
+        chain.arenaCover[key] = row.prev
+    else
+        chain.arenaCover[key] = nil
+        chain.arenaCovers = math.max(0, chain.arenaCovers - 1)
+    end
+end
+
+-- The arena's own whispers (SyncRelay: catch-up asks and pages, arena copies off the chain) take
+-- the bucket's spare too, one per fragment: never a token the others could use.
+function dir:TakeArenaSpare(n)
+    if not self:ArenaMayWhisper() then return false end
+    local chain = self.chain
+    n = math.max(1, tonumber(n) or 1)
+    if (chain.arenaSpare or 0) < n then return false end
+    chain.arenaSpare = chain.arenaSpare - n
+    return true
+end
+
+-- The arena whispers only while the bucket is full (nobody else used it lately) and no whisper was
+-- refused for ARENA_REFUSAL_HOLD: its spare is never spent while the others are short.
+function dir:ArenaMayWhisper()
+    takeTokens(0, 1)
+    local chain = self.chain
+    return chain.tokens >= self.CHAIN_BURST and now() >= (chain.arenaHold or 0)
+end
+
+-- (Sync SendAddonChecked: a whisper refused.) Everything waits for the bucket to refill, unless the
+-- refused whisper was the arena's: then the arena alone stops (its spare, ARENA_REFUSAL_HOLD) and
+-- the others' bucket stays as it was (their own refusal empties it if the server really throttles).
+-- refusals: arena copies paid before it send no more member-list whispers (SyncRelay ARENA.epoch).
+function dir:NoteWhisperRefused(arena)
+    local chain, at = self.chain, now()
+    chain.refusals = (chain.refusals or 0) + 1
+    chain.arenaSpare, chain.arenaHold = 0, at + self.ARENA_REFUSAL_HOLD
+    if not arena then chain.tokens, chain.at = 0, at end
+end
+
 function dir:CommitChain(plan)
     if not plan or plan.committed then return end
     plan.committed = true
@@ -1758,7 +1865,11 @@ function dir:CommitChain(plan)
     local p, shape, own, at = plan.p, plan.shape, plan.own, plan.at
     local granted, frags, targets = plan.granted, plan.frags, plan.targets
     takeTokens(0, 1)
-    chain.tokens = math.max(0, chain.tokens - granted * frags)
+    if p.kind == "AC" then
+        chain.arenaSpare = math.max(0, (chain.arenaSpare or 0) - granted * frags)
+    else
+        chain.tokens = math.max(0, chain.tokens - granted * frags)
+    end
     if plan.fight and not own and granted > 0 and chain[plan.minuteKey] then
         chain[plan.minuteKey].count = chain[plan.minuteKey].count + 1
     end
@@ -1778,7 +1889,30 @@ function dir:CommitChain(plan)
         -- The point may be told again at once: a new wave is a new start.
         if plan.start and plan.start.cover then chain.cover[plan.start.cover] = nil end
     else
-        keep("cover", plan.key, { at = at, date = plan.date })
+        if p.kind == "AC" then
+            -- (An arena copy keeps the cover it replaced: lost whole, it gives that one back. Its
+            -- own small book: past ARENA_COVERS the old ones go, then all of them, only the arena's.)
+            local book = chain.arenaCover
+            local before = book[plan.key]
+            if before then
+                before.prev = nil
+            else
+                if chain.arenaCovers >= self.ARENA_COVERS then
+                    local n = 0
+                    for k, row in pairs(book) do
+                        if at - row.at > self.ARENA_COVER_SEC then book[k] = nil else n = n + 1 end
+                    end
+                    if n >= self.ARENA_COVERS then book, n = {}, 0; chain.arenaCover = book end
+                    chain.arenaCovers = n
+                end
+                chain.arenaCovers = chain.arenaCovers + 1
+            end
+            book[plan.key] = { at = at, date = plan.date, prev = before and before.at and before or nil }
+            plan.coverRow = book[plan.key]
+        else
+            keep("cover", plan.key, { at = at, date = plan.date })
+            plan.coverRow = chain.cover[plan.key]
+        end
         -- Our own fight brackets the chain took (FrontActivity checks its report left).
         if own and p.kind == "FK" then
             local took = self.ownFKTaken

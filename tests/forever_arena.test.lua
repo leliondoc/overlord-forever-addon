@@ -22,6 +22,7 @@ local POOL = Overlord:GetCurrentLeaderboardSavedVarsPool()
 local function reset()
     OverlordDB.arena = nil
     AR._fold, AR.ask, AR.tried, AR.caughtUpAt, AR.answered, AR.answerBudget = nil, nil, nil, nil, nil, nil
+    AR.bgAt, AR.roundBackground, AR.retryPending, AR.noPeerAt = nil, nil, nil, nil
     AR:Store()
 end
 local function know(name, guild, faction)
@@ -334,6 +335,63 @@ assert(AR:CatchUp(true))
 asked = #sends
 AR:OnAnswer(answer, "Peer One")
 assert(#sends == asked and AR.caughtUpAt and AR.ask == nil, "a ledger that differs for good was walked again")
+-- A neighbour that taught us nothing while the ledgers still differ: the next neighbour in the
+-- same round (ASK_TRIES in all), never a round ended on a neighbour that knows less.
+do
+    local peersFn = net.GetDirectPeers
+    net.GetDirectPeers = function() return { "Peer One", "Peer Two", "Peer Three", "Peer Four" } end
+    AR.caughtUpAt, AR.tried, AR.ask, AR.bgAt = clock - 2 * AR.CATCHUP_EVERY, nil, nil, nil
+    local function knowsLess(n) return string.format("1:%s:%d:1:1:%d:%d:", POOL, campaign, n, n) end
+    AR.dull, AR.dullCount = nil, nil
+    assert(AR:CatchUp(false, true) and AR.roundBackground)
+    local first = AR.ask.peer
+    AR:OnAnswer(knowsLess(1), first)
+    assert(AR.ask and AR.ask.peer ~= first and AR.ask.page == 1, "a neighbour that knew less ended the round")
+    AR:OnAnswer(knowsLess(2), AR.ask.peer)
+    assert(AR.ask, "the round stopped before ASK_TRIES neighbours")
+    AR:OnAnswer(knowsLess(3), AR.ask.peer)
+    assert(AR.ask == nil and AR.tried == nil and AR.bgAt == clock, "a round asked past ASK_TRIES neighbours")
+    -- A ledger already met that taught nothing ends the round at once (two ledgers that differ
+    -- for good cost one extra ask once, never three asks every round).
+    AR.bgAt = nil
+    assert(AR:CatchUp(false, true))
+    AR:OnAnswer(knowsLess(1), AR.ask.peer)
+    assert(AR.ask == nil and AR.tried == nil, "a ledger already met made the round ask again")
+    -- A walk (login, board open) never hops: one ledger's pages per walk.
+    AR.caughtUpAt, AR.dull, AR.dullCount = nil, nil, nil
+    assert(AR:CatchUp(true) and not AR.roundBackground)
+    AR:OnAnswer(knowsLess(4), AR.ask.peer)
+    assert(AR.ask == nil and AR.tried == nil, "a walk asked another neighbour")
+    -- Equal ledgers: the first answer ends the round (no cost when everybody agrees).
+    local n, sum = AR:Digest()
+    AR.bgAt, AR.caughtUpAt = nil, clock - 2 * AR.CATCHUP_EVERY
+    assert(AR:CatchUp(false, true))
+    AR:OnAnswer(string.format("1:%s:%d:1:1:%d:%d:", POOL, campaign, n, sum), AR.ask.peer)
+    assert(AR.ask == nil and AR.tried == nil, "a round went on after an equal ledger")
+    net.GetDirectPeers = peersFn
+end
+-- 2.8.2: a background round (the PULL_TICK clock) reads the first page only: no page 2 asked,
+-- the round ends; a board open during it walks on.
+reset(); AR.walked = nil
+-- (Before any walk this session the background clock walks: here one ran long ago.)
+AR.caughtUpAt = clock - 2 * AR.CATCHUP_EVERY
+assert(AR:CatchUp(true, true) and AR.roundBackground, "no background round")
+asked = #sends
+AR:OnAnswer(answer, "Peer One")
+assert(#sends == asked and AR.ask == nil and AR.bgAt == clock and AR.roundBackground == nil,
+    "a background round asked past the first page")
+-- Its own clock: it never holds back the next walk (login, board open) nor runs before one.
+assert(AR.caughtUpAt == clock - 2 * AR.CATCHUP_EVERY, "a background round moved the walks' clock")
+assert(not AR:CatchUp(false, true), "a background round ran CATCHUP_EVERY early")
+assert(AR:CatchUp(false) and not AR.roundBackground, "a board open was held back by a background round")
+AR.ask, AR.tried = nil, nil
+reset(); AR.walked = nil
+assert(AR:CatchUp(false, true) and not AR.roundBackground, "the first round of a session did not walk")
+reset(); AR.walked = nil
+assert(AR:CatchUp(true, false) and not AR.roundBackground)
+asked = #sends
+AR:OnAnswer(answer, "Peer One")
+assert(#sends == asked + 1, "a board-open round stopped at the first page")
 -- A newer answerer ledger is walked again.
 AR.caughtUpAt, AR.tried, AR.ask = nil, nil, nil
 assert(AR:CatchUp(true))
@@ -359,8 +417,10 @@ do
     net.Send = function() return false end
     assert(not AR:CatchUp(true) and AR.tried["Peer One"] == nil and #later == 1 and later[1].delay == 30,
         "a refused ask spent the neighbour or was never tried again")
+    assert(AR.retryPending and not AR:PullTick() and #later == 1, "the background tick started a second retry chain")
     later[1].fn(); later[2].fn()
     assert(AR.caughtUpAt and AR.tried == nil and #later == 2, "a refused ask was retried for ever")
+    assert(AR.caughtUpAt == clock - AR.CATCHUP_EVERY + AR.RETRY_GAP, "a round no ask left waited CATCHUP_EVERY, not RETRY_GAP")
     C_Timer.After = savedAfter
     net.Send = function(_, kind, payload, target) sends[#sends + 1] = { kind = kind, payload = payload, target = target }; return true end
     AR.caughtUpAt, AR.tried, AR.ask, AR.askFails = nil, nil, nil, 0
@@ -372,6 +432,15 @@ assert(AR.caughtUpAt and AR.tried == nil and AR.ask == nil, "the last page did n
 -- Every neighbour tried, none answered: the round ends too (the next one later), never stuck.
 AR.caughtUpAt, AR.tried = nil, { ["Peer One"] = true }
 assert(not AR:CatchUp(false) and AR.caughtUpAt and AR.tried == nil, "a failed round stopped the catch-up for good")
+-- Nobody to ask at all: no round left open, the peer list read again only RETRY_GAP later.
+do
+    local calls, peersFn = 0, net.GetDirectPeers
+    net.GetDirectPeers = function() calls = calls + 1; return {} end
+    AR.caughtUpAt, AR.tried, AR.noPeerAt = nil, nil, nil
+    assert(not AR:CatchUp(false) and AR.noPeerAt and AR.tried == nil and calls == 1, "a lone player's round stayed open")
+    assert(not AR:CatchUp(false) and calls == 1, "a lone player's tick read the peer list again before RETRY_GAP")
+    net.GetDirectPeers, AR.noPeerAt = peersFn, nil
+end
 net.Send, net.GetDirectPeers = savedSend, savedPeers
 
 -- 5. The pit: 5 minutes uncontested; another guild in the pit (even our faction) pauses it.
@@ -448,7 +517,9 @@ assert(AR:AddRow(server - 30, "Horde", "Hal Gamma", "Rival Guild", "content"))
 for i = #notices, 1, -1 do notices[i] = nil end
 AR:Complete("Late Guild")
 assert(board().holder.guild == "Rival Guild" and not saidTaken(), "a capture the fold skipped was announced as won")
--- Our announce refused by the relay: tried once more 30 s later (still first-hand), only then.
+-- 2.8.2: our announce is told again at ANNOUNCE_AGAIN (the first within the first-hand window, the
+-- last within the live one), whatever the relay said: the relay and the chain both send the arena
+-- last and may leave the first copy behind. Never past the live window.
 do
     local savedAfter, savedBroadcast = C_Timer.After, net.Broadcast
     local later, tries = {}, 0
@@ -456,21 +527,26 @@ do
     net.Broadcast = function() tries = tries + 1; return 0 end
     reset()
     AR:Complete("Retry Guild")
-    assert(tries == 1 and #later == 1 and later[1].delay == 30 and later[1].delay < AR.FRESH_SEC,
-        "a refused announce was not tried again within the first-hand window")
-    later[1].fn()
-    assert(tries == 2 and #later == 1, "the retry was not sent, or retried again")
-    net.Broadcast = function() tries = tries + 1; return 1 end
+    assert(tries == 1 and #later == #AR.ANNOUNCE_AGAIN and later[1].delay < AR.FRESH_SEC
+        and later[#later].delay < AR.LIVE_SEC - 5, "the announce was not told again within the live window")
+    for _, t in ipairs(later) do t.fn() end
+    assert(tries == 1 + #AR.ANNOUNCE_AGAIN, "a repeat of the announce was not sent")
+    later = {}
     reset()
-    AR:Complete("Retry Guild")
-    assert(tries == 3 and #later == 1, "an announce that went out was sent again")
+    AR:Complete("Late Repeat Guild")
+    server = server + AR.LIVE_SEC
+    later[1].fn()
+    server = server - AR.LIVE_SEC
+    assert(tries == 2 + #AR.ANNOUNCE_AGAIN, "a repeat went out past the live window")
     C_Timer.After, net.Broadcast = savedAfter, savedBroadcast
     reset()
 end
 guildName = "Pit Guild"
 -- Instance: the clock stops, nothing runs.
+AR.tried, AR.roundBackground = { ["Peer One"] = true }, true
 AR:OnInstanceSuspend()
 assert(ticker.cancelled and AR.ticker == nil, "the arena clock ran in an instance")
+assert(AR.tried == nil and AR.roundBackground == nil, "a catch-up round went on through an instance")
 
 -- 6. Chat lines: only for the guilds concerned, each kind at most every 30 minutes.
 local lines = {}
