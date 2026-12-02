@@ -3319,7 +3319,7 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
     elseif msgType == "ZD" then
         -- 2.4.0: defenders the capturer cannot see (ZoneDefense.lua).
         if Overlord.ZoneDefense and Overlord.ZoneDefense.OnReport then
-            ok, err = pcall(Overlord.ZoneDefense.OnReport, Overlord.ZoneDefense, payload or "", sender)
+            ok, err = pcall(Overlord.ZoneDefense.OnReport, Overlord.ZoneDefense, payload or "", sender, channel)
         end
     elseif msgType == "NR" then
         ok, err = pcall(self.OnReceiveCaptureNetworkProbeReply,

@@ -660,8 +660,14 @@ local function CanClaimLocalCaptureAuthority(zone)
     return not IsOfficialCapturerFresh(zone)
 end
 
+-- 2.8.4: held back by unseen defenders (ZoneDefense HeldBack): no takeover of an ally's capture.
+local function HeldBack(zone)
+    local defense = Overlord.ZoneDefense
+    return defense ~= nil and defense.HeldBack ~= nil and defense:HeldBack(zone) == true
+end
+
 local function MaybeTakeOverStaleAllyCaptureAuthority(zone)
-    if not zone or zone.holdAuthorityLocal then return false end
+    if not zone or zone.holdAuthorityLocal or HeldBack(zone) then return false end
     if zone.status ~= "in_progress" or zone.owner ~= Overlord.PlayerFaction then return false end
     -- 2.1.1: no ticks in the guild, so no verdict on silence (see KeepFollowing).
     if Overlord.GuildLane and Overlord.GuildLane:KeepFollowing(zone) then return false end
@@ -944,7 +950,8 @@ local function ZoneTickOne(zoneCtrl, zone, deltaTime, playerZoneId)
             end
             zone.isHolding = true
             zone.isPaused = false
-            if zone.owner == Overlord.PlayerFaction and CanClaimLocalCaptureAuthority(zone) then
+            if zone.owner == Overlord.PlayerFaction and CanClaimLocalCaptureAuthority(zone)
+                and (zone.holdAuthorityLocal or not HeldBack(zone)) then
                 if not zone.holdAuthorityLocal and Overlord.CaptureLease
                     and Overlord.CaptureLease.PromoteRemoteToLocal then
                     if not Overlord.CaptureLease:PromoteRemoteToLocal(zone) then
@@ -1008,6 +1015,10 @@ function Overlord.ZoneControl:Update(deltaTime)
     -- 2.4.0: standing on a point of ours that the other faction is capturing, we say so, seen
     -- or not by its capturer (ZoneDefense.lua).
     local defense = Overlord.ZoneDefense
+    -- 2.8.4: standing on a point somebody we cannot see captures (ally or enemy), we say so.
+    if playerZone and defense and defense.TickUnseenCapture then
+        pcall(defense.TickUnseenCapture, defense, playerZone)
+    end
     if playerZone and defense and defense.TickDefender then
         pcall(defense.TickDefender, defense, playerZone)
     end
@@ -1592,7 +1603,7 @@ function Overlord.ZoneControl:UpdateHoldTimer(zone, deltaTime)
                 local lease = Overlord.CaptureLease
                 if lease and lease.NoteStanding then
                     lease:NoteStanding(zone)
-                    if not waveClock and lease:ReliefDue(zone) then
+                    if not waveClock and not HeldBack(zone) and lease:ReliefDue(zone) then
                         local took, _, previous = lease:TakeOverStanding(zone)
                         if took then
                             lastZSBroadcast[zone.id] = GetTime()

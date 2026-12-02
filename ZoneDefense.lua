@@ -17,25 +17,29 @@
 --    defenders stood on it on theirs, nobody able to see or stop him (Ashenvale, 2026-11-10).
 --    * Always: a defender standing on a point of his faction that is being captured, with no
 --      enemy in sight, is told so in the chat (once per NOTICE_GAP and point). Nothing is sent.
---    * Only with HOLDS_CAPTURES (off: see below): the defenders also say how many they are
+--    * With HOLDS_CAPTURES (on since 2.8.4): the defenders also say how many they are
 --      ("ZD zone:wave:capturer:count:layer", a few of them, once per GAP seconds and wave); it
 --      travels like the start of the capture did, back to the other faction, and nobody answers
 --      it. The capturer's client counts them as enemies on the point for TTL seconds, never more
 --      than his own side (the timer goes back at its plain pace at most), and a capture lost
---      that way is not started again for LOCK seconds.
+--      that way is not started again for LOCK seconds, nor an ally's taken over meanwhile
+--      (HeldBack). A report is counted from when it was said, not from its arrival. Never on a
+--      capital (holdsOn): a siege gives the victory.
 --
---    HOLDS_CAPTURES is off because nothing proves that the author of a "ZD" stands on the point:
---    across factions only Battle.net friends are named by the game, every other name is written
---    by a relay. Anybody could stall the captures of the other faction from anywhere. Everything
---    else that crosses that way only changes what a map shows. Turning it on is a decision about
---    the game, not about the code.
+--    Nothing proves that the author of a "ZD" stands on the point: across factions only
+--    Battle.net friends are named by the game, every other name is written by a relay, so anybody
+--    could stall the captures of the other faction from anywhere. Off from 2.4.0 to 2.8.3 for that
+--    reason; turned on in 2.8.4 by the author's decision (2026-12-02, Kaelith's report: a node
+--    taken from another layer must meet its defenders): nobody cheats over front points, the
+--    forgers went after keeps and outposts, which this file never touches. Not on capitals, the
+--    same day: that is where a forged report would pay most.
 --
 -- Nothing here is sent or read inside an instance. Local only: no saved data.
 Overlord = Overlord or {}
 Overlord.ZoneDefense = Overlord.ZoneDefense or {}
 local Defense = Overlord.ZoneDefense
 
-Defense.HOLDS_CAPTURES = false
+Defense.HOLDS_CAPTURES = true
 -- TTL: how long a report counts for the capturer. GAP: between two reports of one wave.
 -- LOCK: no new capture of ours on a point just held against us by unseen defenders.
 -- FIRST_WAIT + SPREAD: before the first report. SPEAKERS: how many of the defenders speak, on
@@ -47,10 +51,10 @@ Defense.TTL, Defense.GAP, Defense.LOCK, Defense.MAX_COUNT = 45, 30, 120, 40
 Defense.FIRST_WAIT, Defense.SPREAD, Defense.SPEAKERS = 1.5, 6, 3
 Defense.NOTICE_GAP, Defense.MUTE_SEC, Defense.SETTLE = 300, 165, 30
 Defense.HANDOVER = 10
-Defense.stats = { said = 0, heard = 0, applied = 0, held = 0, frozen = 0, told = 0, heldTaken = 0 }
+Defense.stats = { said = 0, heard = 0, applied = 0, held = 0, frozen = 0, told = 0, heldTaken = 0, unseen = 0, stale = 0 }
 
 local held = {}      -- capturer: zone id -> { count, at, seen }
-local locks = {}     -- capturer: zone id -> { untilAt, layer }
+local locks = {}     -- capturer: zone id -> { untilAt, layer, held (by unseen defenders) }
 local said = {}      -- defender: zone id -> { wave, firstAt, dueAt, heardAt }
 local muted = {}     -- defending faction: zone id -> { key, untilAt }
 local noticeAt = {}  -- "<role>|<zone id>" -> GetTime() of the last chat line
@@ -63,6 +67,11 @@ end
 -- The waits below end on a sign of a real one (Shard:NoteHop: a group joined, a phase change).
 local function hopEpoch()
     return Overlord.Shard and tonumber(Overlord.Shard.layerEpoch) or 0
+end
+
+-- Do unseen defenders hold captures of this point? Front points only, never a capital.
+local function holdsOn(zone)
+    return Defense.HOLDS_CAPTURES and not zone.isCapital
 end
 
 local function zoneOf(zoneId)
@@ -125,7 +134,7 @@ function Defense:TickDefender(zone)
     if not control or not sync or control:IsPlayerInNonCaptureStateForSync() then return false end
     local now = GetTime()
     local L = Overlord.L or {}
-    if not self.HOLDS_CAPTURES then
+    if not holdsOn(zone) then
         -- Told, nothing more: a few seconds after the capture began (its capturer may walk into
         -- sight), and only with no enemy at all in sight (one in sight is fought on the spot).
         if not noticeDue("defender", zone) or now - (tonumber(remote.openedAt) or now) < self.FIRST_WAIT + self.SPREAD then
@@ -185,6 +194,107 @@ function Defense:TickDefender(zone)
     return true
 end
 
+-- 2.8.4: a point the player stands on while somebody he cannot see captures it (Kaelith,
+-- 2026-12-01: "someone on another layer"). His client starts no capture of its own there (one
+-- capture per point, ZoneControl CheckPlayerPosition) and the chat said nothing: an ally only
+-- saw a timer run, an enemy read "contest the zone" and could not. Now one line per capture:
+-- an ally's (he follows its timer) or the other faction's (over a point of ours, where unseen
+-- defenders hold, holdsOn: our presence still pushes it back; else nobody can stop it from here). Only
+-- when its capturer is out of sight (CaptureLease: a group member or a unit the game shows us,
+-- on the disc) and, for the other faction, with no enemy in sight at all (one in sight is fought
+-- on the spot), and not when his layer code is proven ours. Out of sight is no proof of another
+-- layer (a disc is wider than nameplate range): the line says both. zone._captureUnseen tells the
+-- panel (UI RefreshActiveZone). Local only: nothing is sent. The sight check runs every
+-- UNSEEN_CHECK seconds, on the point the player stands on only.
+Defense.UNSEEN_WAIT, Defense.UNSEEN_CHECK, Defense.UNSEEN_GAP = 5, 2, 300
+local unseen = {}    -- zone id -> { wave, since, tickAt, checkedAt, out, told, toldAt }
+
+function Defense:CaptureUnseen(zone)
+    return zone ~= nil and zone._captureUnseen ~= nil and GetTime() - zone._captureUnseen < 3
+end
+
+function Defense:TickUnseenCapture(zone)
+    if not zone or zone._outpost then return false end
+    local remote = zone._remoteCaptureLease
+    local mine = Overlord.PlayerFaction
+    local control = Overlord.ZoneControl
+    local row = unseen[zone.id]
+    if Overlord.InstanceSuspended or not remote or not remote.waveId or not remote.originName or not mine
+        or zone.holdAuthorityLocal or zone.status ~= "in_progress"
+        or remote.owner ~= zone.owner or not control then
+        zone._captureUnseen = nil
+        if row and row.wave then unseen[zone.id] = { toldAt = row.toldAt } end
+        return false
+    end
+    local now = GetTime()
+    if not row or row.wave ~= remote.waveId then
+        row = { wave = remote.waveId, since = now, toldAt = row and row.toldAt or nil }
+        unseen[zone.id] = row
+    end
+    -- Back on the point after leaving it: the wait starts again (he may be in sight by now).
+    if row.tickAt and now - row.tickAt > 10 then
+        row.since, row.checkedAt, row.out = now, nil, nil
+    end
+    row.tickAt = now
+    -- Mounted, dead or in stealth: no capture of his could start anyway; the clock waits.
+    if control:IsPlayerInNonCaptureStateForSync() then
+        zone._captureUnseen = nil
+        row.since = now
+        return false
+    end
+    if now - row.since < self.UNSEEN_WAIT or now - (tonumber(remote.openedAt) or now) < self.UNSEEN_WAIT then
+        return false
+    end
+    if row.checkedAt and now - row.checkedAt < self.UNSEEN_CHECK then
+        if row.out then zone._captureUnseen = now end
+        return false
+    end
+    row.checkedAt = now
+    local lease = Overlord.CaptureLease
+    local inSight = lease ~= nil and lease.CapturerInSight ~= nil and lease:CapturerInSight(zone, remote)
+    local enemy = remote.owner ~= mine
+    if not inSight and enemy then
+        control:ScanNearbyPlayers(zone)
+        local scan = control.GetCachedScan and control:GetCachedScan() or nil
+        inSight = scan ~= nil and scan.zoneId == zone.id and (tonumber(scan.visibleEnemy) or 0) > 0
+    end
+    if not inSight then
+        local shard, theirs = Overlord.Shard, tonumber(zone.zsRelayCapturerShard)
+        inSight = theirs ~= nil and shard ~= nil and shard.IsOurLayer ~= nil and shard:IsOurLayer(theirs) == true
+    end
+    row.out = not inSight
+    zone._captureUnseen = row.out and now or nil
+    if inSight or row.told then return false end
+    row.told = true
+    -- (A relief opens a new wave of the same capture, a lease may drop and come back: not told
+    -- again within UNSEEN_GAP, the same gap as the other lines of a point.)
+    if row.toldAt and now - row.toldAt < self.UNSEEN_GAP then return false end
+    -- (The other faction's: the defender's line of TickDefender says the same, one of the two.)
+    if enemy and not noticeDue("defender", zone) then return false end
+    row.toldAt = now
+    local L = Overlord.L or {}
+    local name = lease and lease.DisplayName and lease:DisplayName(remote.originName) or "?"
+    local text
+    if enemy and holdsOn(zone) and enemyWaveOverOurs(zone) then
+        noticeAt["defender|" .. tostring(zone.id)] = now
+        text = string.format(L.CAPTURE_UNSEEN_DEFEND
+            or "%s: %s is capturing this point and you do not see them: out of sight on the point, or on another layer. Your presence still counts: stay on the point and their capture goes back.",
+            zone.name or zone.id, name)
+    elseif enemy then
+        noticeAt["defender|" .. tostring(zone.id)] = now
+        text = string.format(L.CAPTURE_UNSEEN_ENEMY
+            or "%s: %s is capturing this point and you do not see them: out of sight on the point, or on another layer, where you cannot see or stop each other. No capture can start here while theirs runs.",
+            zone.name or zone.id, name)
+    else
+        text = string.format(L.CAPTURE_UNSEEN_ALLY
+            or "%s: %s is already capturing this point, out of your sight: elsewhere on the point, or on another layer. You follow their timer; your own capture cannot start while theirs runs.",
+            zone.name or zone.id, name)
+    end
+    if Overlord.PrintNotification then Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
+    self.stats.unseen = (self.stats.unseen or 0) + 1
+    return true
+end
+
 -- Tests and the bench: the same as the constant, and the relay carries "ZD" or not with it.
 function Defense:SetHoldsCaptures(on)
     self.HOLDS_CAPTURES = on == true
@@ -215,7 +325,10 @@ end
 -- A report heard ("ZD"): zone:wave:capturer:count:layer
 -- ---------------------------------------------------------------------------
 
-function Defense:OnReport(payload, sender)
+-- channel: "BETA" for a copy the relay delivers, dated by its packet (Sync:WordSaidAt): a copy
+-- that waited in a busy queue is counted from when it was said, and not at all once older than
+-- TTL (the defenders it names may be gone).
+function Defense:OnReport(payload, sender, channel)
     if not self.HOLDS_CAPTURES or Overlord.InstanceSuspended or type(payload) ~= "string" then return false end
     local zoneId, wave, capturer, rawCount = strsplit(":", payload)
     local count = tonumber(rawCount)
@@ -223,9 +336,14 @@ function Defense:OnReport(payload, sender)
         or not count or count < 1 or count ~= math.floor(count) then return false end
     count = math.min(count, self.MAX_COUNT)
     local zone = zoneOf(zoneId)
-    if not zone then return false end
-    self.stats.heard = self.stats.heard + 1
+    if not zone or not holdsOn(zone) then return false end
     local sync, mine, now = Overlord.Sync, Overlord.PlayerFaction, GetTime()
+    local saidAt = math.min(now, sync and sync.WordSaidAt and tonumber(sync:WordSaidAt(channel)) or now)
+    if now - saidAt > self.TTL then
+        self.stats.stale = (self.stats.stale or 0) + 1
+        return false
+    end
+    self.stats.heard = self.stats.heard + 1
     -- Our own capture of a point the other faction held when it began. Whatever wave the report
     -- names: several of us may have begun one, and theirs is the one the defenders heard of.
     if zone.holdAuthorityLocal and zone.isHolding and zone.status == "in_progress" and zone.owner == mine
@@ -233,9 +351,11 @@ function Defense:OnReport(payload, sender)
         and sync and sync.IsSenderLocalPlayer and not sync:IsSenderLocalPlayer(sender) then
         -- The defenders of one round (several may speak) count once, by their highest number;
         -- a later round says how many are left.
+        -- (A copy of an older round that arrives after a newer one says nothing new.)
         local row = held[zone.id]
-        if row and now - row.at < self.GAP / 2 then count = math.max(count, row.count) end
-        held[zone.id] = { count = count, at = now, seen = row and row.seen or nil }
+        if row and saidAt < row.at - self.GAP / 2 then return true end
+        if row and math.abs(saidAt - row.at) < self.GAP / 2 then count = math.max(count, row.count) end
+        held[zone.id] = { count = count, at = math.max(saidAt, row and row.at or saidAt), seen = row and row.seen or nil }
         self.stats.applied = self.stats.applied + 1
         return true
     end
@@ -244,7 +364,7 @@ function Defense:OnReport(payload, sender)
     if remote and remote.waveId == wave then
         self:Mute(zone, remote)
         local row = said[zone.id]
-        if row and row.wave == wave then row.heardAt = now end
+        if row and row.wave == wave then row.heardAt = math.max(row.heardAt or saidAt, saidAt) end
         return true
     end
     return false
@@ -266,7 +386,7 @@ function Defense:UnseenDefenders(zone, seen, friends)
     end
     seen = tonumber(seen) or 0
     row.seen = seen
-    if row.count > seen and zone.holdAuthorityLocal then
+    if row.count > seen and zone.holdAuthorityLocal and noticeDue("capturer", zone) then
         local L = Overlord.L or {}
         notice("capturer", zone, string.format(
             L.DEFENSE_UNSEEN_DEFENDERS or "%s: %d defender(s) you cannot see hold this point (another layer). Your capture is pushed back while they stay.",
@@ -282,7 +402,7 @@ function Defense:NoteWaveFailed(zone)
     if not row or not self.HOLDS_CAPTURES or GetTime() - row.at > self.TTL then return false end
     held[zone.id] = nil
     if row.count <= (tonumber(row.seen) or 0) then return false end
-    locks[zone.id] = { untilAt = GetTime() + self.LOCK, layer = hopEpoch() }
+    locks[zone.id] = { untilAt = GetTime() + self.LOCK, layer = hopEpoch(), held = true }
     self.stats.held = self.stats.held + 1
     return true
 end
@@ -305,6 +425,14 @@ function Defense:IsLocked(zone)
         return false
     end
     return true
+end
+
+-- Held back by unseen defenders (NoteWaveFailed), not a handover's short wait: nor do we take
+-- over the capture of an ally on that point (his release, a relief, a silent capturer) while the
+-- wait runs. Without it two allies took the capture from each other every few seconds, a new
+-- wave each time, where one alone tries once per LOCK.
+function Defense:HeldBack(zone)
+    return self:IsLocked(zone) and locks[zone.id].held == true
 end
 
 -- ---------------------------------------------------------------------------
@@ -607,7 +735,7 @@ function Defense:GetDiagnostics()
 end
 
 function Defense:_Reset()
-    held, locks, said, muted, noticeAt = {}, {}, {}, {}, {}
+    held, locks, said, muted, noticeAt, unseen = {}, {}, {}, {}, {}, {}
     for key in pairs(self.stats) do self.stats[key] = 0 end
     for zone in pairs(followedHold) do followedHold[zone] = nil end
 end
@@ -618,4 +746,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["ZoneDefense.lua"] = function() return { Defense = Defense, held = held, locks = locks, said = said, muted = muted, noticeAt = noticeAt } end
+Overlord.MemoryParts["ZoneDefense.lua"] = function() return { Defense = Defense, held = held, locks = locks, said = said, muted = muted, noticeAt = noticeAt, unseen = unseen } end

@@ -468,6 +468,25 @@ expect(zone._remoteCaptureLease and zone._remoteCaptureLease.waveId == "wcorelay
 expect(not Lease._IsTombstoned(zone.id, zone._remoteCaptureLease.originKey, "wcorelay"),
     "the kept first-hand wave was marked (its Barricade would be refused)")
 expect(not Lease:ShouldRejectFinal(zone, "Alice", "wcorelay"), "a relayed ZR blocked the first-hand wave's final")
+-- 2.8.4: a name for a chat line is the name itself, whatever was written after it.
+expect(Lease:DisplayName("Ally Mate") == "Ally Mate" and Lease:DisplayName("Ally Mate-Some free text") == "Ally Mate"
+    and Lease:DisplayName("Ally Mate |cFF00FF00x") == "Ally Mate" and Lease:DisplayName("-x") == "?",
+    "a chat line shows what was written after a name")
+-- 2.8.4: nor when unseen defenders hold us back (ZoneDefense HeldBack): we take nothing over, and
+-- the first-hand wave stays; the origin's own release ends it.
+local realDefense = Overlord.ZoneDefense
+Overlord.ZoneDefense = { HeldBack = function() return true end }
+Overlord.Sync.IsUnauthenticatedRelayOrigin = function(_, who) return who == "Alice" end
+expect(not Lease:ReceiveRelease(zone.id .. ":wcorelay:Alice", "Alice"), "held back, a relayed ZR was taken")
+Overlord.Sync.IsUnauthenticatedRelayOrigin = realRelayedOrigin
+expect(zone._remoteCaptureLease and zone._remoteCaptureLease.waveId == "wcorelay" and zone.isHolding
+    and zone.status == "in_progress" and not zone.holdAuthorityLocal, "held back, a relayed ZR ended a first-hand wave")
+expect(not Lease._IsTombstoned(zone.id, zone._remoteCaptureLease.originKey, "wcorelay"),
+    "held back, the kept first-hand wave was marked")
+expect(Lease:ReceiveRelease(zone.id .. ":wcorelay:Alice", "Alice"), "held back, the origin's own release was refused")
+expect(zone._remoteCaptureLease == nil and not zone.holdAuthorityLocal and not zone._localCaptureWaveId
+    and zone.status == "captured" and zone.owner == "Horde", "held back, the origin's own release did not end its capture")
+Overlord.ZoneDefense = realDefense
 
 -- Un ZR direct autorise immediatement le co-capteur local deja sur le disque
 -- a reprendre avec une nouvelle generation, meme pendant le soft-TTL.
