@@ -3056,9 +3056,11 @@ local function BuildActiveZoneStatusKey(az, ef)
     if Overlord.IsLoginZoneDisplayPending and Overlord:IsLoginZoneDisplayPending(az) then
         return (az.id or "?") .. "|sync"
     end
+    local defense = Overlord.ZoneDefense
     return (az.id or "?") .. "|" .. (az.status or "") .. "|" .. (az.owner or "") .. "|"
         .. (az.isContested and 1 or 0) .. (az.isPaused and 1 or 0) .. (az.isHolding and 1 or 0)
         .. ((az.status == "in_progress" and az.owner == ef) and 1 or 0)
+        .. ((defense and defense.CaptureUnseen and defense:CaptureUnseen(az)) and 1 or 0)
 end
 
 -- Le target Outpost du HUD est un objet de vue reutilise. Le panneau principal ne
@@ -3284,6 +3286,9 @@ function Overlord.UI:RefreshActiveZone()
     if not statusChanged then return end
 
     local enemyCapturing = (az.status == "in_progress" and az.owner == ef)
+    -- 2.8.4: its capturer out of sight (ZoneDefense TickUnseenCapture): maybe another layer.
+    local captureUnseen = Overlord.ZoneDefense and Overlord.ZoneDefense.CaptureUnseen
+        and Overlord.ZoneDefense:CaptureUnseen(az) or false
 
     -- Couleur du fill selon l'etat
     if az.isContested then
@@ -3294,6 +3299,18 @@ function Overlord.UI:RefreshActiveZone()
         activeZoneFrame.holdBar:SetFillColor(C.orange[1], C.orange[2], C.orange[3], 0.8)
         activeZoneFrame.statusTag:SetText(L.UI_PAUSED)
         activeZoneFrame.statusTag:SetTextColor(C.orange[1], C.orange[2], C.orange[3])
+    elseif captureUnseen and enemyCapturing then
+        -- 2.8.4: nobody in sight to contest (ZoneDefense TickUnseenCapture), before isHolding: a
+        -- player standing on a point under capture is marked holding (ZoneTickOne) without leading it.
+        activeZoneFrame.holdBar:SetFillColor(C.orange[1], C.orange[2], C.orange[3], 0.8)
+        activeZoneFrame.statusTag:SetText(string.format(L.UI_ENEMY_CAPTURING_UNSEEN
+            or "ENEMY CAPTURING %s: out of sight, maybe another layer", tostring(az.name or "")))
+        activeZoneFrame.statusTag:SetTextColor(C.orange[1], C.orange[2], C.orange[3])
+    elseif captureUnseen then
+        -- An ally's capture we only follow, its capturer out of sight.
+        activeZoneFrame.holdBar:SetFillColor(C.blue[1], C.blue[2], C.blue[3], 0.8)
+        activeZoneFrame.statusTag:SetText(L.UI_ALLY_CAPTURING_UNSEEN or "Ally capturing, out of sight: maybe another layer")
+        activeZoneFrame.statusTag:SetTextColor(C.blueBright[1], C.blueBright[2], C.blueBright[3])
     elseif az.isHolding then
         activeZoneFrame.holdBar:SetFillColor(C.blue[1], C.blue[2], C.blue[3], 0.8)
         activeZoneFrame.statusTag:SetText("")

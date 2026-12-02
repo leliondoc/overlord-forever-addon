@@ -145,7 +145,9 @@ Overlord.Sync.SendSyncRequest = function() asked = asked + 1 end
 do
     Defense:_Reset()
     sent, printed = {}, {}
-    assert(Defense.HOLDS_CAPTURES == false, "unseen defenders hold captures without anybody having decided so")
+    -- 2.8.4: on by default (the author's decision, 2026-12-02); this section checks the switch off.
+    assert(Defense.HOLDS_CAPTURES == true, "unseen defenders do not hold captures by default")
+    Defense:SetHoldsCaptures(false)
     enemyWave(back, "Hugo Sky", "wdef", 3)
     assert(not Defense:TickDefender(back) and #printed == 0, "told before the capturer could walk into sight")
     mono = mono + Defense.FIRST_WAIT + Defense.SPREAD + 0.1
@@ -200,6 +202,11 @@ do
     mono = firstSaid + 10
     assert(not Defense:TickDefender(back) and #sent == 1, "a second report inside the gap")
     mono = firstSaid + 20
+    -- (2.8.4: a copy the relay delivers late is dated when it was said: it moves nothing on.)
+    Overlord.Sync.WordSaidAt = function(_, channel) return channel == "BETA" and GetTime() - 25 or GetTime() end
+    assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate", "BETA"), "a late copy of a report was not heard")
+    assert(select(3, Defense._Peek()).back.heardAt == firstSaid, "a late copy dated the last report from its arrival")
+    Overlord.Sync.WordSaidAt = nil
     assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate"), "a report of a group mate was not heard")
     mono = firstSaid + Defense.GAP + 1
     assert(not Defense:TickDefender(back) and #sent == 1, "we spoke although a group mate just did")
@@ -253,19 +260,20 @@ do
     Defense:_Reset()
     printed = {}
     -- Our own capture of a point the other faction holds.
-    local target = capital
+    local target = point("ztarget", "Horde")
+    zones.ztarget = target
     target.status, target.owner, target.previousOwner = "in_progress", "Alliance", "Horde"
     target.isHolding, target.holdAuthorityLocal, target._localCaptureWaveId, target._localCaptureOpenedAt = true, true, "wmine", mono
     assert(Defense:UnseenDefenders(target, 0, 1) == 0, "defenders out of nowhere")
-    for _, bad in ipairs({ "zcapital:w bad:Hugo Sky:5:3", "zcapital:wmine:Local Hero:0:3", "zcapital:wmine:Local Hero:x:3",
-        "zcapital:wmine:Local Hero:2.5:3", "nowhere:wmine:Local Hero:5:3", "zcapital:wmine", "",
-        "zcapital:" .. string.rep("w", 60) .. ":Local Hero:5:3", "zcapital::Local Hero:5:3" }) do
+    for _, bad in ipairs({ "ztarget:w bad:Hugo Sky:5:3", "ztarget:wmine:Local Hero:0:3", "ztarget:wmine:Local Hero:x:3",
+        "ztarget:wmine:Local Hero:2.5:3", "nowhere:wmine:Local Hero:5:3", "ztarget:wmine", "",
+        "ztarget:" .. string.rep("w", 60) .. ":Local Hero:5:3", "ztarget::Local Hero:5:3" }) do
         assert(not Defense:OnReport(bad, "Enemy One"), "a report that is not ours to take was taken: " .. bad)
     end
-    assert(not Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Local Hero"), "our own word counted against us")
+    assert(not Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Local Hero"), "our own word counted against us")
     assert(Defense:UnseenDefenders(target, 0, 1) == 0, "a refused report was counted")
     -- Whatever wave of ours on this point the defenders heard of (several of us may have begun one).
-    assert(Defense:OnReport("zcapital:wother:Ally Mate:5:3", "Enemy One"), "the report of the defenders was refused")
+    assert(Defense:OnReport("ztarget:wother:Ally Mate:5:3", "Enemy One"), "the report of the defenders was refused")
     assert(Defense:UnseenDefenders(target, 1, 8) == 5, "the defenders were not counted")
     assert(#printed == 1 and printed[1]:find("5", 1, true), "the capturer was not told why his capture goes back")
     -- Never more than our own side: a number nobody can check pushes the timer at its plain pace.
@@ -273,35 +281,35 @@ do
         "unseen defenders counted for more than our own side")
     assert(Defense:UnseenDefenders(target, 6, 2) == 5 and #printed == 1, "nothing to say when we see more than were reported")
     -- Several speakers of one round count once, by the highest number; a later round replaces it.
-    Defense:OnReport("zcapital:wmine:Local Hero:2:3", "Enemy Two")
+    Defense:OnReport("ztarget:wmine:Local Hero:2:3", "Enemy Two")
     assert(Defense:UnseenDefenders(target, 0, 8) == 5, "a second speaker of the same round lowered the count")
     mono = mono + Defense.GAP / 2 + 1
-    Defense:OnReport("zcapital:wmine:Local Hero:2:3", "Enemy Two")
+    Defense:OnReport("ztarget:wmine:Local Hero:2:3", "Enemy Two")
     assert(Defense:UnseenDefenders(target, 0, 8) == 2, "defenders who left were still counted at the next round")
     mono = mono + Defense.GAP
-    Defense:OnReport("zcapital:wmine:Local Hero:900:3", "Enemy Two")
+    Defense:OnReport("ztarget:wmine:Local Hero:900:3", "Enemy Two")
     assert(Defense:UnseenDefenders(target, 0, 100) == Defense.MAX_COUNT, "the count is bounded on arrival too")
     -- Only while it is fresh.
     mono = mono + Defense.TTL + 1
     assert(Defense:UnseenDefenders(target, 0, 8) == 0, "an old report still counted")
     -- A point that was nobody's when our capture began is nobody's to defend.
     target.previousOwner = nil
-    assert(not Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Enemy One"), "defenders of a point that was nobody's")
+    assert(not Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One"), "defenders of a point that was nobody's")
     target.previousOwner = "Horde"
     -- Held back that way: not started again at once, unless we changed layer.
     assert(not Defense:NoteWaveFailed(target) and not Defense:IsLocked(target), "a capture lost for another reason is not locked")
-    Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Enemy One")
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One")
     Defense:UnseenDefenders(target, 5, 8)
     assert(not Defense:NoteWaveFailed(target) and not Defense:IsLocked(target),
         "a fight lost against enemies in plain sight locked the point")
-    Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Enemy One")
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One")
     Defense:UnseenDefenders(target, 0, 8)
     assert(Defense:NoteWaveFailed(target) and Defense:IsLocked(target), "a capture held back by unseen defenders started again at once")
     mono = mono + Defense.LOCK - 1
     assert(Defense:IsLocked(target), "the wait ended early")
     mono = mono + 2
     assert(not Defense:IsLocked(target), "the wait never ends")
-    Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Enemy One")
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One")
     Defense:UnseenDefenders(target, 0, 8)
     Defense:NoteWaveFailed(target)
     -- (2.7.0: a mark that changes is two groups of one layer meeting; the wait ends on a sign
@@ -311,11 +319,86 @@ do
     Overlord.Shard.currentShardID = 7000
     Overlord.Shard.layerEpoch = Overlord.Shard.layerEpoch + 1
     assert(not Defense:IsLocked(target), "on another layer the fight is another one")
+    -- 2.8.4: a copy the relay delivers (it may have waited in a busy queue) counts from when it
+    -- was said (Sync:WordSaidAt), and not at all once older than TTL: its defenders may be gone.
+    local age = 0
+    Overlord.Sync.WordSaidAt = function(_, channel) return channel == "BETA" and GetTime() - age or GetTime() end
+    age = Defense.TTL + 1
+    assert(not Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One", "BETA") and Defense.stats.stale == 1
+        and Defense:UnseenDefenders(target, 0, 8) == 0, "a copy older than TTL counted")
+    age = Defense.TTL - 5
+    assert(Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One", "BETA")
+        and Defense:UnseenDefenders(target, 0, 8) == 5, "a late copy within TTL was not counted")
+    mono = mono + 6
+    assert(Defense:UnseenDefenders(target, 0, 8) == 0, "a late copy counted from its arrival")
+    -- An older round heard after a newer one says nothing new; a late speaker of the same
+    -- round counts by the highest number.
+    age = 0
+    Defense:OnReport("ztarget:wmine:Local Hero:2:3", "Enemy Two", "BETA")
+    age = Defense.GAP
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One", "BETA")
+    assert(Defense:UnseenDefenders(target, 0, 8) == 2, "an older round replaced a newer one")
+    age = 3
+    Defense:OnReport("ztarget:wmine:Local Hero:4:3", "Enemy One", "BETA")
+    assert(Defense:UnseenDefenders(target, 0, 8) == 4, "a late speaker of the same round was not counted")
+    mono = mono + Defense.TTL - 1
+    assert(Defense:UnseenDefenders(target, 0, 8) == 4, "a late speaker pulled the round's time back")
+    -- (Rounds are told apart by when they were said, not by when they arrive.)
+    age = 0
+    Defense:OnReport("ztarget:wmine:Local Hero:3:3", "Enemy One", "BETA")
+    mono = mono + 20
+    age = 19
+    Defense:OnReport("ztarget:wmine:Local Hero:1:3", "Enemy Two", "BETA")
+    assert(Defense:UnseenDefenders(target, 0, 8) == 3, "a late speaker of a round was taken for the next round")
+    Overlord.Sync.WordSaidAt = nil
+    do
+        local file = assert(io.open("Sync.lua", "rb"))
+        local text = file:read("*a")
+        file:close()
+        assert(text:find('pcall(Overlord.ZoneDefense.OnReport, Overlord.ZoneDefense, payload or "", sender, channel)', 1, true),
+            "Sync does not say how a report reached us")
+    end
+    -- Held back (unseen defenders), not a handover's short wait.
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One")
+    Defense:UnseenDefenders(target, 0, 8)
+    Defense:NoteWaveFailed(target)
+    assert(Defense:HeldBack(target), "a capture held back by unseen defenders is not held back")
+    Overlord.Shard.layerEpoch = Overlord.Shard.layerEpoch + 1
+    assert(not Defense:HeldBack(target) and Defense:NoteHandOver(target) and Defense:IsLocked(target)
+        and not Defense:HeldBack(target), "a handover's wait holds us back")
+    Overlord.Shard.layerEpoch = Overlord.Shard.layerEpoch + 1
+    -- 2.8.4: never on a capital (a siege gives the victory): neither counted, nor heard of.
+    do
+        capital.status, capital.owner, capital.previousOwner = "in_progress", "Alliance", "Horde"
+        capital.isHolding, capital.holdAuthorityLocal, capital._localCaptureWaveId, capital._localCaptureOpenedAt = true, true, "wsiege", mono
+        local heard = Defense.stats.heard
+        assert(not Defense:OnReport("zcapital:wsiege:Local Hero:5:3", "Enemy One") and Defense.stats.heard == heard
+            and Defense:UnseenDefenders(capital, 0, 8) == 0 and not Defense:NoteWaveFailed(capital)
+            and not Defense:HeldBack(capital), "a siege was held back by unseen defenders")
+        capital.isHolding, capital.holdAuthorityLocal, capital._localCaptureWaveId, capital._localCaptureOpenedAt = nil, nil, nil, nil
+        restore(capital, "Horde")
+        -- Our own capital besieged: nothing is sent, a report mutes no alert; the defender is
+        -- told, as before, that probably nobody can stop each other.
+        local keptSent, keptPrinted = sent, printed
+        sent, printed = {}, {}
+        enemyWave(home, "Hugo Sky", "wcap", 3)
+        home.zsRelayCapturerShard = 9000
+        Defense:TickDefender(home)
+        mono = mono + Defense.FIRST_WAIT + Defense.SPREAD + 0.1
+        assert(not Defense:TickDefender(home) and #sent == 0, "the defenders of a capital reported themselves")
+        assert(#printed == 1 and printed[1]:find("stop each other", 1, true) and not printed[1]:find("still counts", 1, true),
+            "wrong line for the defender of a capital: " .. tostring(printed[1]))
+        assert(not Defense:OnReport("home:wcap:Hugo Sky:4:7", "Ally Mate") and not Defense:AlertMuted(home, "Hugo Sky"),
+            "a report muted the alerts of a siege")
+        home.zsRelayCapturerShard = nil
+        restore(home, "Alliance")
+        sent, printed = keptSent, keptPrinted
+    end
     -- Switched off: nothing counts.
-    Defense:OnReport("zcapital:wmine:Local Hero:5:3", "Enemy One")
+    Defense:OnReport("ztarget:wmine:Local Hero:5:3", "Enemy One")
     Defense:SetHoldsCaptures(false)
     assert(Defense:UnseenDefenders(target, 0, 8) == 0 and not Defense:NoteWaveFailed(target), "switched off, a report still counted")
-    restore(target, "Horde")
+    zones.ztarget = nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -1010,6 +1093,25 @@ do
     assert(Lease:ReceiveRelease(target.id .. ":" .. A .. ":Ally Mate", "Ally Mate"), "fixture: his release")
     assert(target.holdAuthorityLocal == true and target.holdTimeElapsed == 0 and not Lease:IsReliefWave(target._localCaptureWaveId),
         "a hand-over without the time stood did not start from nothing")
+    -- 2.8.4: held back on this point by unseen defenders (ZoneDefense HeldBack): his release is
+    -- not taken over, it ends here; a handover's short wait takes it over as before.
+    local _, locks = Defense._Peek()
+    for _, heldBack in ipairs({ true, false }) do
+        fresh()
+        A = wave(heldBack and 34140 or 34145)
+        mono = 34150; follow("Ally Mate", A, 10)
+        mono = 34160; follow("Ally Mate", A, 20)
+        locks[target.id] = { untilAt = GetTime() + Defense.LOCK, layer = tonumber(Overlord.Shard.layerEpoch) or 0,
+            held = heldBack or nil }
+        assert(Lease:ReceiveRelease(target.id .. ":" .. A .. ":Ally Mate", "Ally Mate"), "fixture: his release")
+        if heldBack then
+            assert(target.holdAuthorityLocal ~= true and target._remoteCaptureLease == nil and target._localCaptureWaveId == nil,
+                "held back by unseen defenders, we took an ally's capture over")
+        else
+            assert(target.holdAuthorityLocal == true, "a handover's wait refused an ally's capture")
+        end
+        locks[target.id] = nil
+    end
 
     -- One player at a time: not the first in line, we keep the released capture on screen for
     -- our turn, follow whoever takes it first, and let it go if nobody does.
@@ -1325,6 +1427,143 @@ do
         end
         Overlord = kept
     end
+end
+
+-- ---------------------------------------------------------------------------
+-- 2.8.4: standing on a point somebody we cannot see captures (Kaelith: another layer)
+-- ---------------------------------------------------------------------------
+do
+    Defense:_Reset()
+    printed = {}
+    mono = mono + 1000
+    local savedScan, savedSight = Overlord.ZoneControl.GetCachedScan, Lease.CapturerInSight
+    local sight, scanZone = false, back.id
+    Lease.CapturerInSight = function() return sight end
+    Overlord.ZoneControl.GetCachedScan = function() return { zoneId = scanZone, visibleEnemy = visibleEnemy } end
+    visibleEnemy, blocked = 0, false
+    back.zsRelayCapturerShard = nil
+    -- The other faction's capture of our point.
+    enemyWave(back, "Hugo Sky", "wunseen", 3)
+    -- (ZoneTickOne marks a player standing on a point under capture holding, without leading it.)
+    back.isHolding = true
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0, "unseen: told before the capturer could walk into sight")
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    sight = true
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0 and not Defense:CaptureUnseen(back),
+        "unseen: a line for a capturer in sight")
+    sight, visibleEnemy = false, 1
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0, "unseen: a line with an enemy in sight")
+    visibleEnemy = 0
+    back.zsRelayCapturerShard = 7000
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0, "unseen: a line for a capturer proven on our layer")
+    back.zsRelayCapturerShard = nil
+    blocked = true
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0 and not Defense:CaptureUnseen(back),
+        "unseen: a player who cannot capture was told")
+    blocked = false
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(back) and #printed == 0, "unseen: told at once after dismounting")
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(Defense:TickUnseenCapture(back), "unseen: the enemy capture out of sight was not told")
+    assert(#printed == 1 and printed[1]:find("Hugo Sky", 1, true) and printed[1]:find("another layer", 1, true)
+        and printed[1]:find("No capture can start", 1, true), "unseen: wrong enemy line: " .. tostring(printed[1]))
+    assert(Defense:CaptureUnseen(back), "unseen: the panel was not told")
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(back) and #printed == 1, "unseen: told twice for one capture")
+    -- The defender's own line (TickDefender, marks differ) is not said on top of it.
+    back.zsRelayCapturerShard = 9000
+    mono = mono + Defense.FIRST_WAIT + Defense.SPREAD
+    Defense:TickDefender(back)
+    assert(#printed == 1, "unseen: the defender's line came on top of it")
+    back.zsRelayCapturerShard = nil
+    -- Nobody ticks (the player left the point): the panel flag fades.
+    mono = mono + 4
+    assert(not Defense:CaptureUnseen(back), "unseen: the panel flag outlived its tick")
+    restore(back, "Alliance")
+    assert(not Defense:TickUnseenCapture(back) and back._captureUnseen == nil, "unseen: a point no longer captured kept its flag")
+
+    -- An ally's capture: enemies in sight do not matter, the line says we follow its timer.
+    printed, scanZone, visibleEnemy = {}, flank.id, 3
+    mono = mono + 10
+    local ally = Lease:ValidateProgress(flank.id, "Alliance", "Ally Mate", "wallyunseen", wall + mono, 5, 0, 120, 3, "Ally Mate")
+    assert(ally and Lease:AdoptRemote(flank, "Alliance", "Ally Mate", ally), "fixture: unseen ally wave")
+    flank.status, flank.isHolding = "in_progress", true
+    Defense:TickUnseenCapture(flank)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(Defense:TickUnseenCapture(flank), "unseen: the ally capture out of sight was not told")
+    assert(#printed == 1 and printed[1]:find("Ally Mate", 1, true) and printed[1]:find("follow their timer", 1, true),
+        "unseen: wrong ally line: " .. tostring(printed[1]))
+    -- A relief opens a new wave of the same capture: not told again inside UNSEEN_GAP.
+    flank._remoteCaptureLease.waveId, flank._remoteCaptureLease.openedAt = "wallyrelief", mono
+    Defense:TickUnseenCapture(flank)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(not Defense:TickUnseenCapture(flank) and #printed == 1, "unseen: a relief was told again at once")
+    assert(Defense:CaptureUnseen(flank), "unseen: the panel lost the relief's flag")
+    -- Past the gap, a new capture is told again.
+    mono = mono + Defense.UNSEEN_GAP
+    flank._remoteCaptureLease.waveId, flank._remoteCaptureLease.openedAt = "wallylater", mono
+    Defense:TickUnseenCapture(flank)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(Defense:TickUnseenCapture(flank) and #printed == 2, "unseen: a later capture was not told")
+    -- One capture is told once, however long it runs.
+    mono = mono + Defense.UNSEEN_GAP + 1
+    assert(not Defense:TickUnseenCapture(flank) and #printed == 2, "unseen: one capture told again after the gap")
+    -- (Back on the point after a while away: the wait starts again, and it is still told once.)
+    assert(not Defense:CaptureUnseen(flank), "unseen: back on the point, flagged before the wait")
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(not Defense:TickUnseenCapture(flank) and #printed == 2, "unseen: told again after coming back")
+    -- Inside an instance: nothing, and the panel flag goes.
+    assert(Defense:CaptureUnseen(flank), "fixture: the flag should be up before the instance")
+    Overlord.InstanceSuspended = true
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(flank) and flank._captureUnseen == nil, "unseen: flagged inside an instance")
+    Overlord.InstanceSuspended = nil
+    -- Our own capture of the point: nothing.
+    Defense:TickUnseenCapture(flank)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    Defense:TickUnseenCapture(flank)
+    assert(Defense:CaptureUnseen(flank), "fixture: the flag should be up before our own capture")
+    flank.holdAuthorityLocal = true
+    mono = mono + Defense.UNSEEN_CHECK
+    assert(not Defense:TickUnseenCapture(flank) and flank._captureUnseen == nil, "unseen: our own capture was flagged")
+    flank.holdAuthorityLocal = nil
+    restore(flank, "Alliance")
+    -- Switched on (2.8.4 default), over a point of ours: the line says our presence still counts.
+    Defense:SetHoldsCaptures(true)
+    Defense:_Reset()
+    printed, scanZone, visibleEnemy = {}, back.id, 0
+    mono = mono + 10
+    enemyWave(back, "Hugo Sky", "wdefend", 3)
+    back.isHolding = true
+    Defense:TickUnseenCapture(back)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(Defense:TickUnseenCapture(back), "unseen: the defended point was not told")
+    assert(#printed == 1 and printed[1]:find("still counts", 1, true) and not printed[1]:find("No capture can start", 1, true),
+        "unseen: wrong line over a defended point: " .. tostring(printed[1]))
+    -- The defenders' own line (TickDefender, which reports them) is not said on top of it.
+    sent = {}
+    Defense:TickDefender(back)
+    mono = mono + Defense.FIRST_WAIT + Defense.SPREAD + 0.1
+    Defense:TickDefender(back)
+    assert(#sent == 1 and #printed == 1, "unseen: the defenders' line came on top of it, or no report left: " .. #sent .. "/" .. #printed)
+    restore(back, "Alliance")
+    -- Over our own capital our presence counts for nothing from here: the plain line.
+    printed, scanZone = {}, home.id
+    mono = mono + 10
+    enemyWave(home, "Hugo Sky", "wcapital", 3)
+    home.isHolding = true
+    Defense:TickUnseenCapture(home)
+    mono = mono + Defense.UNSEEN_WAIT + 0.1
+    assert(Defense:TickUnseenCapture(home), "unseen: the besieged capital was not told")
+    assert(#printed == 1 and printed[1]:find("No capture can start", 1, true) and not printed[1]:find("still counts", 1, true),
+        "unseen: wrong line over a capital: " .. tostring(printed[1]))
+    restore(home, "Alliance")
+    Defense:SetHoldsCaptures(false)
+    Lease.CapturerInSight, Overlord.ZoneControl.GetCachedScan = savedSight, savedScan
+    visibleEnemy = 0
 end
 
 print("Zone defense: first capture goes on, one timer per point, relief by a player standing on the point, enemy capture followed by its clock, unseen defenders told (counted only when switched on) OK")

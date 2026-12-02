@@ -1,10 +1,9 @@
-2.8.3
+2.8.4
 
-**Overlord Forever 2.8.3**
+**Overlord Forever 2.8.4**
 
-- Capital sieges: when a point of the chain is taken back behind a siege, the siege is no longer cancelled. It goes on hold for up to 5 minutes (a little longer while every such point is being retaken), the chat names the point to retake, and the siege resumes where it stood once that point is yours again.
-- Siege timers: everyone following a capture now sees the same frozen time as the capturer while it is on hold, and their timer goes down when the capturer's does.
-- Guild keeps now need at least 5 players of your faction on the keep to be captured (outposts still need 1). With fewer, the capture does not start and one under way slowly falls back; the chat says how many are needed and how many are counted. Group or raid members are counted, so form a group.
-- Guild captures: when several players of one guild finish the same keep or outpost capture together, it now counts once for the guild, and everyone sees the same capturer.
+- Points captured from another layer: defenders standing on a point of their faction now count against an attacker they cannot see. His capture goes back, never faster than the normal pace, and once it failed that way he cannot start it again there for 2 minutes. The chat tells both sides. This never applies to capitals, keeps or outposts.
+- Standing on a point that someone out of your sight is already capturing (elsewhere on the point, or on another layer): the chat and the panel now say so, for an ally as for an enemy, and tell you why your own capture does not start.
+- Tutorial updated in every language.
 - Network and sync hardening.
-- Update required: players still on 2.8.2 can capture keeps alone, count shared captures twice and keep their own siege timers.
+- Update required: an attacker still on 2.8.3 is not pushed back by defenders he cannot see, and defenders still on 2.8.3 do not count.

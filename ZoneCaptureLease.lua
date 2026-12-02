@@ -532,9 +532,10 @@ end
 -- An id is written by its sender. A wave cannot be older than the hour, nor further on than its
 -- age allows: without that, any id saying an early second took the place of the capture followed.
 -- A name as it came in a packet, for a chat line: nothing from a "|" or a control character on
--- (colour, link and texture codes, line breaks), 48 bytes at most.
+-- (colour, link and texture codes, line breaks), 48 bytes at most. 2.8.4: nor from a hyphen on, as
+-- in an alert (Sync NameForChat): what a sender wrote after the name is never shown.
 function Lease:DisplayName(name)
-    local text = tostring(name or ""):match("^[^|%c]*") or ""
+    local text = (tostring(name or ""):match("^[^|%c%-]*") or ""):match("^(.-)%s*$")
     if #text > 48 then text = text:sub(1, 48):gsub("[\192-\247][\128-\191]*$", "") end
     return text ~= "" and text or "?"
 end
@@ -1014,6 +1015,13 @@ function Lease:IsPlayerOnDisk(zone, playerName, faction, expectedGuid)
     local guid = FindCapturerOnDiskUncached(zone, playerName, faction, expectedGuid)
     if not guid then return false end
     return expectedGuid == nil or guid == expectedGuid
+end
+
+-- 2.8.4 (ZoneDefense TickUnseenCapture): the capturer of the capture we follow, alive on the
+-- disc and in sight (group roster or a unit the game shows us). The 1.5 s cached answer.
+function Lease:CapturerInSight(zone, remote)
+    if not zone or type(remote) ~= "table" or not remote.originName then return false end
+    return CapturerVisibleOnLocalDisk(zone, remote.originName, remote.owner) ~= nil
 end
 
 function Lease:ValidateProgress(zoneId, owner, capturerName, rawWave, remoteTs,
@@ -2214,6 +2222,8 @@ function Lease:ReceiveRelease(payload, sender)
     if Overlord.GuildLane and Overlord.GuildLane.ForgetSiege then
         Overlord.GuildLane:ForgetSiege(zoneId, waveId)
     end
+    local keptFirstHand = relayed and following and zone.isHolding and zone.owner == Overlord.PlayerFaction
+        and self:IsFreshDirect(zone)
     if relayed then
         -- Dated from its arrival, not from the last tick seen: a release jumps the
         -- queues (terminal first, priority token), so a tick it overtook is older than
@@ -2221,8 +2231,6 @@ function Lease:ReceiveRelease(payload, sender)
         -- next ticks are newer and still pass (a forged release cannot end a live wave).
         -- Not put while an ally on the point keeps that wave first-hand (below): the
         -- mark would refuse the kept wave's Barricade too.
-        local keptFirstHand = following and zone.isHolding and zone.owner == Overlord.PlayerFaction
-            and self:IsFreshDirect(zone)
         if not keptFirstHand then
             local arrived = math.floor(tonumber(Overlord.ServerNow and Overlord.ServerNow() or time()) or 0)
             PutSoftTombstone(zoneId, originKey, waveId,
@@ -2246,7 +2254,12 @@ function Lease:ReceiveRelease(payload, sender)
     if following then
         -- Un co-capteur allie deja physiquement sur le disque reprend la vague
         -- avec un nouvel id local au lieu de perdre tout le progres.
-        if zone.isHolding and zone.owner == Overlord.PlayerFaction then
+        -- (2.8.4: not while unseen defenders hold us back, ZoneDefense HeldBack: it ends here, but
+        -- a wave we hear first-hand is kept, as for everybody: a relayed release ends none.)
+        local defense = Overlord.ZoneDefense
+        local heldBack = defense ~= nil and defense.HeldBack ~= nil and defense:HeldBack(zone) == true
+        if heldBack and keptFirstHand then return false end
+        if zone.isHolding and zone.owner == Overlord.PlayerFaction and not heldBack then
             -- Only the origin's own release hands a fresh first-hand wave over at once.
             -- 2.4.0: from the time we stood there ourselves, when we did (TakeOverStanding), and
             -- one player at a time: everybody standing on the point took the capture over in
