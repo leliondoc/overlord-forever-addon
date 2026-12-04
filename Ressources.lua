@@ -260,6 +260,18 @@ function Overlord.Ressources:ConsumeReinforce()
     return REINFORCE_REDUCTION
 end
 
+-- The gold attack of a hold given up to another guild at its start (OutpostControl:YieldToGuild).
+function Overlord.Ressources:RestoreReinforce()
+    -- (Another attack bought since: the first one's gold comes back.)
+    if reinforceActive then
+        gold = math.min(GOLD_MAX, gold + GOLD_SPEND_COST)
+    else
+        reinforceActive = true
+    end
+    self:SaveResources()
+    self:RefreshHUD()
+end
+
 -- Applique l'attaque d'or a un contrat de capture au moment exact ou il est cree.
 -- Les moteurs de zones / avant-postes / fortins appellent ce helper une seule fois :
 -- aucune verification n'est ajoutee a leurs ticks ni a leurs scans de joueurs.

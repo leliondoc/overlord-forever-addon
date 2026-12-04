@@ -1418,12 +1418,50 @@ local function ClampMapModeButtonShares(btn, container, fx, fy)
     return math.max(hx, math.min(1 - hx, fx)), math.max(hy, math.min(1 - hy, fy))
 end
 
+-- A map addon can move the map's own close button into the scroll area's top right corner
+-- (Leatrix Maps without the map border puts it there at frame level 5000), right over our
+-- corner: that button, when its centre sits within 60 units of the corner, inside the map.
+local function MapCornerTakenBy(container)
+    local candidates = {
+        _G.WorldMapFrameCloseButton,
+        WorldMapFrame and WorldMapFrame.BorderFrame and WorldMapFrame.BorderFrame.CloseButton,
+        WorldMapFrame and WorldMapFrame.MaximizeMinimizeFrame,
+    }
+    local right, top = container:GetRight(), container:GetTop()
+    local cs = container:GetEffectiveScale()
+    if not right or not top or not cs or cs <= 0 then return nil end
+    -- Several there (close + minimize side by side): the leftmost, so ours covers neither.
+    local taken, takenX
+    -- (A fixed count: the list may hold nils, which '#' would stop at.)
+    for i = 1, 3 do
+        local other = candidates[i]
+        if other and other ~= container and other.GetCenter and other:IsShown() then
+            local ox, oy = other:GetCenter()
+            local os = other:GetEffectiveScale()
+            if ox and oy and os then
+                ox, oy = ox * os / cs, oy * os / cs
+                local dx, dy = right - ox, top - oy
+                if dx >= 0 and dy >= 0 and dx < 60 and dy < 60 and (not takenX or ox < takenX) then
+                    taken, takenX = other, ox
+                end
+            end
+        end
+    end
+    return taken
+end
+
 local function PlaceMapModeButton(btn, container)
     btn:ClearAllPoints()
     local fx, fy = SavedMapModeButtonShares()
     local w, h = container:GetWidth() or 0, container:GetHeight() or 0
     if not fx or w <= 0 or h <= 0 then
         btn._olMoved = fx ~= nil
+        -- The corner is taken: just left of that button, centred on it.
+        local taken = not fx and MapCornerTakenBy(container)
+        if taken then
+            btn:SetPoint("RIGHT", taken, "LEFT", -2, 0)
+            return
+        end
         btn:SetPoint("TOPRIGHT", container, "TOPRIGHT", -5, -5)
         return
     end
@@ -1528,7 +1566,12 @@ function Overlord.MapMarkers:CreateMapModeButton()
     end)
     btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     btn:SetScript("OnShow", function(b)
-        if Overlord.InstanceSuspended or not MapModeButtonWanted() then b:Hide() end
+        if Overlord.InstanceSuspended or not MapModeButtonWanted() then
+            b:Hide()
+        else
+            -- Placed again at each opening: a map addon may have taken the corner since.
+            PlaceMapModeButton(b, container)
+        end
     end)
     -- The windowed and the full map differ in size: a moved button follows its share.
     container:HookScript("OnSizeChanged", function()

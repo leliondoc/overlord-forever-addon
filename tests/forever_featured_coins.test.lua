@@ -72,6 +72,12 @@ local unchanged = writes
 for _ = 1, 100 do popups:RefreshFeaturedFrontCoins(panel) end
 assert(writes == unchanged and timers == 0, 'Unchanged coins triggered painting or polling')
 panel:Hide()
+-- 2.8.5: the attack of a hold given up at its start comes back; one bought since: its gold does.
+local before = res:GetGold()
+res:RestoreReinforce()
+assert(select(4, res:GetGoldActionState()) and res:GetGold() == before, 'The attack did not come back')
+res:RestoreReinforce()
+assert(select(4, res:GetGoldActionState()) and res:GetGold() == before + 25, 'The gold of a second attack was lost')
 res:ResetResources()
 popups:RefreshFeaturedFrontCoins(panel)
 assert(writes == unchanged, 'Hidden coin panel was repainted')

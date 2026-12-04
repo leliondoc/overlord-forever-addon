@@ -275,6 +275,10 @@ end
 -- player, as before. Nothing is sent for it (the count is the one each tick already makes).
 Overlord.OutpostControl.KEEP_MIN_PLAYERS = 5
 local KEEP_SHORT_CHAT_GAP = 60
+local goldHold = {}             -- site key -> true: our hold there used a gold attack
+-- Sites whose hold paused while the player stayed on the square (mounted, flying, dead): the
+-- "left" line waits for the player to really leave it.
+local pausedOnSquare = {}
 local keepShortTold = {}        -- site key -> true while short-handed there (said once on entering)
 local lastKeepShortChatAt = {}
 
@@ -506,6 +510,7 @@ local function TryResumeLocalOutpostCapture(st, site)
     st.holdAuthorityLocal = true
     st.holdStartTime = GetTime() - (tonumber(st.holdTimeElapsed) or 0)
     if site.siteKey then
+        goldHold[site.siteKey] = nil
         presentedFlags[site.siteKey], presentUntil[site.siteKey] = nil, nil
     end
 end
@@ -573,10 +578,13 @@ function Overlord.OutpostControl:StartHold(siteKey, st, site)
         self:RevertCapture(siteKey, st)
         return
     end
+    goldHold[siteKey] = nil
     if not resumeCapture and Overlord.Ressources
         and Overlord.Ressources.ConsumeCaptureReduction then
-        st.holdTimeRequired = Overlord.Ressources:ConsumeCaptureReduction(
+        local required, reduced = Overlord.Ressources:ConsumeCaptureReduction(
             st.holdTimeRequired, OP:GetMinimumHoldTimeRequired(site))
+        st.holdTimeRequired = required
+        goldHold[siteKey] = reduced or nil
     end
     if Overlord.Sync and Overlord.Sync.GetPlayerFullName then
         st.opOfficialCapturerName = Overlord.Sync:GetPlayerFullName()
@@ -600,6 +608,55 @@ function Overlord.OutpostControl:StartHold(siteKey, st, site)
     end
     OP:RefreshOutpostPresentation(siteKey)
     presentedFlags[siteKey], presentUntil[siteKey] = nil, nil
+end
+
+-- 2.8.5: guilds of one faction on a site together can start in the same second, before they hear
+-- each other (on a keep, when the fifth player arrives): each held, each signed, both were credited
+-- for one capture. The holds just started (YIELD_WINDOW), a group member of a guild that comes first
+-- (the ledger's own order between two captures of one second, ":" included) keeps the site: we give ours up and
+-- follow his. Nothing is sent (a release would give the site back to its tenant on every map).
+-- The order is fixed, so two guilds never give up for each other; the start time is not, and
+-- never travels. Called by SyncOutpost for a sender whose guild the game's roster confirms (unit:
+-- his group unit, which must stand on the square).
+Overlord.OutpostControl.YIELD_WINDOW = 15
+local YIELD_CHAT_GAP = 60
+local lastYieldChatAt = {}
+
+function Overlord.OutpostControl:YieldToGuild(siteKey, st, guild, faction, remoteHold, remoteTs, unit)
+    if not st or st.status ~= "in_progress" or not st.holdAuthorityLocal then return false end
+    if not faction or faction ~= st.ownerFaction then return false end
+    guild = OP:SanitizeGuildName(guild or "")
+    local own = OP:SanitizeGuildName(st.ownerGuild or "")
+    if guild == "" or own == "" or not (guild:lower() .. ":" < own:lower() .. ":") then return false end
+    local window = self.YIELD_WINDOW
+    remoteTs = math.floor(tonumber(remoteTs) or 0)
+    if remoteTs <= 0 or math.abs(ServerNow() - remoteTs) > window
+        or (tonumber(st.holdTimeElapsed) or 0) > window
+        or (tonumber(remoteHold) or 0) > window then return false end
+    local site = OP:GetSite(siteKey)
+    if not site or not unit
+        or not IsUnitInOutpostByMapPosition(unit, site, OP:GetGeometryMapID(site)) then return false end
+    st.isHolding, st.isPaused, st.isContested = false, false, false
+    st.holdAuthorityLocal, st.holdStartTime = false, nil
+    st.holdTimeElapsed = 0
+    st.ownerGuild = guild
+    st.updatedAt = math.min(math.floor(tonumber(st.updatedAt) or 0), remoteTs)
+    if OP.ClearOpCapturerFields then OP:ClearOpCapturerFields(st) end
+    if goldHold[siteKey] then
+        goldHold[siteKey] = nil
+        if Overlord.Ressources and Overlord.Ressources.RestoreReinforce then
+            Overlord.Ressources:RestoreReinforce()
+        end
+    end
+    presentedFlags[siteKey], presentUntil[siteKey] = nil, nil
+    pausedOnSquare[siteKey] = nil
+    local now = GetTime()
+    if L.OUTPOST_YIELDED and now - (lastYieldChatAt[siteKey] or -1e9) >= YIELD_CHAT_GAP then
+        lastYieldChatAt[siteKey] = now
+        Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.OUTPOST_YIELDED,
+            OP:GetDisplayName(site), Overlord.GuildChatTag and Overlord:GuildChatTag(guild, faction) or guild))
+    end
+    return true
 end
 
 function Overlord.OutpostControl:OnInstanceSuspend()
@@ -711,10 +768,6 @@ local function ShouldTickOutpostHoldTimer(st)
     if not st.holdAuthorityLocal then return false end
     return st.isHolding or st.isPaused
 end
-
--- Sites whose hold paused while the player stayed on the square (mounted, flying, dead): the
--- "left" line waits for the player to really leave it.
-local pausedOnSquare = {}
 
 function Overlord.OutpostControl:UpdateHoldTimer(siteKey, st, site, deltaTime, inGeomOverride)
     if not ShouldTickOutpostHoldTimer(st) then return end
@@ -955,4 +1008,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["OutpostControl.lua"] = function() return { OP = OP, ZS_BROADCAST_INTERVAL = ZS_BROADCAST_INTERVAL, lastOPBroadcast = lastOPBroadcast, lastNoGuildWarnAt = lastNoGuildWarnAt, lastHoldStartedNotifyAt = lastHoldStartedNotifyAt, NO_GUILD_WARN_GAP = NO_GUILD_WARN_GAP, HOLD_STARTED_NOTIFY_GAP = HOLD_STARTED_NOTIFY_GAP, OUTPOST_CHAT_GAP = OUTPOST_CHAT_GAP, lastOutpostLeftChatAt = lastOutpostLeftChatAt, lastOutpostBackChatAt = lastOutpostBackChatAt, lastOutpostContestedChatAt = lastOutpostContestedChatAt, outpostDefenseAlerted = outpostDefenseAlerted, lastOutpostDefenseEnemyAt = lastOutpostDefenseEnemyAt, OUTPOST_DEFENSE_REARM_SECONDS = OUTPOST_DEFENSE_REARM_SECONDS, OUTPOST_CONTESTED_CHAT_GAP = OUTPOST_CONTESTED_CHAT_GAP, OUTPOST_SCAN_CACHE_SECONDS = OUTPOST_SCAN_CACHE_SECONDS, lastMarkDirtyHoldSec = lastMarkDirtyHoldSec, outpostScanCache = outpostScanCache, outpostScanCountedFriendly = outpostScanCountedFriendly, outpostScanCountedEnemy = outpostScanCountedEnemy, outpostScanCountedGroupUnit = outpostScanCountedGroupUnit, outpostScanAuraResultByGUID = outpostScanAuraResultByGUID, outpostUnitTokens = outpostUnitTokens, presentedFlags = presentedFlags, presentUntil = presentUntil, pendingOutpostLeftChat = pendingOutpostLeftChat, announcedOutpostLeft = announcedOutpostLeft, pausedOnSquare = pausedOnSquare, keepShortTold = keepShortTold, lastKeepShortChatAt = lastKeepShortChatAt } end
+Overlord.MemoryParts["OutpostControl.lua"] = function() return { OP = OP, ZS_BROADCAST_INTERVAL = ZS_BROADCAST_INTERVAL, lastOPBroadcast = lastOPBroadcast, lastNoGuildWarnAt = lastNoGuildWarnAt, lastHoldStartedNotifyAt = lastHoldStartedNotifyAt, NO_GUILD_WARN_GAP = NO_GUILD_WARN_GAP, HOLD_STARTED_NOTIFY_GAP = HOLD_STARTED_NOTIFY_GAP, OUTPOST_CHAT_GAP = OUTPOST_CHAT_GAP, lastOutpostLeftChatAt = lastOutpostLeftChatAt, lastOutpostBackChatAt = lastOutpostBackChatAt, lastOutpostContestedChatAt = lastOutpostContestedChatAt, outpostDefenseAlerted = outpostDefenseAlerted, lastOutpostDefenseEnemyAt = lastOutpostDefenseEnemyAt, OUTPOST_DEFENSE_REARM_SECONDS = OUTPOST_DEFENSE_REARM_SECONDS, OUTPOST_CONTESTED_CHAT_GAP = OUTPOST_CONTESTED_CHAT_GAP, OUTPOST_SCAN_CACHE_SECONDS = OUTPOST_SCAN_CACHE_SECONDS, lastMarkDirtyHoldSec = lastMarkDirtyHoldSec, outpostScanCache = outpostScanCache, outpostScanCountedFriendly = outpostScanCountedFriendly, outpostScanCountedEnemy = outpostScanCountedEnemy, outpostScanCountedGroupUnit = outpostScanCountedGroupUnit, outpostScanAuraResultByGUID = outpostScanAuraResultByGUID, outpostUnitTokens = outpostUnitTokens, presentedFlags = presentedFlags, presentUntil = presentUntil, pendingOutpostLeftChat = pendingOutpostLeftChat, announcedOutpostLeft = announcedOutpostLeft, pausedOnSquare = pausedOnSquare, goldHold = goldHold, lastYieldChatAt = lastYieldChatAt, keepShortTold = keepShortTold, lastKeepShortChatAt = lastKeepShortChatAt } end
