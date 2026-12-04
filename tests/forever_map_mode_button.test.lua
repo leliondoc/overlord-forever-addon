@@ -134,4 +134,54 @@ assert(not btn.shown, "map button shown in an instance")
 Overlord.InstanceSuspended = nil
 mm:RefreshMapModeButton()
 assert(btn.shown)
-print("Map mode button: hide, right-click + drag, kept share, right click alone ignored OK")
+
+-- 7. A map addon put the map's close button in our corner (Leatrix Maps without the map
+-- border): the button sits just left of it, placed again when the map opens.
+OverlordDB.config.mapModeButtonPos = nil
+WorldMapFrameCloseButton = frame()
+function WorldMapFrameCloseButton:GetCenter() return 1100 - 12, 700 - 12 end
+function WorldMapFrameCloseButton:IsShown() return true end
+WorldMapFrameCloseButton.scale = 0.5
+btn.scripts.OnShow(btn)
+assert(btn.point[1] == "RIGHT" and btn.point[2] == WorldMapFrameCloseButton and btn.point[3] == "LEFT",
+    "the button stayed under a close button moved into its corner")
+-- The close button in its usual place, above the map: the corner, as before.
+function WorldMapFrameCloseButton:GetCenter() return 1100 - 12, 700 + 20 end
+btn.scripts.OnShow(btn)
+assert(btn.point[1] == "TOPRIGHT" and btn.point[2] == container, "the button left a free corner")
+-- Another scale than the map's: its centre is read in its own units (0.25 vs the map's 0.5).
+WorldMapFrameCloseButton.scale = 0.25
+function WorldMapFrameCloseButton:GetCenter() return (1100 - 12) * 2, (700 - 12) * 2 end
+btn.scripts.OnShow(btn)
+assert(btn.point[2] == WorldMapFrameCloseButton, "a close button of another scale was missed")
+function WorldMapFrameCloseButton:GetCenter() return 1100 * 0.5, 700 * 0.5 end
+btn.scripts.OnShow(btn)
+assert(btn.point[2] == container, "a scale mix-up took a far button for the corner's")
+-- Hidden: the corner is free.
+function WorldMapFrameCloseButton:GetCenter() return (1100 - 12) * 2, (700 - 12) * 2 end
+function WorldMapFrameCloseButton:IsShown() return false end
+btn.scripts.OnShow(btn)
+assert(btn.point[2] == container, "a hidden close button took the corner")
+-- No global close button, the border's one in the corner, a minimize frame left of it:
+-- the leftmost of the two (holes in the list are not the end of it).
+WorldMapFrameCloseButton = nil
+local closeB, minimize = frame(), frame()
+closeB.scale, minimize.scale = 0.5, 0.5
+function closeB:GetCenter() return 1100 - 12, 700 - 12 end
+function minimize:GetCenter() return 1100 - 36, 700 - 12 end
+function closeB:IsShown() return true end
+function minimize:IsShown() return true end
+WorldMapFrame.BorderFrame = { CloseButton = closeB }
+WorldMapFrame.MaximizeMinimizeFrame = minimize
+btn.scripts.OnShow(btn)
+assert(btn.point[2] == minimize, "not left of the leftmost button in the corner")
+WorldMapFrame.MaximizeMinimizeFrame = nil
+btn.scripts.OnShow(btn)
+assert(btn.point[2] == closeB, "the border's close button after a missing global was skipped")
+-- A place chosen by the player wins over a taken corner.
+OverlordDB.config.mapModeButtonPos = { x = 0.5, y = 0.5 }
+btn.scripts.OnShow(btn)
+assert(btn.point[1] == "CENTER" and btn.point[2] == container, "a saved place gave way to the corner check")
+OverlordDB.config.mapModeButtonPos = nil
+WorldMapFrame.BorderFrame = nil
+print("Map mode button: hide, right-click + drag, kept share, right click alone ignored, taken corner OK")

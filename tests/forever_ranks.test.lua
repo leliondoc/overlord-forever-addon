@@ -739,6 +739,23 @@ local tab = UIR.tab
 check(tab and tab._shown, "the tab comes with the sheet")
 check(tab._point[2] == CharacterFrame.ModeTabs.Tabs[2] and tab._point[3] == "BOTTOMLEFT",
     "under Blizzard's last visible tab")
+do
+    -- Another interface lays Blizzard's tabs out in a row under the sheet.
+    local row = CharacterFrame.ModeTabs.Tabs
+    local function place(t, x) t.GetLeft = function() return x end; t.GetTop = function() return 50 end
+        t.GetHeight = function() return 30 end; t.GetScale = function() return 1 end end
+    place(row[1], 10); place(row[2], 90)
+    tab.GetHeight = function() return 60 end
+    tab.SetScale = function(self, s) self._scale = s end
+    UIR:AnchorTab()
+    check(tab._point[1] == "LEFT" and tab._point[2] == row[2] and tab._point[3] == "RIGHT" and tab._scale == 0.5,
+        "at the end of a row of tabs, at their height")
+    for _, t in ipairs({ row[1], row[2] }) do t.GetLeft, t.GetTop, t.GetHeight, t.GetScale = nil, nil, nil, nil end
+    UIR:AnchorTab()
+    check(tab._point[2] == row[2] and tab._point[3] == "BOTTOMLEFT" and tab._scale == 1,
+        "back under the column at full size")
+    tab.GetHeight, tab.SetScale, tab._scale = nil, nil, nil
+end
 check(tab.Icon._texture:find("overlord_minimap", 1, true), "the Overlord logo on the tab")
 check(UIR.left == nil, "panes wait for the first click")
 

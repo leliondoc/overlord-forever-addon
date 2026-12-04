@@ -71,7 +71,24 @@ local function BlizzardTabs()
     return host and host.Tabs or nil
 end
 
--- L'onglet se range sous le dernier onglet visible de Blizzard.
+-- Vrai quand les onglets visibles de Blizzard forment une rangee (une interface
+-- qui les pose en bas de la feuille, cote a cote) plutot qu'une colonne.
+local function TabsInRow(tabs)
+    local first, second
+    for index = 1, #tabs do
+        if tabs[index]:IsShown() then
+            if first then second = tabs[index]; break end
+            first = tabs[index]
+        end
+    end
+    if not second or not first.GetLeft then return false end
+    local x1, y1, x2, y2 = first:GetLeft(), first:GetTop(), second:GetLeft(), second:GetTop()
+    if not (x1 and y1 and x2 and y2) then return false end
+    return math.abs(x2 - x1) > math.abs(y2 - y1)
+end
+
+-- L'onglet se range sous le dernier onglet visible de Blizzard, ou au bout de la
+-- rangee quand les onglets sont poses cote a cote (ramene a leur hauteur).
 function UIR:AnchorTab()
     local tab, tabs = self.tab, BlizzardTabs()
     if not tab or not tabs then return end
@@ -80,6 +97,19 @@ function UIR:AnchorTab()
         if tabs[index]:IsShown() then last = tabs[index] end
     end
     tab:ClearAllPoints()
+    local scale = 1
+    if last and TabsInRow(tabs) then
+        local rowHeight, ownHeight = last:GetHeight(), tab:GetHeight()
+        local rowScale = last:GetScale()
+        -- (A row caught mid-layout at height 0 keeps the full size.)
+        if rowHeight and rowHeight > 0 and rowScale and rowScale > 0 and ownHeight and ownHeight > 0 then
+            scale = math.min(1, rowHeight * rowScale / ownHeight)
+        end
+        if tab.SetScale then tab:SetScale(scale) end
+        tab:SetPoint("LEFT", last, "RIGHT", 4 / scale, 0)
+        return
+    end
+    if tab.SetScale then tab:SetScale(scale) end
     if last then
         tab:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -2)
     else
@@ -786,6 +816,13 @@ function UIR:Attach()
         local tab = UIR:EnsureTab()
         tab:SetShown(ShouldShowTab())
         UIR:AnchorTab()
+        -- Une image plus tard aussi : une interface qui range les onglets en rangee les
+        -- pose parfois apres nous (positions encore inconnues a l'ouverture).
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0, function()
+                if CharacterFrame:IsShown() then UIR:AnchorTab() end
+            end)
+        end
         -- Bouton « Votre rang » du panneau : la feuille que le joueur vient d'ouvrir
         -- montre notre onglet, une image plus tard (Blizzard finit d'abord de poser son
         -- titre et ses onglets coches).

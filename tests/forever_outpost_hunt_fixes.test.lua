@@ -6,7 +6,7 @@
 --  5. the defence poll is sent once, when the enemy shows up, with one targeted pull.
 assert(loadfile("tests/forever_fortress_outpost.test.lua"))()
 local op, control, sync = Overlord.Outpost, Overlord.OutpostControl, Overlord.Sync
-local NOW = 1790017000
+local NOW = 1790130000 -- after the fortress test above (caches date from it)
 function time() return NOW end
 function GetServerTime() return NOW end
 function GetTime() return NOW - 1790016000 end

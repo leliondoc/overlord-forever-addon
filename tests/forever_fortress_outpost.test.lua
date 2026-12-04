@@ -439,3 +439,171 @@ do
     op:ResetOutpostsForCampaign()
 end
 print("Keep minimum: 5 to start, falls back below 5 on the square, never completes short, told once; outposts solo")
+
+-- 2.8.5: two guilds of one faction start on a site in the same second. The guild that comes first
+-- keeps the capture, the other gives its hold up, sends nothing and follows; only for a group
+-- member of that guild, between two holds just started. One second, two captures: the map follows
+-- the ledger.
+do
+    local saved = { IsInGroup = IsInGroup, UnitIsUnit = UnitIsUnit, IsInRaid = IsInRaid, UnitExists = UnitExists, print = Overlord.PrintNotification,
+        name = Overlord.SafeGetUnitName, info = Overlord.SafeGetGuildInfo, key = sync.GetCaptureContributorDedupKey,
+        relay = sync.IsUnauthenticatedRelayOrigin, reinforce = Overlord.Ressources,
+        trusted = sync.IsStrategicSiteSenderTrusted }
+    guild, faction, Overlord.PlayerFaction = "Guild Two", "Alliance", "Alliance"
+    -- (The line in all 7 languages, its two slots in order.)
+    local lines = 0
+    for _, f in ipairs({ "Locales.lua", "Locales_ptBR.lua", "Locales_zhCN.lua" }) do
+        for v in io.open(f, "rb"):read("*a"):gmatch('\nL%.OUTPOST_YIELDED%s*=%s*"([^"]*)"') do
+            lines = lines + 1
+            local _, slots = v:gsub("%%s", "")
+            assert(slots == 2 and not v:find("%%[^s]"), f .. ": " .. v)
+            Overlord.L.OUTPOST_YIELDED = Overlord.L.OUTPOST_YIELDED or v
+        end
+    end
+    assert(lines == 7, "yield line in " .. lines .. " languages")
+    local said, inGroup, mateGuild, relayed, restored = {}, true, "Guild One", false, 0
+    UnitIsUnit = function(a, b) return a == b end
+    IsInGroup = function() return inGroup end
+    IsInRaid = function() return false end
+    UnitExists = function(u) return u == "player" or (u == "party1" and inGroup) end
+    Overlord.SafeGetUnitName = function(_, u) return u == "player" and "Local Hero" or "Ally Mate" end
+    Overlord.SafeGetGuildInfo = function(_, u) return u == "player" and guild or mateGuild end
+    sync.GetCaptureContributorDedupKey = function(_, n) return n end
+    sync.IsUnauthenticatedRelayOrigin = function() return relayed end
+    sync.IsStrategicSiteSenderTrusted = function() return true end
+    Overlord.PrintNotification = function(_, msg) said[#said + 1] = msg end
+    local reduction = true
+    Overlord.Ressources = { RestoreReinforce = function() restored = restored + 1 end,
+        ConsumeCaptureReduction = function(_, required) return required - (reduction and 60 or 0), reduction end }
+    local siteKey = "badlands"
+    local st, site
+    local function payload(g, hold, ts)
+        return table.concat({ "v1:" .. siteKey, "in_progress", hold, g, "A", 0, 0, ts or now, 600, "global", 0, "", "", 0, 0, "Ally Mate" }, ":")
+    end
+    local function fresh(hold)
+        op:ResetOutpostsForCampaign()
+        now = now + 60
+        st, site = op:GetState(siteKey), op:GetSite(siteKey)
+        sent, said = {}, {}
+        control:StartHold(siteKey, st, site)
+        assert(st.status == "in_progress" and st.holdAuthorityLocal and st.ownerGuild == "Guild Two", "fixture hold did not start")
+        st.holdTimeElapsed = hold or 1
+        st.updatedAt = now
+        sent, said = {}, {}
+    end
+    local function receive(g, hold, ts) sync:OnReceiveOutpostState(payload(g, hold, ts), "Ally Mate", "PARTY") end
+    local function kept(what)
+        assert(st.holdAuthorityLocal and st.isHolding and st.ownerGuild == "Guild Two", "gave up the hold: " .. what)
+    end
+    -- He gives up: no packet, the other guild's hold is followed, his gold attack comes back, told once.
+    fresh()
+    receive("Guild One", 2)
+    assert(not st.holdAuthorityLocal and not st.isHolding and st.status == "in_progress"
+        and st.ownerGuild == "Guild One" and st.ownerFaction == "Alliance" and st.holdTimeElapsed == 2,
+        "the hold was not given up: " .. tostring(st.ownerGuild) .. " " .. tostring(st.holdTimeElapsed))
+    assert(st.holdTimeRequired == 600 and st.opOfficialCapturerName == nil and st.opRelayCapturerName == "Ally Mate",
+        "our own hold time or name stays on the other guild's hold")
+    assert(#sent == 0, "a packet left on giving up: " .. tostring(sent[1] and sent[1][1]))
+    assert(restored == 1, "the gold attack did not come back")
+    assert(#said == 1 and said[1]:find("Guild One", 1, true), "not told once who captures")
+    -- He counts for the others and starts nothing while that capture goes on.
+    assert(not op:CanPlayerStartCapture(st, site), "a second capture may start next to the first")
+    -- Without a gold attack nothing comes back; a mate's resumed hold never gives one either.
+    reduction = false
+    fresh()
+    receive("Guild One", 2)
+    assert(not st.holdAuthorityLocal and restored == 1, "a gold attack appeared from nothing")
+    reduction = true
+    fresh()
+    st.isHolding, st.holdAuthorityLocal = false, false
+    local shardGeom, state = op.IsPlayerInOutpostGeometry, control.KEEP_MIN_PLAYERS
+    op.IsPlayerInOutpostGeometry = function() return true end
+    control.KEEP_MIN_PLAYERS = 1
+    local onMap = op.IsPlayerOnOutpostMap
+    op.IsPlayerOnOutpostMap = function() return true, site end
+    control:CheckPosition(0)
+    op.IsPlayerOnOutpostMap = onMap
+    assert(st.holdAuthorityLocal, "fixture: the mate's hold was not resumed")
+    receive("Guild One", 2)
+    assert(not st.holdAuthorityLocal and restored == 1, "a resumed hold gave a gold attack back")
+    op.IsPlayerInOutpostGeometry, control.KEEP_MIN_PLAYERS = shardGeom, state
+    -- The guild that comes first keeps its hold (so two never give up for each other), whatever the case.
+    for _, other in ipairs({ "Guild Zed", "GUILD TWO" }) do
+        fresh(); mateGuild = other
+        receive(other, 2); kept("to " .. other)
+    end
+    -- Letter case decides nothing: the ledger's order is the lower-case name.
+    mateGuild = "guild one"
+    fresh(); receive("guild one", 2)
+    assert(not st.holdAuthorityLocal, "lower case guild not judged by the ledger's order")
+    -- A name that begins another one: in the ledger's order the longer one comes first.
+    guild, mateGuild = "Guild Two", "Guild Two Elder"
+    fresh(); receive(mateGuild, 2)
+    assert(not st.holdAuthorityLocal, "two names alike are not judged by the ledger's order")
+    guild, mateGuild = "Guild Two Elder", "Guild Two"
+    op:ResetOutpostsForCampaign(); now = now + 60
+    st, site = op:GetState(siteKey), op:GetSite(siteKey)
+    control:StartHold(siteKey, st, site)
+    receive("Guild Two", 2)
+    assert(st.holdAuthorityLocal and st.ownerGuild == "Guild Two Elder", "the wrong one of two names alike gave up")
+    guild, mateGuild = "Guild Two", "Guild One"
+    -- Only two holds just started; not an old copy.
+    local w = control.YIELD_WINDOW
+    assert(w == 15)
+    fresh(w + 1); receive("Guild One", 2); kept("ours was under way")
+    fresh(w); receive("Guild One", w)
+    assert(not st.holdAuthorityLocal, "the window ends too early")
+    fresh(); receive("Guild One", w + 1); kept("theirs was under way")
+    fresh(); receive("Guild One", 2, now - w - 1); kept("an old copy")
+    -- Only a group member whose guild the roster confirms, of our faction, not a relay's copy.
+    fresh(); mateGuild = "Guild Other"; receive("Guild One", 2); kept("a sender of another guild")
+    mateGuild = "Guild One"
+    fresh(); inGroup = false; receive("Guild One", 2); kept("a sender outside the group")
+    inGroup = true
+    fresh(); relayed = true; receive("Guild One", 2); kept("a relay's copy")
+    relayed = false
+    fresh()
+    assert(not control:YieldToGuild(siteKey, st, "Guild One", "Horde", 2, now, "party1")); kept("the other faction")
+    -- Only a member who stands on the square.
+    local position = C_Map.GetPlayerMapPosition
+    for _, at in ipairs({ { 0.9, 0.9 }, false }) do
+        fresh()
+        C_Map.GetPlayerMapPosition = function(...)
+            if select(2, ...) ~= "party1" then return position(...) end
+            return at and { GetXY = function() return at[1], at[2] end } or nil
+        end
+        receive("Guild One", 2); kept("a sender off the square")
+    end
+    C_Map.GetPlayerMapPosition = position
+    -- Outposts: the same.
+    siteKey = "silverpine"
+    local keepMap = mapID
+    mapID = op:GetSite(siteKey).mapID
+    local square = op:GetOutpostSquares(op:GetSite(siteKey))[1]
+    C_Map.GetPlayerMapPosition = function() return { GetXY = function() return square[1] / 100, square[2] / 100 end } end
+    fresh(); receive("Guild One", 2)
+    assert(not st.holdAuthorityLocal and st.ownerGuild == "Guild One", "an outpost hold was not given up")
+    mapID, C_Map.GetPlayerMapPosition = keepMap, position
+    -- One second, two guilds: the map follows the ledger's, locally; the other way it stays.
+    siteKey = "badlands"
+    for _, case in ipairs({ { "Guild Two", "Guild One" }, { "Guild One", "Guild Two" } }) do
+        op:ResetOutpostsForCampaign()
+        now = now + 3600
+        assert(op:CompleteCapture("badlands", case[1], "Alliance", now, "global", nil, "First Hero"), "fixture capture refused")
+        lb:RecordOutpostCapture("badlands", case[2], "Alliance", now, "global", "Second Hero")
+        sent = {}
+        op:HasStateAwaitingNetwork()
+        st = op:GetState("badlands")
+        assert(st.status == "held" and st.ownerGuild == "Guild One" and st.claimedAt == now and #sent == 0,
+            "one second, two guilds: the map shows " .. tostring(st.ownerGuild))
+        assert(st.heldCapturerName == (case[1] == "Guild One" and "First Hero" or "Second Hero"), "wrong capturer: " .. tostring(st.heldCapturerName))
+        assert(not lb:OutpostLedgerAheadOfMap("badlands", st), "the map is still behind its ledger")
+    end
+    UnitIsUnit = saved.UnitIsUnit
+    IsInGroup, IsInRaid, UnitExists, Overlord.PrintNotification = saved.IsInGroup, saved.IsInRaid, saved.UnitExists, saved.print
+    Overlord.SafeGetUnitName, Overlord.SafeGetGuildInfo = saved.name, saved.info
+    sync.GetCaptureContributorDedupKey, sync.IsUnauthenticatedRelayOrigin = saved.key, saved.relay
+    sync.IsStrategicSiteSenderTrusted, Overlord.Ressources = saved.trusted, saved.reinforce
+    op:ResetOutpostsForCampaign()
+end
+print("Two guilds start together: one gives its hold up and follows, nothing sent, gold back; one second follows the ledger")

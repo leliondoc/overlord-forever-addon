@@ -411,25 +411,26 @@ local function OpSenderIsInOurGroup(sender)
     return OpRosterMatchKey(selfFull) == want
 end
 
-local function GetOpAddonSenderGuild(sender)
+local function OpSenderGroupUnit(sender)
     if not sender or sender == "" or sender:find("^BNet%-", 1) then return nil end
     if not IsInGroup() then return nil end
     local want = OpRosterMatchKey(sender)
     local prefix, count = IsInRaid() and "raid" or "party", IsInRaid() and 40 or 4
     for i = 1, count do
         local unit = prefix .. i
-        if UnitExists(unit) then
-            local full = Overlord:SafeGetUnitName(unit, true)
-            if OpRosterMatchKey(full) == want and Overlord.SafeGetGuildInfo then
-                local g = Overlord:SafeGetGuildInfo(unit) or ""
-                if Overlord.Outpost and Overlord.Outpost.SanitizeGuildName then
-                    return Overlord.Outpost:SanitizeGuildName(g), UnitFactionGroup(unit)
-                end
-                return g, UnitFactionGroup(unit)
-            end
-        end
+        if UnitExists(unit) and OpRosterMatchKey(Overlord:SafeGetUnitName(unit, true)) == want then return unit end
     end
     return nil
+end
+
+local function GetOpAddonSenderGuild(sender)
+    local unit = OpSenderGroupUnit(sender)
+    if not unit or not Overlord.SafeGetGuildInfo then return nil end
+    local g = Overlord:SafeGetGuildInfo(unit) or ""
+    if Overlord.Outpost and Overlord.Outpost.SanitizeGuildName then
+        return Overlord.Outpost:SanitizeGuildName(g), UnitFactionGroup(unit)
+    end
+    return g, UnitFactionGroup(unit)
 end
 
 local function OcSenderMatchesPayloadGuild(sender, guild, faction)
@@ -1797,6 +1798,12 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
     if not AdmitOutpostDedup(opDedup, deliveryKey, nowD) then return end
 
     local stBefore = SnapshotOutpostTransitionState(siteKey, stLocal)
+    -- (2.8.5) Another guild of our faction started with us: one of the two holds goes on.
+    if status == "in_progress" and ownerSourceVerified and stLocal and stLocal.holdAuthorityLocal
+        and Overlord.OutpostControl and Overlord.OutpostControl.YieldToGuild then
+        Overlord.OutpostControl:YieldToGuild(siteKey, stLocal, guild, remoteFac, holdStr, remoteTs,
+            OpSenderGroupUnit(sender))
+    end
     local remote = {
         status = status,
         holdTimeElapsed = tonumber(holdStr) or 0,

@@ -5814,6 +5814,8 @@ end
 
 -- The ledger knows a capture of this site newer than anything the map holds: the
 -- held state is still to be fetched (a targeted pull brings it as a known event).
+-- (2.8.5) Two guilds' captures of one second: the ledger keeps the same one everywhere
+-- (applyOutpostTenant), a map that holds the other one is behind it.
 function Overlord.Leaderboard:OutpostLedgerAheadOfMap(siteKey, st)
     if type(st) ~= "table" then return nil end
     local tenants = self:GetOutpostTenantsTable()
@@ -5822,6 +5824,14 @@ function Overlord.Leaderboard:OutpostLedgerAheadOfMap(siteKey, st)
     local mapTs = math.max(math.floor(tonumber(st.claimedAt) or 0),
         math.floor(tonumber(st.previousClaimedAt) or 0))
     if t.claimedAt > mapTs then return t.claimedAt end
+    if t.claimedAt == mapTs and st.status == "held" then
+        local guildKey = sanitizeGuildName(st.ownerGuild or ""):lower()
+        if guildKey ~= "" and guildKey ~= t.guildKey
+            and t.guildKey .. ":" .. resolveOutpostLbPoolTag(t.pool) .. ":" .. t.faction
+                < guildKey .. ":" .. resolveOutpostLbPoolTag(st.pool) .. ":" .. tostring(st.ownerFaction) then
+            return t.claimedAt
+        end
+    end
     return nil
 end
 
