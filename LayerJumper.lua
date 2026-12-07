@@ -21,7 +21,7 @@ LJ.PARAGRAPHS = { "LJ_EXPLAIN_1", "LJ_EXPLAIN_2", "LJ_EXPLAIN_3", "LJ_EXPLAIN_SP
 LJ.FALLBACK = {
     LJ_EXPLAIN_1 = "The game no longer lets addons read layer numbers. Overlord names layers itself: players who see each other are on the same layer, so they end up sharing one code, such as OL37.",
     LJ_EXPLAIN_2 = "When an alert adds (yours), the capture is on your layer: that is proven. Different codes prove nothing: two groups of one layer that have not met yet carry two codes, and share one once they meet. The same number without (yours) proves nothing either: two layers can draw the same number.",
-    LJ_EXPLAIN_3 = "A capture alert names the capturer's code. Your code is at the top left of the Overlord panel; it can change when groups merge or when you change layer.",
+    LJ_EXPLAIN_3 = "A capture alert names the capturer's code; a keep or outpost assault alert names the assailant's. Your code is at the top left of the Overlord panel; it can change when groups merge or when you change layer.",
     LJ_EXPLAIN_SPOT = "Capturer spotted: when the game shows you an enemy who is capturing a point of your front, Overlord puts his faction's banner next to his nameplate and tells you in chat. Seeing him is the surest proof: he is on your layer.",
     LJ_EXPLAIN_4 = "Overlord gives no way to change layer: Blizzard chose to remove that, and Overlord follows. The codes only tell where captures happen.",
 }

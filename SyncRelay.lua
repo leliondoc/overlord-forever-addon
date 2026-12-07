@@ -948,7 +948,9 @@ function net:MapChanged() mapStampCache.at = -1000 end
 -- ahead made every relayed packet from that player invisible to all others.
 local function serverNow() return (GetServerTime and GetServerTime()) or time() end
 local function enabled() return addon.RelayEnabled ~= false end
-local function active() return enabled() and not addon.InstanceSuspended and not IsInInstance() end
+-- (2026-12-07: nor while the campaign is still being confirmed at login, Core RulesetHold: every
+-- send is refused then, and the relay counted them as losses and its friends as gone.)
+local function active() return enabled() and not addon.InstanceSuspended and not addon.RulesetHold and not IsInInstance() end
 -- Battle.net friends heard from (any Overlord message, game account id -> time).
 -- Only a friend running Overlord outside an instance sends anything: those are
 -- the real bridges. A friend without the addon, or one inside an instance (it
@@ -3156,7 +3158,7 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         local previous = self.context
         self.context = { origin = origin, gateway = sender, hops = #p.path - 1,
             kind = p.kind, payload = p.payload, targeted = p.target ~= "*", transport = transport,
-            session = tostring(p.id or ""):match("^(.-)%-"), at = p.at }
+            session = tostring(p.id or ""):match("^(.-)%-"), at = p.at, path = p.path }
         -- BETA is explicit: do not masquerade the relay as a direct WoW whisper.
         local ok, err = pcall(sync.OnAddonMessage, sync, "OverlordF",
             p.kind .. ":" .. p.payload, "BETA", origin)

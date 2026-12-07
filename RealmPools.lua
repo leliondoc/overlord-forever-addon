@@ -92,7 +92,35 @@ function RealmPools:GetRuleset()
     self._ruleset = ruleset or "pvp"
     self._rulesetRead = read
     self._rulesetSettled = settled
+    -- 2026-12-07: "no rule on" read while the client did not know its realm yet (a fresh login:
+    -- a /reload knows it) is what a PvP or Roleplay PvP client answers before its rules arrive.
+    -- Such a session sends and receives nothing until the reading holds (Overlord.RulesetHold, NetworkHoldDue).
+    self._rulesetHold = self._ruleset == "normal" and (read.realm == nil or read.realm == "")
     return self._ruleset
+end
+
+-- 2026-12-07 (Berryem's second report): a session that read Normal before it knew its realm
+-- sent its first kills and rows into the Normal campaign during the seconds its re-check needed
+-- (bench mc_normal_hold.py: 2 to 43 messages, rows kept by every Normal client). It now stays
+-- silent until HOLD_SEC after the login, then speaks only if the rules still read Normal (settled)
+-- with the realm known by then; HOLD_MAX_SEC ends the wait if the realm never answers. Nothing
+-- prevents a rule answered after the hold (60 s: the bench leaked with rules at 40 s under 30 s): the session re-check still pauses it as before.
+RealmPools.HOLD_SEC = 60
+RealmPools.HOLD_MAX_SEC = 90
+function RealmPools:NeedsNetworkHold()
+    self:GetRuleset()
+    return self._rulesetHold == true
+end
+
+-- elapsed: seconds since the login. True once the hold may end.
+function RealmPools:NetworkHoldDue(elapsed)
+    elapsed = tonumber(elapsed) or 0
+    -- (+0.5: the session check meant for 60 s may fire a hair early; missing it costs 30 s.)
+    elapsed = elapsed + 0.5
+    if elapsed < self.HOLD_SEC then return false end
+    local fresh, read, settled = ReadRuleset()
+    if not settled or fresh ~= "normal" then return false end
+    return (read.realm ~= nil and read.realm ~= "") or elapsed >= self.HOLD_MAX_SEC
 end
 
 -- 2.6.1: the campaign is chosen at ADDON_LOADED, and the client may not know its realm

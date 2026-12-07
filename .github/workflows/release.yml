@@ -77,6 +77,7 @@ jobs:
           lua5.1 tests/forever_action_shortcut.test.lua
           lua5.1 tests/forever_layer_marks.test.lua
           lua5.1 tests/forever_layer_alert_mark.test.lua
+          lua5.1 tests/forever_keep_assault_mark.test.lua
           lua5.1 tests/forever_captor_spot.test.lua
           lua5.1 tests/forever_map_mode_button.test.lua
           lua5.1 tests/forever_trust_relay_142.test.lua

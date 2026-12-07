@@ -269,6 +269,8 @@ function SyncReport.Network()
         if Overlord.RulesetMismatch then
             R.Detail("Campaign PAUSED: the game now says " .. tostring(Overlord.RulesetMismatch)
                 .. " ruleset; nothing is sent or received until /reload")
+        elseif Overlord.RulesetHold then
+            R.Detail("Campaign HELD: Normal was read before the realm was known; nothing is sent or received until it is confirmed (60-90 s after login)")
         end
         if Overlord.DescribeCampaignWeek then R.Detail("Campaign week: " .. Overlord:DescribeCampaignWeek()) end
         if sync.IsChannelClosed and sync:IsChannelClosed() and not sync._channelRefusedAt then

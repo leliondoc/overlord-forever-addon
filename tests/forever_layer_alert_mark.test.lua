@@ -128,6 +128,130 @@ do
     assert(p.AlertMarkFor(c, "Enemy Six") == 482600555, "a line dated ahead of the clock held the slot")
     p.alertMarks[c.id] = nil
 end
+-- 6d. (2026-12-07, his "faut surtout pas donner de faux codes aux gens") Copies not heard from the
+-- capturer himself: one word per source (the player who handed it over); a code is printed only
+-- when every source heard lately names it. A forger can silence the code, never change it.
+do
+    local saved = net.context
+    local function via(gateway, origin) net.context = { origin = origin, gateway = gateway, hops = 1, at = Overlord.ServerNow() } end
+    p.alertMarks[c.id] = nil
+    via("Bridge One", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800137, "Enemy Eight", "BETA", 8000)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == 482800137, "a relayed copy of the capturer's line gave no code")
+    assert(shard.saidMarks["Enemy Eight"] == nil, "a relayed copy was taken for the capturer's own word (merges by sight)")
+    -- Another code from another source, dated ahead: no code, never the forged one.
+    via("Forger Bridge", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800999, "Enemy Eight", "BETA", Overlord.ServerNow() + 100000)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == nil, "a forged copy changed the code")
+    -- The real lines go on: still no code while the forger speaks, never his.
+    via("Bridge One", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800137, "Enemy Eight", "BETA", 8010)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == nil, "a later real line let the forged code in, or ended the dispute")
+    -- A forged "no mark" is a dispute too.
+    p.alertMarks[c.id].sources["forger bridge"] = nil
+    via("Forger Bridge", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", "", "Enemy Eight", "BETA", 8011)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == nil, "a forged 'no mark' did not silence the code")
+    -- Still silent while the forger's word is under three minutes old, even when the real lines
+    -- are fresher (a raider's real lines reach a far defender about once a minute).
+    p.alertMarks[c.id].sources["forger bridge"].at = GetTime() - 50
+    via("Bridge One", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800137, "Enemy Eight", "BETA", 8015)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == nil, "a fresher real line ended the dispute with a forger still heard")
+    -- The forger quiet for three minutes: the real code again.
+    p.alertMarks[c.id].sources["forger bridge"].at = GetTime() - 181
+    via("Bridge One", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800137, "Enemy Eight", "BETA", 8020)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == 482800137, "a quiet forger kept the code silent")
+    -- An honest change of code through one source is taken.
+    p.NoteLineMark(c.id, "Enemy Eight", 482800555, "Enemy Eight", "BETA", 8030)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == 482800555, "a source's newer code was not taken")
+    -- The capturer heard himself decides alone.
+    net.context = nil
+    via("Forger Bridge", "Enemy Eight")
+    p.NoteLineMark(c.id, "Enemy Eight", 482800999, "Enemy Eight", "BETA", 8031)
+    net.context = nil
+    p.NoteLineMark(c.id, "Enemy Eight", 482800555, "Enemy Eight", "BNET", 8032)
+    assert(p.AlertMarkFor(c, "Enemy Eight") == 482800555, "the capturer's own word lost to a forged copy")
+    p.alertMarks[c.id] = nil
+    -- A keep's assailants (slots "op:<site>:<name>"): a source caught saying another code than the
+    -- others about one raider counts for none of that site's raiders, even one only it told us of
+    -- (bench MC_FORGER, channel refused: the forger named raiders whose real lines never came).
+    local alpha, beta, other = { id = "op:testkeep:alpha" }, { id = "op:testkeep:beta" }, { id = "op:elsewhere:beta" }
+    via("Bridge One", "Raider Alpha")
+    p.NoteLineMark(alpha.id, "Raider Alpha", 482900137, "Raider Alpha", "BETA", 9000)
+    via("Forger Bridge", "Raider Alpha")
+    p.NoteLineMark(alpha.id, "Raider Alpha", 482900999, "Raider Alpha", "BETA", 9001)
+    via("Forger Bridge", "Raider Beta")
+    p.NoteLineMark(beta.id, "Raider Beta", 482900999, "Raider Beta", "BETA", 9001)
+    p.NoteLineMark(other.id, "Raider Beta", 482900999, "Raider Beta", "BETA", 9001)
+    assert(p.AlertMarkFor(alpha, "Raider Alpha") == nil, "a disputed code was printed")
+    assert(p.AlertMarkFor(beta, "Raider Beta") == nil, "a source caught lying on the keep still told another raider's code")
+    assert(p.AlertMarkFor(other, "Raider Beta") == 482900999, "a dispute on one site silenced another site")
+    -- (Which of two sources lies is unknown: both stay out while the dispute lasts, three minutes
+    -- after the forger's last word; then the honest one's code comes back.)
+    via("Bridge One", "Raider Beta")
+    p.NoteLineMark(beta.id, "Raider Beta", 482900137, "Raider Beta", "BETA", 9002)
+    assert(p.AlertMarkFor(beta, "Raider Beta") == nil, "a source in a dispute gave a code")
+    p.alertMarks[beta.id].sources["forger bridge"].at = GetTime() - 181
+    p.alertMarks[alpha.id].sources["forger bridge"].at = GetTime() - 181
+    assert(p.AlertMarkFor(beta, "Raider Beta") == 482900137, "the honest source's code did not come back after the dispute")
+    assert(p.AlertMarkFor(alpha, "Raider Alpha") == 482900137, "the honest source's code did not come back after the dispute")
+    p.alertMarks[alpha.id], p.alertMarks[beta.id], p.alertMarks[other.id] = nil, nil, nil
+    -- Against the raider's own word heard from him, only the source that differs is out: the
+    -- one that agreed with him still tells the other raiders' codes.
+    net.context = nil
+    p.NoteLineMark(alpha.id, "Raider Alpha", 482900137, "Raider Alpha", "BNET", 9100)
+    via("Bridge One", "Raider Alpha")
+    p.NoteLineMark(alpha.id, "Raider Alpha", 482900137, "Raider Alpha", "BETA", 9100)
+    via("Forger Bridge", "Raider Alpha")
+    p.NoteLineMark(alpha.id, "Raider Alpha", 482900999, "Raider Alpha", "BETA", 9101)
+    via("Bridge One", "Raider Beta")
+    p.NoteLineMark(beta.id, "Raider Beta", 482900137, "Raider Beta", "BETA", 9101)
+    assert(p.AlertMarkFor(beta, "Raider Beta") == 482900137, "the source that agreed with the raider himself was kept out")
+    local gamma = { id = "op:testkeep:gamma" }
+    via("Forger Bridge", "Raider Gamma")
+    p.NoteLineMark(gamma.id, "Raider Gamma", 482900999, "Raider Gamma", "BETA", 9101)
+    assert(p.AlertMarkFor(gamma, "Raider Gamma") == nil, "the source that contradicted the raider himself was heard")
+    p.alertMarks[alpha.id], p.alertMarks[beta.id], p.alertMarks[gamma.id] = nil, nil, nil
+    -- Two raiders of one node on two layers, each told by its own source: no dispute, each keeps
+    -- his code (usual audit: the codes of different capturers were compared).
+    p.alertMarks[c.id] = nil
+    via("Bridge One", "Raider Delta")
+    p.NoteLineMark(c.id, "Raider Delta", 482900137, "Raider Delta", "BETA", 9200)
+    via("Bridge Two", "Raider Echo")
+    p.NoteLineMark(c.id, "Raider Echo", 483000555, "Raider Echo", "BETA", 9201)
+    assert(p.AlertMarkFor(c, "Raider Delta") == 482900137 and p.AlertMarkFor(c, "Raider Echo") == 483000555,
+        "two capturers of one point on two layers silenced each other")
+    p.alertMarks[c.id] = nil
+    -- One honest neighbour passes on both the real line and a forged one dated ahead: the way
+    -- each came (every hop after the origin) keeps them apart, never one entry the forger wins.
+    local function way(...)
+        local path = { ... }
+        net.context = { origin = path[1], gateway = path[#path], hops = #path - 1, path = path, at = Overlord.ServerNow() }
+    end
+    way("Raider Foxtrot", "Bridge Real", "Honest Gate")
+    p.NoteLineMark(c.id, "Raider Foxtrot", 482900137, "Raider Foxtrot", "BETA", 9300)
+    way("Raider Foxtrot", "Zed Forger", "Honest Gate")
+    p.NoteLineMark(c.id, "Raider Foxtrot", 482900999, "Raider Foxtrot", "BETA", Overlord.ServerNow() + 100000)
+    way("Raider Foxtrot", "Bridge Real", "Honest Gate")
+    p.NoteLineMark(c.id, "Raider Foxtrot", 482900137, "Raider Foxtrot", "BETA", 9301)
+    assert(p.AlertMarkFor(c, "Raider Foxtrot") == nil, "a forged line through an honest neighbour took the real line's place")
+    p.alertMarks[c.id] = nil
+    -- Made-up ways to push the real source out: past sixteen live sources, no word is taken and no
+    -- code is printed for three minutes, even if they all agree.
+    way("Raider Golf", "Bridge Real", "Honest Gate")
+    p.NoteLineMark(c.id, "Raider Golf", 482900137, "Raider Golf", "BETA", 9400)
+    for i = 1, 16 do
+        way("Raider Golf", "Made Up" .. i, "Zed Forger")
+        p.NoteLineMark(c.id, "Raider Golf", 482900137, "Raider Golf", "BETA", 9400 + i)
+    end
+    assert(p.AlertMarkFor(c, "Raider Golf") == nil, "a flood of made-up ways still gave a code")
+    p.alertMarks[c.id].overflowAt = GetTime() - 181
+    assert(p.AlertMarkFor(c, "Raider Golf") == 482900137, "the code did not come back three minutes after a flood")
+    p.alertMarks[c.id] = nil
+    net.context = saved
+end
 -- The final line of a capture never replaces the code its lines carried (a sign of a layer change
 -- in its last seconds gives the final another mark, or none): "has been taken" prints the code
 -- "is capturing" printed, on every client. With nothing held, the final's own mark is taken.
@@ -181,7 +305,9 @@ do
     assert(d.owner == "Horde" and d.status == "captured", "fixture: the final line did not apply")
     assert(#messages == before + 1 and messages[#messages]:find("(Enemy Six, layer #OL137)", 1, true),
         "the final line of a capture printed no code, or another: " .. tostring(messages[#messages]))
-    assert(shard.saidMarks["Enemy Six"] == 482100137, "the capturer's final line cleared the word we hold of its mark")
+    -- (2026-12-07: a relayed copy is no word of his: it never feeds the merges by sight, where a
+    -- forged one put players on a made-up code.)
+    assert(shard.saidMarks["Enemy Six"] == nil, "a relayed copy of a capturer's line was taken for his own word")
 end
 
 -- 7. A word is dated by when it was said: the relay hands over the stamp of its packet.
@@ -227,7 +353,8 @@ end
 -- answer of our own capture names its pinned code, no alert looks a mark up by name.
 local function read(path) local f = assert(io.open(path, "rb")); local text = f:read("*a"); f:close(); return text end
 local syncLua, relayLua = read("Sync.lua"), read("SyncRelay.lua")
-assert(relayLua:find('session = tostring(p.id or ""):match("^(.-)%-"), at = p.at }', 1, true), "the relay context does not carry the packet's stamp")
+assert(relayLua:find('session = tostring(p.id or ""):match("^(.-)%-"), at = p.at, path = p.path }', 1, true),
+    "the relay context does not carry the packet's stamp and way")
 assert(syncLua:find("Overlord.Shard:SetPlayerShard(sender, shardID, own, self:WordSaidAt(channel))", 1, true), "an SH is not dated by when it was said")
 assert(syncLua:find("priv.NoteLineMark(zoneId, zsCapturerName, zsCapturerShard, sender, sourceChannel, ts,", 1, true), "a capture line does not note its mark")
 local _, printers = syncLua:gsub("AppendShardTagToPlayerName%(capturerName, priv%.AlertMarkFor%(zone, capturerName%), true%)", "")

@@ -1560,15 +1560,8 @@ function Overlord.LeaderboardUI:CreateFrame()
     local rulesetLabel = lbFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     rulesetLabel:SetPoint("LEFT", searchPanel, "RIGHT", 10, 0)
     rulesetLabel:SetJustifyH("LEFT")
-    rulesetLabel:SetTextColor(P.accent[1], P.accent[2], P.accent[3])
-    local ruleset = Overlord.RealmPools and Overlord.RealmPools.GetRuleset and Overlord.RealmPools:GetRuleset() or "pvp"
-    local rulesetNames = {
-        pvp = L.RULESET_NAME_PVP or "PvP", normal = L.RULESET_NAME_NORMAL or "Normal",
-        rp = L.RULESET_NAME_RP or "RP", rppvp = L.RULESET_NAME_RPPVP or "RP-PvP",
-        hardcore = L.RULESET_NAME_HARDCORE or "Hardcore",
-    }
-    rulesetLabel:SetText(string.format(L.LB_RULESET_LABEL or "%s ruleset", rulesetNames[ruleset] or tostring(ruleset)))
     lbFrame.rulesetLabel = rulesetLabel
+    Overlord.LeaderboardUI:RefreshRulesetLabel()
     lbFrame.searchStatus = searchPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     -- A cote du ruleset (sous la recherche se trouvent les infos de campagne).
     lbFrame.searchStatus:SetPoint("LEFT", rulesetLabel, "RIGHT", 14, 0)
@@ -1622,11 +1615,13 @@ function Overlord.LeaderboardUI:CreateFrame()
         -- repaint while the parent was hidden must not hide that from this one.
         if lbFrame.syncBadge then lbFrame.syncBadge._paint = nil end
         Overlord.LeaderboardUI:RefreshSyncBadge()
+        Overlord.LeaderboardUI:RefreshRulesetLabel()
         if lbFrame.infoTicker or not (C_Timer and C_Timer.NewTicker) then return end
         lbFrame.infoTicker = C_Timer.NewTicker(30, function()
             if lbFrame:IsShown() then
                 Overlord.LeaderboardUI:RefreshInfoLines()
                 Overlord.LeaderboardUI:RefreshSyncBadge()
+                Overlord.LeaderboardUI:RefreshRulesetLabel()
             end
         end)
     end)
@@ -3857,6 +3852,29 @@ local function ComputeLeaderboardInfo(dc)
         end
     end
     return info
+end
+
+function Overlord.LeaderboardUI:RefreshRulesetLabel()
+    if not lbFrame or not lbFrame.rulesetLabel then return end
+    local P = GetPalette()
+    local ruleset = Overlord.RealmPools and Overlord.RealmPools.GetRuleset and Overlord.RealmPools:GetRuleset() or "pvp"
+    local rulesetNames = {
+        pvp = L.RULESET_NAME_PVP or "PvP", normal = L.RULESET_NAME_NORMAL or "Normal",
+        rp = L.RULESET_NAME_RP or "RP", rppvp = L.RULESET_NAME_RPPVP or "RP-PvP",
+        hardcore = L.RULESET_NAME_HARDCORE or "Hardcore",
+    }
+    local name = rulesetNames[ruleset] or tostring(ruleset)
+    if Overlord.RulesetMismatch then
+        -- (An existing ladder colour, the Horde red of its rows: no new hue.)
+        lbFrame.rulesetLabel:SetTextColor(1.0, 0.40, 0.27)
+        lbFrame.rulesetLabel:SetText(string.format(L.LB_RULESET_PAUSED or "%s (paused - /reload)", name))
+    elseif Overlord.RulesetHold then
+        lbFrame.rulesetLabel:SetTextColor(P.muted[1], P.muted[2], P.muted[3])
+        lbFrame.rulesetLabel:SetText(string.format(L.LB_RULESET_HOLD or "%s (confirming...)", name))
+    else
+        lbFrame.rulesetLabel:SetTextColor(P.accent[1], P.accent[2], P.accent[3])
+        lbFrame.rulesetLabel:SetText(string.format(L.LB_RULESET_LABEL or "%s ruleset", name))
+    end
 end
 
 function Overlord.LeaderboardUI:RefreshInfoLines(dc)
