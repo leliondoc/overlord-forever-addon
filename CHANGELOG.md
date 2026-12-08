@@ -1,9 +1,10 @@
-2.8.5
+2.8.6
 
-**Overlord Forever 2.8.5**
+**Overlord Forever 2.8.6**
 
-- Two guilds of one faction starting a keep or outpost capture together: the later one in guild order now yields to the other at the start, so only one guild is credited and every map shows the same tenant. A chat line tells you when your guild yields, and the gold of your attack comes back.
-- EllesmereUI (bottom tabs): the Overlord Rank tab now sits at the end of the tab row instead of below it.
-- Leatrix Maps (map border removed): the Overlord map button moves aside instead of hiding under the button placed in the map's corner.
+- Keep and outpost assault alerts now name the attacker's layer code (such as OL37), as capture alerts already name the capturer's.
+- The alerts telling defenders their keep or outpost is half taken are back: on 2.8.5 they stayed silent.
+- Normal realms: when the game has not told your realm yet as you log in, Overlord waits 60 to 90 seconds before joining the network, so players of another realm type no longer slip into the Normal ranking. The ranking header shows "(confirming...)" meanwhile, and "(paused - /reload)" when a session started in the wrong campaign.
 - Tutorial updated in every language.
-- Update required: a guild still on 2.8.4 does not yield.
+- Network and sync hardening.
+- Update required: an attacker still on 2.8.5 shows no layer code in keep and outpost alerts.

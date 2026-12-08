@@ -2649,7 +2649,7 @@ function GF:OnEvent(event, ...)
         -- A protected value cannot be ours (and comparing it may raise).
         if canaccessvalue and not canaccessvalue(prefix) then return end
         if prefix ~= self.PREFIX then return end
-        if InInstance() then return end
+        if InInstance() or Overlord.RulesetHold then return end
         local _, text, channel, sender = ...
         -- (A bad packet never stops the board; the error is kept for /ov network.)
         local ok, err = pcall(self.OnAddonMessage, self, text, channel, sender)

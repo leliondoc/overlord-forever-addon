@@ -28,6 +28,15 @@ net:Receive(relayed("global"), "Bridge Tester", "BNET", 123)
 assert(received() == before, "Normal client accepted a PvP packet")
 net:Receive(relayed("pve"), "Bridge Tester", "BNET", 123)
 assert(received() == before + 1, "Normal client refused its own ruleset")
+-- (2026-12-07: the relay stands still while the campaign is held at login: every send of it
+-- would be refused. Usual audit: this guard had no test.)
+Overlord.RulesetHold = true
+before = received()
+net:Receive(relayed("pve"), "Bridge Tester", "BNET", 123)
+assert(received() == before, "The relay took a packet while the campaign was held")
+Overlord.RulesetHold = nil
+net:Receive(relayed("pve"), "Bridge Tester", "BNET", 123)
+assert(received() == before + 1, "fixture: the relay refused its own ruleset after the hold")
 assert(s:GetMyBand() == "Forever_pve_A", "Battle.net band does not carry the ruleset: " .. s:GetMyBand())
 
 -- Legacy-format Battle.net messages carry the sender's band: another ruleset is dropped.
@@ -640,5 +649,180 @@ do
 end
 print, GetTime = realPrint, realGetTime
 Overlord.InstanceSuspended, Overlord.RulesetMismatch = false, nil
+
+-- 9. 2026-12-07 (Berryem, second report): a Normal reading made before the realm was known
+-- sends nothing until it holds (RealmPools HOLD_SEC, Core ReleaseRulesetHoldIfDue). --------
+do
+    local realPools = Overlord.RealmPools
+    -- Who is held: only "no rule on" read with no realm yet. A /reload knows its realm.
+    pools = session({ [1] = false, [2] = false, [3] = false }, "")
+    assert(pools:GetRuleset() == "normal" and pools:NeedsNetworkHold(), "A fresh-login Normal reading is not held")
+    assert(not session({ [1] = false, [2] = false, [3] = false }, "Some Realm"):NeedsNetworkHold(),
+        "A Normal reading with its realm known (a /reload) was held")
+    assert(not session({ [1] = false, [3] = true }, ""):NeedsNetworkHold(), "A PvP reading was held")
+    assert(not session({ [1] = false, [2] = true, [3] = true }, ""):NeedsNetworkHold(), "A Roleplay PvP reading was held")
+    -- When it ends: not before HOLD_SEC, only on a settled Normal reading, with the realm known or
+    -- once HOLD_MAX_SEC passed. 60 s at least: with 30 s, rules answering at 40 s leaked
+    -- (mc_normal_hold.py); both ends sit on a session check (60 and 90 s in RULESET_CHECK_DELAYS).
+    assert(pools.HOLD_SEC >= 60 and pools.HOLD_MAX_SEC >= pools.HOLD_SEC, "The Normal hold was shortened")
+    local realm = ""
+    pools = session({ [1] = false, [2] = false, [3] = false }, "")
+    GetRealmName = function() return realm end
+    assert(pools:NeedsNetworkHold())
+    realm = "Some Realm"
+    assert(not pools:NetworkHoldDue(pools.HOLD_SEC - 1), "The hold ended before HOLD_SEC")
+    assert(pools:NetworkHoldDue(pools.HOLD_SEC), "A confirmed Normal reading stayed held")
+    live = { [1] = false, [2] = true, [3] = true }
+    assert(not pools:NetworkHoldDue(pools.HOLD_SEC + 5), "The hold ended on a Roleplay PvP reading")
+    live = { [1] = false, [3] = false }
+    assert(not pools:NetworkHoldDue(pools.HOLD_SEC + 5), "The hold ended on an unsettled reading")
+    live, realm = { [1] = false, [2] = false, [3] = false }, ""
+    assert(not pools:NetworkHoldDue(pools.HOLD_MAX_SEC - 1), "The hold ended with no realm before HOLD_MAX_SEC")
+    assert(pools:NetworkHoldDue(pools.HOLD_MAX_SEC), "A realm that never answers held the session for good")
+
+    -- The two ways out of the client are shut while held: nothing reaches the game.
+    local sent = 0
+    local realChat, realBNet, realInInstance = C_ChatInfo, C_BattleNet, IsInInstance
+    C_ChatInfo = { SendAddonMessage = function() sent = sent + 1; return 0 end }
+    C_BattleNet = setmetatable({ SendGameData = function() sent = sent + 1 end }, { __index = realBNet })
+    IsInInstance = function() return false end
+    Overlord.RulesetHold = true
+    assert(s:SendAddonChecked("K:x", "WHISPER", "Some One") == false and s:SendToBNet(7, "K", "x") == nil and sent == 0,
+        "A held campaign sent a message")
+    -- Incoming direct messages (addon and Battle.net) are also dropped while held: nothing is injected.
+    do
+        local killsSeen, bnetSeen = 0, 0
+        local realKill, realBNetDispatch = s.OnReceiveKill, s.DispatchBNetMessage
+        s.OnReceiveKill = function() killsSeen = killsSeen + 1 end
+        s.DispatchBNetMessage = function() bnetSeen = bnetSeen + 1 end
+        s:OnAddonMessage("OverlordF", "K:dummy", "PARTY", "Other Tester")
+        s:OnBNetMessage("K:Forever_pve_H:Arathi:Some One:3", 123)
+        assert(killsSeen == 0 and bnetSeen == 0, "A held campaign accepted an incoming direct message")
+        Overlord.RulesetHold = nil
+        s:OnAddonMessage("OverlordF", "K:dummy", "PARTY", "Other Tester")
+        s:OnBNetMessage("K:Forever_pve_H:Arathi:Some One:3", 123)
+        assert(killsSeen == 1, "Released, OnAddonMessage still dropped a message")
+        assert(bnetSeen == 1, "Released, OnBNetMessage still dropped a message")
+        Overlord.RulesetHold = true
+        s.OnReceiveKill, s.DispatchBNetMessage = realKill, realBNetDispatch
+    end
+    -- (A keep or outpost capture made while held waits in the claim queue and goes out after the
+    -- release; it was dropped. Usual audit 2026-12-07.)
+    do
+        local function upvalue(fn, name)
+            for i = 1, 80 do
+                local n, v = debug.getupvalue(fn, i)
+                if n == nil then return nil end
+                if n == name then return v end
+            end
+        end
+        local siteKey = "held_test_site"
+        s:BroadcastOutpostCapture(siteKey, "Held Guild", Overlord.PlayerFaction or "Horde", 1000, "Some One")
+        local queue = upvalue(s.BroadcastOutpostCapture, "pendingRestoreOc")
+        assert(type(queue) == "table" and queue[siteKey] ~= nil, "A capture made while held was not kept for the release")
+        queue[siteKey] = nil
+    end
+    -- (A kill kept while held goes out only once the hold ends: ResumePendingKillBroadcast.
+    -- Usual audit 2026-12-07: this guard had no test. The fixture replaced BroadcastKill by a
+    -- recorder; the kept kill is set straight in its state.)
+    do
+        local function setUp(name, value)
+            for i = 1, 60 do
+                local n = debug.getupvalue(s.ResumePendingKillBroadcast, i)
+                if n == nil then break end
+                if n == name then debug.setupvalue(s.ResumePendingKillBroadcast, i, value) end
+            end
+        end
+        local realBroadcast, replays = s.BroadcastKill, 0
+        s.BroadcastKill = function(_, _, _, _, _, _, isReplay) if isReplay then replays = replays + 1 end end
+        setUp("killBroadcastPending", false)
+        setUp("killBroadcastData", { zoneId = "", totalKills = 12, killScoring = true, campaignEpoch = 0, bucketEpoch = 0 })
+        s:ResumePendingKillBroadcast()
+        assert(replays == 0, "The kill kept while held went out while still held")
+        Overlord.RulesetHold = nil
+        s:ResumePendingKillBroadcast()
+        assert(replays == 1, "The kill kept while held was not sent at the release")
+        Overlord.RulesetHold = true
+        setUp("killBroadcastData", nil)
+        s.BroadcastKill = realBroadcast
+    end
+    -- The release: a settled Normal reading after HOLD_SEC, the network started once.
+    local clock, started = 0, 0
+    GetTime = function() return clock end
+    local realStart = Overlord.StartLoginSync
+    Overlord.StartLoginSync = function() started = started + 1 end
+    Overlord._rulesetHoldFrom, Overlord._loginSyncHeld = 0, true
+    realm, clock = "Some Realm", pools.HOLD_SEC - 1
+    assert(Overlord:ReleaseRulesetHoldIfDue() == false and Overlord.RulesetHold == true, "Released early")
+    -- (The hold, 60-90 s, outlives the login gate, 45 s: expired while held, its catch-up went
+    -- nowhere and the login burst after the release found no gate. Usual audit 2026-12-07.)
+    clock = 0
+    Overlord:RequireCaptureSync("login")
+    clock = 46
+    assert(Overlord:IsCaptureSyncPending() and Overlord:IsLoginCaptureSyncGateActive(),
+        "The login gate expired while the campaign was held")
+    -- (A way out of an instance while held: its gate is kept too, as a login gate.)
+    clock = 47
+    Overlord:RequireCaptureSync("instance", 5)
+    clock = 53
+    assert(Overlord:IsCaptureSyncPending() and Overlord:IsLoginCaptureSyncGateActive(),
+        "The gate of a way out of an instance expired while the campaign was held")
+    -- (Paused for the wrong campaign, the session keeps no gate: it would re-arm until /reload.)
+    clock = 54
+    Overlord:RequireCaptureSync("login", 1)
+    Overlord.RulesetMismatch = "rppvp"
+    clock = 56
+    local realFronts = Overlord.Fronts
+    Overlord.Fronts = nil -- (the fixture's fronts have no current front for the expiry's catch-up)
+    Overlord:IsCaptureSyncPending()
+    Overlord.Fronts = realFronts
+    assert(not Overlord:IsLoginCaptureSyncGateActive(), "A paused session kept re-arming its login gate")
+    Overlord.RulesetMismatch = nil
+    clock = pools.HOLD_SEC - 1
+    -- (No campaign channel is joined while held: its member list would show us.)
+    local joins = 0
+    local realJoin, realGetName = JoinChannelByName, GetChannelName
+    JoinChannelByName = function() joins = joins + 1 end
+    GetChannelName = function() return 0 end
+    local pendingBefore, genBefore = s._joinChannelAttemptPending, s._joinChannelGeneration
+    s._joinChannelAttemptPending = nil
+    s:JoinChannel(1)
+    local startedChain = s._joinChannelAttemptPending ~= nil
+    s._joinChannelAttemptPending, s._joinChannelGeneration = pendingBefore, genBefore
+    JoinChannelByName, GetChannelName = realJoin, realGetName
+    assert(joins == 0 and not startedChain, "The campaign channel was joined while held")
+    clock = pools.HOLD_SEC
+    -- (Never released inside an instance: the way out releases it.)
+    Overlord.InstanceSuspended = true
+    assert(Overlord:ReleaseRulesetHoldIfDue() == false and Overlord.RulesetHold == true, "Released inside an instance")
+    Overlord.InstanceSuspended = false
+    Overlord.RulesetMismatch = "rppvp"
+    assert(Overlord:ReleaseRulesetHoldIfDue() == false and Overlord.RulesetHold == true,
+        "A session paused for the wrong campaign was released")
+    Overlord.RulesetMismatch = nil
+    assert(Overlord:ReleaseRulesetHoldIfDue() == true and Overlord.RulesetHold == nil and started == 1,
+        "The hold did not end, or the network did not start")
+    assert(Overlord:ReleaseRulesetHoldIfDue() == false and started == 1, "The network started twice")
+    assert(Overlord:IsLoginCaptureSyncGateActive(), "The release found no login gate for its burst")
+    -- (A session check that fires a hair before 60 s still releases.)
+    assert(pools:NetworkHoldDue(pools.HOLD_SEC - 0.01), "A session check a hair early missed the release")
+    assert(s:SendAddonChecked("K:x", "WHISPER", "Some One") == true and sent == 1, "Released, still silent")
+    -- A login inside an instance: its stage started nothing (no held mark), its way out could not
+    -- speak. Once the stages are done, the release starts the network all the same.
+    local realDone = Overlord._syncDeferredInitDone
+    Overlord.RulesetHold, Overlord._rulesetHoldFrom, Overlord._loginSyncHeld = true, 0, nil
+    Overlord._syncDeferredInitDone = true
+    assert(Overlord:ReleaseRulesetHoldIfDue() == true and started == 2,
+        "A hold ending after a login inside an instance did not start the network")
+    Overlord._syncDeferredInitDone = realDone
+    -- Once released, ActivateRulesetHold cannot re-arm the hold in the same session.
+    assert(Overlord:ActivateRulesetHold() == false and Overlord.RulesetHold == nil,
+        "ActivateRulesetHold re-armed after release")
+    Overlord._rulesetHoldReleased = nil
+    Overlord.StartLoginSync, Overlord._rulesetHoldFrom, Overlord._loginSyncHeld = realStart, nil, nil
+    C_ChatInfo, C_BattleNet, IsInInstance, GetTime = realChat, realBNet, realInInstance, realGetTime
+    GetRealmName = function() return "" end
+    Overlord.RealmPools = realPools
+end
 
 print("Ruleset campaigns: detection, pools, relay and Battle.net separation OK")

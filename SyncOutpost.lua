@@ -229,7 +229,7 @@ local function OutpostPayloadHasExplicitLinkedPool(remotePool)
 end
 
 local function OutpostSyncBlocked(allowInstance)
-    if Overlord.InstanceSuspended then return true end
+    if Overlord.InstanceSuspended or Overlord.RulesetHold then return true end
     if allowInstance then return false end
     return IsInInstance and IsInInstance()
 end
@@ -321,8 +321,25 @@ local function BuildOutpostPayload(siteKey, st)
     local pool = NormalizePoolTag(st.pool)
     if pool == "" then pool = CurrentOutpostPoolTag() end
     if pool == "" then return nil end
-    local contested = (st.isContested and status == "in_progress") and 1 or 0
-    local payload = string.format("v1:%s:%s:%d:%s:%s:%d:%d:%d:%d:%s:%d",
+    local contested = (st.isContested and status == "in_progress") and "1" or "0"
+    -- 2026-12-07 (keeps and outposts, as a front point's ZS since 2.7.0): the assailant's own line
+    -- carries his layer mark as his panel shows it, numbered (Shard:MarkForSiteLine), in the
+    -- contested field: "0.<mark>" (0 when he holds none). Every release reads that field as
+    -- "contested" only when it is exactly "1", so older clients see what they always saw. A
+    -- contested line says nothing of the mark: the field must stay "1" for them.
+    local capturerName, markWord = "", nil
+    if status == "in_progress" and st.holdAuthorityLocal and st.isHolding and st.ownerFaction == Overlord.PlayerFaction then
+        if Overlord.Sync and Overlord.Sync.GetPlayerFullName then
+            capturerName = NormalizeOpCapturerName(Overlord.Sync:GetPlayerFullName() or "")
+        end
+        local shard = Overlord.Shard
+        if capturerName ~= "" and shard and shard.MarkForSiteLine then
+            local ok, mark = pcall(shard.MarkForSiteLine, shard)
+            markWord = ok and tonumber(mark) and math.floor(tonumber(mark)) or 0
+        end
+    end
+    if markWord and contested == "0" then contested = "0." .. markWord end
+    local payload = string.format("v1:%s:%s:%d:%s:%s:%d:%d:%d:%d:%s:%s",
         siteKey, status, holdTime, guild, facCode, claimedAt, expiresAt, ts, holdReq, pool, contested)
     if status == "in_progress" then
         local prevG = OP:SanitizeGuildName(st.previousOwnerGuild or "")
@@ -331,12 +348,6 @@ local function BuildOutpostPayload(siteKey, st)
             prevF = FactionToCode(st.previousOwnerFaction) or ""
             prevCa = math.floor(st.previousClaimedAt or 0)
             prevEx = math.floor(st.previousExpiresAt or 0)
-        end
-        local capturerName = ""
-        if st.holdAuthorityLocal and st.isHolding and st.ownerFaction == Overlord.PlayerFaction then
-            if Overlord.Sync and Overlord.Sync.GetPlayerFullName then
-                capturerName = NormalizeOpCapturerName(Overlord.Sync:GetPlayerFullName() or "")
-            end
         end
         payload = payload .. string.format(":%s:%s:%d:%d:%s",
             prevG, prevF, prevCa, prevEx, capturerName)
@@ -1095,13 +1106,17 @@ function Overlord.Sync:BroadcastOutpostState(siteKey, forceFull, allowInstance)
 end
 
 function Overlord.Sync:BroadcastOutpostCapture(siteKey, guild, faction, captureTs, capturer)
-    if not siteKey or OutpostSyncBlocked() then return end
+    -- (2026-12-07: a capture made while the ruleset hold is on waits in the queue below, as one
+    -- under the login gate, and goes out after the release: dropped, its claim was never sent.)
+    local held = Overlord.RulesetHold == true
+    if not siteKey or Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then return end
+    if OutpostSyncBlocked() and not held then return end
     capturer = NormalizeOpCapturerName(capturer)
     if capturer == "" and self.GetPlayerFullName then
         capturer = NormalizeOpCapturerName(self:GetPlayerFullName() or "")
     end
     if capturer == "" then return end
-    local gateBlocked = Overlord.WaitingForSync
+    local gateBlocked = held or Overlord.WaitingForSync
         or (Overlord.IsCaptureSyncGateActive and Overlord:IsCaptureSyncGateActive())
     if gateBlocked then
         local restoreTs = math.floor(tonumber(captureTs) or 0)
@@ -1129,6 +1144,8 @@ function Overlord.Sync:BroadcastOutpostCapture(siteKey, guild, faction, captureT
             }
         end
         ScheduleOcFlushRetry()
+        -- (Held: every send would be refused; the queue sends it after the release.)
+        if held then return end
     end
     guild = Overlord.Outpost and Overlord.Outpost:SanitizeGuildName(guild or "") or (guild or "")
     local facCode = FactionToCode(faction)
@@ -1399,26 +1416,68 @@ local function OutpostAssaultTargetsHeldState(siteKey, stBefore, stAfter)
     return true
 end
 
--- 2.5.0: who is capturing a keep or an outpost and on which layer, when both are known (the
--- capturer the assault names, its layer as Overlord.Shard holds it): " (Name, layer #1234)",
--- the layer clickable like a zone point's (LayerJumper). Nothing new travels for it.
-local function OutpostCapturerTail(st)
+-- The slot (priv.alertMarks) of the mark an assailant's own OP lines carry: one per site and
+-- assailant. A keep's raid sends as many lines as it has members, each naming himself: one slot
+-- per site kept the one heard straight from its author, and the alert, naming another member,
+-- printed no code (bench mc_keep_assault_mark.py, a defender with a Battle.net friend in the
+-- raid). noteAt: a line is being noted now; the slots of the site unused for three minutes go.
+local OpMarkSlot
+do
+    local used = {}
+    OpMarkSlot = function(siteKey, name, noteAt)
+        local sync = Overlord.Sync
+        if type(siteKey) ~= "string" or type(name) ~= "string" or name == "" or not sync then return nil end
+        local key = sync.GetCaptureContributorDedupKey and sync:GetCaptureContributorDedupKey(name) or name
+        if type(key) ~= "string" or key == "" then return nil end
+        local slot = "op:" .. siteKey .. ":" .. key:lower()
+        if noteAt then
+            local site = used[siteKey]
+            if not site then site = {} used[siteKey] = site end
+            local priv = sync.GetPriv and sync:GetPriv()
+            local count = 0
+            for other, at in pairs(site) do
+                if noteAt - at > 180 then
+                    site[other] = nil
+                    if priv and priv.alertMarks then priv.alertMarks[other] = nil end
+                else
+                    count = count + 1
+                end
+            end
+            -- (32 assailants per site at most: a raid is 40 with its healers, and a made-up name
+            -- per line only filled tables. A newcomer past the cap is not noted.)
+            if not site[slot] and count >= 32 then return nil end
+            site[slot] = noteAt
+        end
+        return slot
+    end
+end
+
+-- 2.5.0: who is capturing a keep or an outpost and on which layer, when both are known:
+-- " (Name, layer #OL37)". 2026-12-07 (KuYaMafY: a guild rode to its Tanaris keep, the assailants
+-- were on another layer): the code is the one the assailant's own OP line of this assault carried
+-- (BuildOutpostPayload: his mark as his panel showed it then), kept per site and assailant
+-- (OpMarkSlot, priv.NoteLineMark): every client prints the code his own panel shows, or none. Never a mark
+-- looked up by name (2.7.0).
+local function OutpostCapturerTail(st, siteKey)
     local who = st and NormalizeOpCapturerName(st.opRelayCapturerName or st.opOfficialCapturerName)
-    if type(who) ~= "string" or who == "" then return "" end
+    if type(who) ~= "string" or who == "" or type(siteKey) ~= "string" then return "" end
     -- (A name is letters, spaces, apostrophes and hyphens: one carrying an escape code, a link
     -- or a control character is somebody's doing, and is not printed.)
     if who:find("[|%c%[%]:]") then return "" end
-    -- 2.5.1: the capturer is of the faction the site goes to: of the other one, he is never
-    -- asked for a layer change (the link of the tag then names nobody).
-    local side, jumper = st.ownerFaction, Overlord.LayerJumper
-    if (side == "Alliance" or side == "Horde") and side ~= Overlord.PlayerFaction and jumper and jumper.NoteEnemy then
-        pcall(jumper.NoteEnemy, jumper, who)
-    end
     local sync = Overlord.Sync
-    local ok, tag = pcall(function() return sync.GetShardAlertTagForPlayer and sync:GetShardAlertTagForPlayer(who) or "" end)
+    local priv = sync and sync.GetPriv and sync:GetPriv()
+    if not (priv and priv.AlertMarkFor and sync.GetShardAlertTagForPlayer) then return "" end
+    -- (2.7.0: only the name itself, "First Last", is printed.)
+    local shown = sync.CanonicalForeverName and sync:CanonicalForeverName(who) or nil
+    if not shown then return "" end
+    local slot = OpMarkSlot(siteKey, who)
+    local mark = slot and priv.AlertMarkFor({ id = slot }, who)
+    if not mark then return "" end
+    local ok, tag = pcall(sync.GetShardAlertTagForPlayer, sync, shown, mark)
     if not ok or type(tag) ~= "string" or tag == "" then return "" end
-    return " (" .. who .. tag .. ")"
+    return " (" .. shown .. tag .. ")"
 end
+Overlord.Sync._OutpostCapturerTail = OutpostCapturerTail
 
 local function TryPrintOutpostDefenderAlert(siteKey, stBefore, stAfter)
     if not siteKey or not stBefore or not stAfter or not Overlord.Outpost then return end
@@ -1475,14 +1534,14 @@ local function TryPrintOutpostDefenderAlert(siteKey, stBefore, stAfter)
     if not isOwnGuild then
         if L.OUTPOST_ALLIED_UNDER_ATTACK then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.OUTPOST_ALLIED_UNDER_ATTACK,
-                whereLabel, heldGuild, facLabel) .. OutpostCapturerTail(stAfter))
+                whereLabel, heldGuild, facLabel) .. OutpostCapturerTail(stAfter, siteKey))
         end
     else
         local generic = string.format(L.OUTPOST_DEFENDER_UNDER_ATTACK, whereLabel, facLabel)
         local text = (rGuild ~= "" and L.OUTPOST_DEFENDER_UNDER_ATTACK_BY)
             and string.format(L.OUTPOST_DEFENDER_UNDER_ATTACK_BY, whereLabel, rGuild, facLabel)
             or generic
-        Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. text .. OutpostCapturerTail(stAfter))
+        Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. text .. OutpostCapturerTail(stAfter, siteKey))
         -- Mid-screen: only an assault our map adopted, and never the guild name the
         -- network sent (site and faction only).
         if not localOnlyAlert then Overlord.Sync:WarnOwnSiteAttacked(siteKey, generic) end
@@ -1571,18 +1630,18 @@ local function TryPrintOutpostAssaultAlert(siteKey, stBefore, stAfter)
     if pf and assaultFac == pf then
         if holder and L.OUTPOST_ALLY_ASSAULT_VS then
             Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.OUTPOST_ALLY_ASSAULT_VS,
-                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter))
+                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey))
         elseif L.OUTPOST_ALLY_ASSAULT then
             Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.OUTPOST_ALLY_ASSAULT,
-                whereLabel, attacker) .. OutpostCapturerTail(stAfter))
+                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey))
         end
     else
         if holder and L.OUTPOST_ENEMY_ASSAULT_VS then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. L.OUTPOST_ENEMY_ASSAULT_VS,
-                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter))
+                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey))
         elseif L.OUTPOST_ENEMY_ASSAULT then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. L.OUTPOST_ENEMY_ASSAULT,
-                whereLabel, attacker) .. OutpostCapturerTail(stAfter))
+                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey))
         end
     end
 end
@@ -1603,6 +1662,27 @@ local function SameAssault(a, b)
     local gb = OP.SanitizeGuildName and OP:SanitizeGuildName(b.ownerGuild or "") or (b.ownerGuild or "")
     return ga == "" or gb == "" or ga == gb
 end
+-- The site as the defender's alert judges it before this assault. 2026-12-07: our map
+-- may have taken the assault from a map page or a catch-up (no alert there) before any of its OP
+-- lines reached us: the state before its first line is then that very assault, and a guild
+-- member away from his keep heard nothing of it (bench mc_keep_assault_mark.py, open channel).
+-- The site before it is then the tenant our map keeps as the assault's previous one. (The
+-- defender's own dedup still tells one assault once.) stBefore itself otherwise: a new table only
+-- in that case (scratch: one reused table, for a caller that keeps nothing past its call: past the
+-- half, every line of the assault comes here; usual audit).
+local defenderScratch = {}
+local function DefenderBeforeAssault(stBefore, assault, scratch)
+    if not (stBefore and stBefore.status == "in_progress" and SameAssault(stBefore, assault)
+        and (stBefore.previousOwnerGuild or "") ~= "" and stBefore.previousOwnerFaction) then
+        return stBefore
+    end
+    local copy = scratch or {}
+    if scratch then for k in pairs(scratch) do scratch[k] = nil end end
+    for k, v in pairs(stBefore) do copy[k] = v end
+    copy.status, copy.ownerGuild, copy.ownerFaction = "held", copy.previousOwnerGuild, copy.previousOwnerFaction
+    copy.claimedAt, copy.expiresAt = copy.previousClaimedAt or 0, copy.previousExpiresAt or 0
+    return copy
+end
 local function AlertAtHalfCapture(siteKey, stBefore, defenderState, stAfter)
     local assault = (defenderState and defenderState.status == "in_progress" and defenderState)
         or (stAfter and stAfter.status == "in_progress" and stAfter) or nil
@@ -1620,12 +1700,22 @@ local function AlertAtHalfCapture(siteKey, stBefore, defenderState, stAfter)
     local wait = at > 0 and (at + (req / 2 - held) - ClaimServerNow()) or 0
     if wait <= 0 then
         halfAlertPending[siteKey] = nil
-        TryPrintOutpostDefenderAlert(siteKey, stBefore, defenderState)
+        TryPrintOutpostDefenderAlert(siteKey, DefenderBeforeAssault(stBefore, assault, defenderScratch), defenderState)
         TryPrintOutpostAssaultAlert(siteKey, stBefore, stAfter)
         return
     end
     local token = { assault = assault }
     halfAlertPending[siteKey] = token
+    -- 2026-12-07: the state before the assault, copied. stBefore is the site's one snapshot table
+    -- (SnapshotOutpostTransitionState), rewritten by the next OP of the assault (every 5-15 s):
+    -- at the half it read "in progress" and both lines stayed unsaid when the assault's lines
+    -- kept coming (bench mc_keep_assault_mark.py: no "your guild is under attack" in 10 minutes).
+    if stBefore then
+        local copy = {}
+        for k, v in pairs(stBefore) do copy[k] = v end
+        stBefore = copy
+    end
+    local defenderBefore = DefenderBeforeAssault(stBefore, assault)
     C_Timer.After(math.min(wait, req), function()
         if halfAlertPending[siteKey] ~= token then return end
         halfAlertPending[siteKey] = nil
@@ -1640,7 +1730,7 @@ local function AlertAtHalfCapture(siteKey, stBefore, defenderState, stAfter)
         if OP.IsObserverOutpostCaptureStale and OP:IsObserverOutpostCaptureStale(cur, OP:GetSite(siteKey), ClaimServerNow()) then
             return
         end
-        TryPrintOutpostDefenderAlert(siteKey, stBefore, cur)
+        TryPrintOutpostDefenderAlert(siteKey, defenderBefore, cur)
         TryPrintOutpostAssaultAlert(siteKey, stBefore, cur)
     end)
 end
@@ -1821,6 +1911,26 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
         pool = remotePool,
         opRelayCapturerName = relayCapturer,
     }
+    -- 2026-12-07: the assailant's mark, said in his own line ("0.<mark>", see BuildOutpostPayload).
+    -- A plain "0" or "1" (a contested line, a release before this one) says nothing of it.
+    local markWord = status == "in_progress" and relayCapturer and relayCapturer ~= ""
+        and type(contestedStr) == "string" and contestedStr:match("^0%.(%d%d?%d?%d?%d?%d?%d?%d?%d?%d?)$") or nil
+    -- (Only a name the alert could print: any string made a slot, three minutes each; usual audit.)
+    -- (And only the assailant's own line: no release writes a mark into another player's line,
+    -- so one that does is forged. A relayed copy names him as its origin.)
+    local privOp = markWord and self.GetPriv and self:GetPriv()
+    if markWord and (relayCapturer:find("[|%c%[%]:]")
+        or not (privOp and privOp.SameContributor and privOp.SameContributor(sender, relayCapturer))
+        or not (self.CanonicalForeverName and self:CanonicalForeverName(relayCapturer))) then
+        markWord = nil
+    end
+    if markWord then
+        local priv = self.GetPriv and self:GetPriv()
+        local slot = OpMarkSlot(siteKey, relayCapturer, GetTime())
+        if slot and priv and priv.NoteLineMark then
+            priv.NoteLineMark(slot, relayCapturer, tonumber(markWord), sender, channel, remoteTs, false)
+        end
+    end
     if status == "in_progress" then
         -- The previous tenant of an assault is what WE know, never what the assailant
         -- writes (he often does not know it since 1.7.2, and a forged one would show

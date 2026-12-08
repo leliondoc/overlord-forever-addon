@@ -741,7 +741,7 @@ function Overlord.Sync:Initialize()
             local prefix = ...
             -- A protected value cannot be ours (and comparing it may raise).
             if canaccessvalue and not canaccessvalue(prefix) then return end
-            if prefix ~= PREFIX then return end
+            if prefix ~= PREFIX or Overlord.RulesetHold then return end
         end
         -- Une entree en instance pendant une migration ferme le transport
         -- immediatement, avant que le pipeline puisse appeler Suspend().
@@ -793,6 +793,9 @@ function Overlord.Sync:JoinChannel(attempt, generation)
             return
         end
     end
+    -- 2026-12-07: no campaign channel while the campaign is still being confirmed at login (the
+    -- hold's end joins it, Core StartLoginSync): the wrong one's member list never shows us.
+    if Overlord.RulesetHold then return end
     attempt = attempt or 1
     if not generation then
         local existingId = GetChannelName(ChannelName())
@@ -2437,6 +2440,8 @@ end
 -- reessayer au lieu de perdre le paquet en silence.
 -- prefix : celui d'un module a part (OverlordGF des groupes JcJ), OverlordF par defaut.
 function Overlord.Sync:SendAddonChecked(msg, chatType, target, prefix)
+    -- 2026-12-07: a campaign still being confirmed at login says nothing (Core RulesetHold).
+    if Overlord.RulesetHold then return false end
     local result = securecall(C_ChatInfo.SendAddonMessage, prefix or PREFIX, msg, chatType, target)
     local ok = result == nil or result == true or result == 0
     local stats = self._addonSendStats or {}
@@ -2935,7 +2940,7 @@ function Overlord.Sync:GetResolvedBNetPlayerFaction(playerName)
 end
 
 function Overlord.Sync:SendToBNet(gameAccountID, msgType, data)
-    if not gameAccountID or Overlord.InstanceSuspended or IsInInstance() then return end
+    if not gameAccountID or Overlord.InstanceSuspended or Overlord.RulesetHold or IsInInstance() then return end
     if not IsBNetGameAccountInCurrentRegion(gameAccountID) then return end
     local band = self:GetMyBand()
     local msg = msgType .. ":" .. band
@@ -3106,6 +3111,7 @@ end
 -- Reception des messages Battle.net. Format: msgType:band:payload (band pour routage bridge)
 -- Stocke senderID -> band pour savoir quels amis BNet sont dans quelles bands
 function Overlord.Sync:OnBNetMessage(message, senderID)
+    if Overlord.RulesetHold then return end
     local inRegion, bnetInfo = IsBNetGameAccountInCurrentRegion(senderID)
     if not inRegion then return end
     -- 2.5.3: cut by position, one copy per field (two strsplit copied the rest of every
@@ -3226,7 +3232,7 @@ end
 -- Enveloppe Battle.net du relais : R2:<band>:BR|BF:<wire>. Le pair BNet authentifie
 -- le dernier saut ; l'auteur d'origine est dans le paquet relais.
 function Overlord.Sync:OnReceiveR2Relay(senderID, band, innerMsg, bnetInfo)
-    if not innerMsg or not Overlord.Relay then return end
+    if Overlord.RulesetHold or not innerMsg or not Overlord.Relay then return end
     local envelope = innerMsg:sub(1, 3)
     if envelope ~= "BR:" and envelope ~= "BF:" then return end
     if Overlord.RealmPools:IsBNetBandRefused(bnetInfo, band) then return end
@@ -3238,7 +3244,7 @@ function Overlord.Sync:OnReceiveR2Relay(senderID, band, innerMsg, bnetInfo)
 end
 
 function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
-    if prefix ~= PREFIX then return end
+    if prefix ~= PREFIX or Overlord.RulesetHold then return end
     -- 1.7.5 : seuls les transports que l'addon emploie. Un fragment relais recu en
     -- SAY/YELL etait reexpedie par chaque auditeur sur le canal et le groupe.
     -- 2.1.1 : GUILD en est, a ses propres conditions (SyncGuild.lua).
@@ -4168,11 +4174,13 @@ local function AppendShardTagToPlayerName(nameHint, shardHint, enemy)
 end
 
 -- Meme etiquette " #shard" que les alertes de capture, pour les autres modules.
-function Overlord.Sync:GetShardAlertTagForPlayer(nameHint)
+-- mark (2026-12-07): the mark that player's own line carried (keeps and outposts: the OP line's
+-- contested field, priv.AlertMarkFor); without it, no code, as for any alert since 2.7.0.
+function Overlord.Sync:GetShardAlertTagForPlayer(nameHint, mark)
     if type(nameHint) ~= "string" or nameHint == "" then return "" end
     -- (A name with an escape character is nobody's: its doubled copy has another length.)
     if nameHint:find("|", 1, true) then return "" end
-    local tagged = AppendShardTagToPlayerName(nameHint)
+    local tagged = AppendShardTagToPlayerName(nameHint, mark)
     if not tagged or tagged == nameHint then return "" end
     return tagged:sub(#nameHint + 1)
 end
@@ -4224,13 +4232,20 @@ function priv.SameContributor(a, b)
 end
 
 -- A capture line passed the gates: what it says of its capturer's mark. The capturer's own
--- line always counts, an empty field included (it holds no mark now); a line relayed by a
--- third player counts when it carries a mark, or names another capturer than the one held.
--- lineTs: the line's own timestamp: an older line of the same capturer, delivered late by a
--- relay, never replaces what a newer one said.
+-- line, heard from him (no relay hop: WoW or Battle.net names him), is his word and holds the
+-- slot three minutes against everybody else's. Any other copy (a relay hop, a third player) is
+-- only its source's word: kept per source (the player who handed it to us), and printed only when
+-- every source heard lately says the same code. 2026-12-07 (his "faut surtout pas donner de faux
+-- codes aux gens"): one modified client relaying a forged line rewrote the code every client
+-- printed; now it can at most silence it while the real lines also reach us.
+-- lineTs: the line's own timestamp: an older line of the same source, delivered late, never
+-- replaces what a newer one said.
 -- final: the line that ends the capture. The code "is capturing" printed stays the code of
 -- "has been taken" on every client: a final that names another mark (a sign of a layer change
 -- in the capture's last seconds) does not replace the one the capture's lines carried.
+-- (16 ways per slot, one slot per keep assailant or per front point: the bench's honest raids used 2;
+-- a big relay mesh may use more, and past the cap no code is printed.)
+local MARK_HOLD_SEC, MARK_AGREE_SEC, MARK_SOURCES_MAX = 180, 45, 16
 function priv.NoteLineMark(zoneId, capturerName, mark, sender, channel, lineTs, final)
     if type(zoneId) ~= "string" or type(capturerName) ~= "string" then return end
     local name = capturerName:match("^%s*(.-)%s*$") or ""
@@ -4244,46 +4259,152 @@ function priv.NoteLineMark(zoneId, capturerName, mark, sender, channel, lineTs, 
     local authenticated = own and not (sync.IsUnauthenticatedRelayOrigin and sync:IsUnauthenticatedRelayOrigin(sender))
     priv.alertMarks = priv.alertMarks or {}
     local held = priv.alertMarks[zoneId]
+    if not held then
+        held = { sources = {} }
+        priv.alertMarks[zoneId] = held
+    end
+    held.sources = held.sources or {}
     lineTs = tonumber(lineTs) or 0
     -- (A line dated ahead of the clock would hold the slot against every later line.)
     local serverNow = Overlord.ServerNow and Overlord.ServerNow() or time()
     -- (Every line is dated by the server clock its sender keeps: a few seconds of drift at most.)
     if lineTs > serverNow + 5 then lineTs = serverNow + 5 end
     local now = GetTime()
-    local sameCapturer = held ~= nil and priv.SameContributor(held.name, name)
-    if sameCapturer and lineTs > 0 and lineTs < (held.ts or 0) and not (authenticated and not held.authenticated) then return end
-    local keepForFinal = final and sameCapturer and held.mark ~= nil and now - held.at <= 180
-    local replace = not keepForFinal and (own or mark or not sameCapturer)
-    -- What the capturer said himself is never overwritten by somebody else's word about it: not
-    -- for that capture, nor by another capturer's name in the half minute after his last line.
-    if replace and held and held.authenticated and not authenticated
-        and now - held.at <= (sameCapturer and 180 or 30) then
-        replace = false
-    end
-    if replace then
-        if not held then
-            held = {}
-            priv.alertMarks[zoneId] = held
+    if authenticated then
+        local sameCapturer = held.name ~= nil and held.authenticated and priv.SameContributor(held.name, name)
+        if sameCapturer and lineTs > 0 and lineTs < (held.ts or 0) then return end
+        local keepForFinal = final and sameCapturer and held.mark ~= nil and now - (held.at or 0) <= MARK_HOLD_SEC
+        if not keepForFinal then
+            held.name, held.mark, held.at, held.ts, held.authenticated = name, mark, now, lineTs, true
+        else
+            held.at = now
         end
-        held.name, held.mark, held.at, held.ts, held.authenticated = name, mark, now, lineTs, authenticated
+        -- (A mark, an empty field or 0: his own word. Any other number is the chance value of a
+        -- 2.6.0 client: nothing is written for it, a row of 0 would only make us say our mark to
+        -- a client that cannot read it. Only his word heard from him: a relayed copy merged
+        -- players by sight onto whatever code a forged line carried.)
+        if shardMod and shardMod.SetPlayerShard and (mark or not raw or raw == 0) then
+            shardMod:SetPlayerShard(name, mark or 0, false, Overlord.Sync:WordSaidAt(channel))
+        end
+        return
     end
-    -- (A mark, an empty field or 0: his own word. Any other number is the chance value of a
-    -- 2.6.0 client: nothing is written for it, a row of 0 would only make us say our mark to a
-    -- client that cannot read it.)
-    if own and shardMod and shardMod.SetPlayerShard and (mark or not raw or raw == 0) then
-        shardMod:SetPlayerShard(name, mark or 0, false, Overlord.Sync:WordSaidAt(channel))
+    -- The source: the way the copy came, every relay hop after its origin (each hop checked the
+    -- one before it: a line a forger put in carries his name in it, and never shares the entry of a
+    -- real line one honest neighbour also passed on; usual audit), else its sender.
+    local net = Overlord.Relay
+    local context = net and net.context
+    local via = sender
+    if context and (tonumber(context.hops) or 0) > 0 and type(context.path) == "table" and #context.path >= 2 then
+        via = table.concat(context.path, ",", 2)
+    elseif context and (tonumber(context.hops) or 0) > 0 and type(context.gateway) == "string" then
+        via = context.gateway
     end
+    if type(via) ~= "string" or via == "" then return end
+    local key = via:lower()
+    local entry = held.sources[key]
+    local sameCapturer = entry ~= nil and priv.SameContributor(entry.name, name)
+    if sameCapturer and lineTs > 0 and lineTs < (entry.ts or 0) then return end
+    if final and sameCapturer and entry.mark ~= nil and now - entry.at <= MARK_HOLD_SEC then
+        entry.at = now
+        return
+    end
+    if not entry then
+        -- (A bounded set. Full of live sources, no word is taken and none is printed for three
+        -- minutes: making up ways to push the real one out would leave the forger alone.)
+        local count = 0
+        for k, e in pairs(held.sources) do
+            if now - e.at > MARK_HOLD_SEC then held.sources[k] = nil else count = count + 1 end
+        end
+        if count >= MARK_SOURCES_MAX then
+            held.overflowAt = now
+            return
+        end
+        entry = {}
+        held.sources[key] = entry
+    end
+    entry.name, entry.mark, entry.at, entry.ts = name, mark, now, lineTs
+end
+
+-- The sources caught saying another code than the others about an assailant of that keep or
+-- outpost (its slots "op:<site>:<assailant>", SyncOutpost OpMarkSlot), within three minutes. Such a
+-- source counts for none of the site's assailants: a forger alone in telling one raider (whose real
+-- lines never reached us) is kept out by what he said of the others (bench MC_FORGER, channel
+-- refused). Against the capturer's own word heard from him, only the source that differs.
+local function DisputedSources(slotId, now)
+    local site = type(slotId) == "string" and slotId:match("^(op:[^:]+:)")
+    local disputed = {}
+    for id, held in pairs(priv.alertMarks or {}) do
+        if id == slotId or (site and id:find(site, 1, true) == 1) then
+            -- (Words are compared per capturer: two raiders of one node on two layers is no
+            -- dispute; usual audit.)
+            local own = held.authenticated and held.name and now - (held.at or 0) <= MARK_AGREE_SEC and held or nil
+            local first, split = {}, nil
+            if now - (held.overflowAt or -math.huge) <= MARK_HOLD_SEC then
+                for key in pairs(held.sources or {}) do disputed[key] = true end
+            end
+            local function nameKey(name)
+                local k = Overlord.Sync.GetCaptureContributorDedupKey and Overlord.Sync:GetCaptureContributorDedupKey(name) or name
+                return type(k) == "string" and k:lower() or ""
+            end
+            if own then first[nameKey(own.name)] = { mark = own.mark } end
+            for key, e in pairs(held.sources or {}) do
+                if now - e.at <= MARK_HOLD_SEC then
+                    local nk = nameKey(e.name)
+                    local seen = first[nk]
+                    if not seen then
+                        first[nk] = { mark = e.mark }
+                    elseif e.mark ~= seen.mark then
+                        if own and priv.SameContributor(e.name, own.name) then
+                            disputed[key] = true
+                        else
+                            split = split or {}
+                            split[nk] = true
+                        end
+                    end
+                end
+            end
+            if split then
+                for key, e in pairs(held.sources) do
+                    if now - e.at <= MARK_HOLD_SEC and split[nameKey(e.name)] then disputed[key] = true end
+                end
+            end
+        end
+    end
+    return disputed
 end
 
 -- The mark to print next to that capturer for that point: the one a line of this capture
--- carried, nil when none did (the alert then names no layer).
+-- carried, nil when none did (the alert then names no layer). The capturer's own word heard
+-- from him in the last 45 s decides alone; otherwise every word of the last three minutes about
+-- him (his own older one included) must name the same code, else none is printed: a forged copy
+-- can silence the code, never change it while the real lines reach us. (Not "the words of the
+-- last seconds": a raider's real lines reach a far defender about once a minute, a forger's every
+-- few seconds, and he stayed alone; bench mc_keep_assault_mark.py MC_FORGER.)
 function priv.AlertMarkFor(zone, capturerName)
     local held = zone and priv.alertMarks and priv.alertMarks[zone.id]
+    if not held then return nil end
+    local now = GetTime()
+    local own = held.authenticated and held.name and now - (held.at or 0) <= MARK_HOLD_SEC and held or nil
+    if own and not priv.SameContributor(own.name, capturerName) then
+        -- (What a capturer said himself keeps another name's copies out for half a minute.)
+        if now - own.at <= 30 then return nil end
+        own = nil
+    end
+    if own and now - own.at <= MARK_AGREE_SEC then return own.mark end
+    -- (A slot flooded with sources has them all disputed: DisputedSources.)
     -- (Three minutes: every line of a capture renews it, about every five seconds; only the
     -- wait between its last line and the alert has to be covered, never a later capture.)
-    if not held or not held.mark or GetTime() - held.at > 180 then return nil end
-    if not priv.SameContributor(held.name, capturerName) then return nil end
-    return held.mark
+    local disputed = DisputedSources(zone.id, now)
+    local agreed, any = nil, false
+    if own then agreed, any = own.mark, true end
+    for key, e in pairs(held.sources or {}) do
+        -- (A disputed source is left out: the others may still agree, or none is left.)
+        if now - e.at <= MARK_HOLD_SEC and not disputed[key] and priv.SameContributor(e.name, capturerName) then
+            if any and e.mark ~= agreed then return nil end
+            agreed, any = e.mark, true
+        end
+    end
+    return agreed
 end
 
 local function RememberCaptureChatTimestamp(tsKey, now)
@@ -10954,7 +11075,9 @@ function Overlord.Sync:BroadcastKill(zoneId, totalKills, killScoringAtEvent,
         -- une fois les transports reactives, sans rien emettre depuis l'instance.
         -- Also while loading into one (IsInInstance already true, suspension not yet):
         -- the group send below would reach the instance group.
-        if Overlord.InstanceSuspended or IsInInstance() then return end
+        -- (2026-12-07: and while the campaign is still being confirmed at login: kept, sent when
+        -- the hold ends, Core ReleaseRulesetHoldIfDue.)
+        if Overlord.InstanceSuspended or Overlord.RulesetHold or IsInInstance() then return end
         if killBroadcastData then
             local playerName = Overlord.Sync:GetPlayerFullName()
             local _, class = UnitClass("player")
@@ -11055,7 +11178,7 @@ function Overlord.Sync:BroadcastKill(zoneId, totalKills, killScoringAtEvent,
 end
 
 function Overlord.Sync:ResumePendingKillBroadcast()
-    if Overlord.InstanceSuspended or killBroadcastPending or not killBroadcastData then return end
+    if Overlord.InstanceSuspended or Overlord.RulesetHold or killBroadcastPending or not killBroadcastData then return end
     local d = killBroadcastData
     self:BroadcastKill(d.zoneId, d.totalKills, d.killScoring,
         d.campaignEpoch, d.bucketEpoch, true)

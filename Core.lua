@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.8.5"
+Overlord.Version = "2.8.6"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -280,6 +280,15 @@ function Overlord:IsCaptureSyncPending()
     local now = GetTime()
     if not captureSyncGate.active then
         return now < (captureSyncGate.settleUntil or 0)
+    end
+    if now >= (captureSyncGate.expiresAt or 0) and self.RulesetHold and not self.RulesetMismatch then
+        -- 2026-12-07: the ruleset hold (60-90 s) outlives the gate (45 s), so the gate is kept
+        -- while held, the one of a way out of an instance too, as a login gate. Expired while
+        -- held, its catch-up went nowhere (sends refused) and the login burst after the release
+        -- found no gate: the map was asked again only minutes later (usual audit). A session
+        -- paused for the wrong campaign keeps none.
+        self:RequireCaptureSync("login")
+        return true
     end
     if now >= (captureSyncGate.expiresAt or 0) then
         -- Filet solo : debloquer apres timeout ; sans snapshot ZA utile, neutraliser updatedAt
@@ -825,6 +834,27 @@ function Overlord.Shard:MarkForCapture()
     -- The alert of this capture names this code on every client: ours stays as it is.
     if mark then self._markPinnedUntil = now + MARK.PIN_SEC end
     return mark
+end
+
+-- 2026-12-07 (keeps and outposts): the mark a line of our assault on a site carries: ours as it
+-- is, numbered, never made nor pinned for it. A keep is taken by a whole raid, every member on a
+-- line of his own: made and pinned at its first line, five players of one layer named five codes
+-- for the whole assault (bench mc_keep_assault_mark.py); left to the upkeep, they meet as one.
+-- Each line says the mark of that moment, so an alert prints the code our panel shows when it is
+-- printed. nil: no mark now.
+function Overlord.Shard:MarkForSiteLine()
+    if not (Overlord.IsShardHelperActive and Overlord:IsShardHelperActive()) then return nil end
+    if not self:SyncLocalContext() then return nil end
+    -- (The upkeep that makes our mark and meets the raid's runs while we assault: stopped when we
+    -- left the last site, only a nameplate or a target woke it, and five members of one layer kept
+    -- five codes for the whole assault, bench mc_keep_assault_mark.py MC_NOPULSE=1. No-op if armed.)
+    if ArmShardTick then ArmShardTick() end
+    local now = GetTime()
+    if now < (tonumber(self._markQuietUntil) or 0) then return nil end
+    if self.currentShardID == nil then return nil end
+    -- (Each line confirms it, as a front capture's does: RELEASE_SEC would drop it mid-assault.)
+    self._markConfirmedAt = now
+    return self:EnsureMarkNumber()
 end
 
 -- Our mark cannot change now: a line of our own capture named it a moment ago.
@@ -2064,11 +2094,14 @@ local function CompleteResumeFromInstance(reason)
     Overlord.InstanceSuspended = false
     Overlord._resumeAwaitsRuleset = nil
     CancelResumeFromInstanceRetryTimers()
+    -- 2026-12-07: a login hold due while we were inside ends at the way out; its release then
+    -- set the login gate its burst needs, which the instance gate would replace.
+    local holdReleased = Overlord:ReleaseRulesetHoldIfDue()
     if Overlord._rulesetChecksDeferred then
         Overlord._rulesetChecksDeferred = nil
         Overlord:ScheduleSessionRulesetChecks()
     end
-    Overlord:RequireCaptureSync("instance")
+    if not holdReleased then Overlord:RequireCaptureSync("instance") end
     if Overlord.Combat then Overlord.Combat:Resume() end
     if Overlord.Sync then Overlord.Sync:Resume() end
     if Overlord.MostWanted and Overlord.MostWanted.OnInstanceResume then
@@ -2439,10 +2472,14 @@ function Overlord:CheckSessionRuleset()
             self._rulesetConfirmAt = (GetTime and GetTime() or 0) + delay
             C_Timer.After(delay, function() Overlord:RulesetConfirmTick() end)
         end
+        self:ReleaseRulesetHoldIfDue()
         return false
     end
     self.RulesetMismatch = wrong
     self:SuspendForInstance()
+    if self.LeaderboardUI and self.LeaderboardUI.RefreshRulesetLabel then
+        pcall(self.LeaderboardUI.RefreshRulesetLabel, self.LeaderboardUI)
+    end
     -- (2026-11-26: the names this session's bucket learnt in the wrong campaign leave it.)
     if self.Leaderboard and self.Leaderboard.PurgeCampaignJournal then
         local ok, count = pcall(self.Leaderboard.PurgeCampaignJournal, self.Leaderboard)
@@ -2450,6 +2487,53 @@ function Overlord:CheckSessionRuleset()
     end
     print("|cFF00FF00[Overlord]|r " .. ((L and L.RULESET_MISMATCH_RELOAD)
         or "Overlord is paused for this session: your realm's rules were not known yet when it loaded. Type /reload to play in the right campaign."))
+    return true
+end
+
+-- 2026-12-07: the login hold starts (ADDON_LOADED, a Normal reading made before the realm was
+-- known): nothing is sent or received until it ends; once ended, never again this session.
+function Overlord:ActivateRulesetHold()
+    if self.RulesetHold or self.RulesetMismatch or self._rulesetHoldReleased then return false end
+    self.RulesetHold = true
+    self._rulesetHoldFrom = GetTime and GetTime() or 0
+    if self.LeaderboardUI and self.LeaderboardUI.RefreshRulesetLabel then
+        pcall(self.LeaderboardUI.RefreshRulesetLabel, self.LeaderboardUI)
+    end
+    return true
+end
+
+-- The end of the login hold (RealmPools:NetworkHoldDue), tried at each session check (1.5 to 300 s),
+-- at each loading screen and at the way out of an instance. A session paused for the wrong
+-- campaign never leaves it; nothing is released inside an instance (the way out releases it). The
+-- network then starts as at any login, and the kills held meanwhile go out (ResumePendingKillBroadcast).
+function Overlord:ReleaseRulesetHoldIfDue()
+    if not self.RulesetHold or self.RulesetMismatch then return false end
+    if self.InstanceSuspended or (IsInInstance and IsInInstance()) then return false end
+    local pools = self.RealmPools
+    if not pools or not pools.NetworkHoldDue then return false end
+    local now = GetTime and GetTime() or 0
+    if not pools:NetworkHoldDue(now - (tonumber(self._rulesetHoldFrom) or now)) then return false end
+    self.RulesetHold = nil
+    self._rulesetHoldReleased = true
+    if self.LeaderboardUI and self.LeaderboardUI.RefreshRulesetLabel then
+        pcall(self.LeaderboardUI.RefreshRulesetLabel, self.LeaderboardUI)
+    end
+    -- (Once the login stages are done: held there, or a login inside an instance whose way out
+    -- started the network while it could not speak. Before them, the stage starts it itself.)
+    if self._loginSyncHeld or self._syncDeferredInitDone then
+        self._loginSyncHeld = nil
+        -- (Its burst runs under a login gate, whatever gate the hold kept: a way out of an
+        -- instance's gate made the burst stop at once. Usual audit 2026-12-07.)
+        self:RequireCaptureSync("login")
+        if self.StartLoginSync then self:StartLoginSync() end
+    end
+    if self.Sync and self.Sync.ResumePendingKillBroadcast then
+        pcall(self.Sync.ResumePendingKillBroadcast, self.Sync)
+    end
+    -- (The relay stood still meanwhile, its login hello included: said now, as at an instance's exit.)
+    if self.Relay and self.Relay.ScheduleReturnPresence then
+        pcall(self.Relay.ScheduleReturnPresence, self.Relay)
+    end
     return true
 end
 
@@ -3651,6 +3735,16 @@ function Overlord:Initialize()
             Overlord._syncDeferredInitDone = true
             Overlord._loginChannelPending = nil
             if Overlord.InstanceSuspended or IsInInstance() then return end
+            -- 2026-12-07: a campaign still being confirmed starts its network when the hold ends.
+            if Overlord.RulesetHold then
+                Overlord._loginSyncHeld = true
+                return
+            end
+            Overlord:StartLoginSync()
+        end)
+        -- (The network's start at login, once the stages are done and the campaign is not held.)
+        function Overlord:StartLoginSync()
+            if not Overlord.Sync or Overlord.InstanceSuspended or IsInInstance() then return end
             Overlord:StartStrategicSiteLoop()
             -- Join canal tot : le SR a +1,5 s passait souvent avant GetChannelId() (PLAYER_LOGIN +5 s).
             if Overlord.Sync.JoinChannel then Overlord.Sync:JoinChannel(1) end
@@ -3669,7 +3763,7 @@ function Overlord:Initialize()
                     Overlord.Sync:SendSyncRequest()
                 end)
             end
-        end)
+        end
 
         AddLoginInitStage("Settings", function()
             if Overlord.SettingsPanel and Overlord.SettingsPanel.Register then
@@ -5719,6 +5813,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         local addonName = ...
         if addonName == "Overlord" then
             Overlord:Initialize()
+            -- 2026-12-07: a Normal reading made before the realm was known sends and receives nothing yet.
+            if Overlord.RealmPools and Overlord.RealmPools.NeedsNetworkHold
+                and Overlord.RealmPools:NeedsNetworkHold() then
+                Overlord:ActivateRulesetHold()
+            end
             -- Creer le bouton avant PLAYER_LOGIN : un button-bag charge avant
             -- Overlord peut scanner les globals dans son propre handler
             -- PLAYER_LOGIN avant que le notre ne soit appele. Minimap et la DB
@@ -5732,6 +5831,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         end
     elseif event == "PLAYER_LOGIN" then
         eventFrame:UnregisterEvent("PLAYER_LOGIN")
+        if Overlord.RulesetHold then Overlord._rulesetHoldFrom = GetTime and GetTime() or 0 end
         Overlord._loginChannelPending = true
         Overlord:ScheduleSessionRulesetChecks()
         StartAutoSave()
