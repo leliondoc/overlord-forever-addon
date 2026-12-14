@@ -916,8 +916,12 @@ end
 function GF:ClearPending()
     for index = #self.pending, 1, -1 do self.pending[index] = nil end
     for key in pairs(self.pendingByKey) do self.pendingByKey[key] = nil end
-    for key in pairs(self.outstanding) do self.outstanding[key] = nil end
-    self.outstandingCount = 0
+    -- (The places given to players who answered a war horn are not the listing's: CallAnswer.lua.)
+    local kept = 0
+    for key, slot in pairs(self.outstanding) do
+        if slot.call then kept = kept + 1 else self.outstanding[key] = nil end
+    end
+    self.outstandingCount = kept
     self._inviteSlot = nil
 end
 

@@ -26,13 +26,13 @@ local function step()
     local item = table.remove(pending, 1)
     now = item.at; item.run(); calls = calls + 1
     for _, replica in ipairs(clients) do
-        -- (2.8.2: the arena's bytes come from its own bucket, 450 B and 150 B/s, never the shared one.)
+        -- (2.8.2: the arena's bytes come from its own bucket, 500 B and 150 B/s, never the shared one.)
         local arena = replica.Relay.stats.arenaBytes or 0
         local bytes = (replica.Relay.stats.bytes or 0) - arena
         local credit = math.min(500, (replica.credit or 500) + (now - (replica.checkedAt or 100)) * 1000)
         assert(bytes - (replica.checkedBytes or 0) <= credit + 0.001, "Shared transport budget exceeded")
         replica.credit = credit - (bytes - (replica.checkedBytes or 0))
-        local arenaCredit = math.min(450, (replica.arenaCredit or 450) + (now - (replica.checkedAt or 100)) * 150)
+        local arenaCredit = math.min(500, (replica.arenaCredit or 500) + (now - (replica.checkedAt or 100)) * 150)
         assert(arena - (replica.checkedArena or 0) <= arenaCredit + 0.001, "Arena byte budget exceeded")
         replica.arenaCredit = arenaCredit - (arena - (replica.checkedArena or 0))
         replica.checkedAt, replica.checkedBytes, replica.checkedArena = now, bytes, arena
@@ -549,6 +549,29 @@ do
     assert(#funWatch.received == 11 and funWatch.received[11].kind == "AC"
         and funWatch.received[11].payload == "arena-first",
         "the arena capture left before kills queued after it")
+    -- 2.9.0: among themselves the arena first, then the city leaders, then the boards' catch-up, which
+    -- holds two places at most and gives one up.
+    local side = client("Side Tester", "side")
+    local sideWatch = client("Sidewatch Tester", "side")
+    assert(side.Relay:Send("SL", "side-1") and side.Relay:Send("SQ", "side-2"))
+    assert(not side.Relay:Send("SL", "side-3"), "the boards' catch-up took more than two places")
+    assert(side.Relay:Send("BC", "leader-1") and side.Relay:Send("AC", "arena-1"))
+    assert(side.Relay:Send("AC", "arena-2"), "an arena capture was refused for a board's page")
+    assert(side.Relay:Send("BC", "leader-2"), "a city leader was refused for a board's page")
+    assert(not side.Relay:Send("AC", "arena-3") and side.Relay.stats.arenaDropped == 2)
+    drain()
+    local order = {}
+    for i, m in ipairs(sideWatch.received) do order[i] = m.payload end
+    assert(table.concat(order, " ") == "arena-1 arena-2 leader-1 leader-2", table.concat(order, " "))
+    -- Six ordinary packets and two pages of the boards waiting: a capture still comes in.
+    local door = client("Door Tester", "door")
+    local doorWatch = client("Doorwatch Tester", "door")
+    assert(door.Relay:Send("SL", "door-1") and door.Relay:Send("SQ", "door-2"))
+    for i = 1, 6 do assert(door.Relay:Send("K", "door-kill-" .. i)) end
+    assert(not door.Relay:Send("SL", "door-3") and door.Relay:Send("AC", "door-arena"),
+        "the boards' pages closed the door to an arena capture")
+    drain()
+    assert(doorWatch.received[6].kind == "K" and doorWatch.received[7].payload == "door-arena")
     local packed = client("Packed Tester", "packed")
     local packedWatch = client("Packedwatch Tester", "packed")
     assert(packed.Relay:Send("AL", "arena-packed"))

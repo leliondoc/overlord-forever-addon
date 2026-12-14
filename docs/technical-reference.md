@@ -63,9 +63,9 @@ pendant sept jours), l’historique complet étant archivé hors du jeu.
 
 ## Fronts de guerre
 
-Overlord Forever gère huit fronts indépendants avec leurs zones de capture, prérequis et capitales de faction :
+Overlord Forever gère neuf fronts indépendants avec leurs zones de capture, prérequis et capitales de faction :
 
-- **Hautes-terres d'Arathi** (`arathi`) : points de capture recalés sur la carte Classic / Forever
+- **Hautes-terres d'Arathi** (`arathi`), deux routes entre le Refuge de l'Ornière et Trépas-d'Orgrim (redessinées en 2.9.0)
 - **Loch Modan** (`loch_modan`)
 - **Durotar** (`durotar`)
 - **Orneval / Ashenvale** (`ashenvale`)
@@ -73,6 +73,7 @@ Overlord Forever gère huit fronts indépendants avec leurs zones de capture, pr
 - **Carmines / Comté-du-Lac** (`redridge`), parcours autour du lac Placide
 - **Contreforts de Hautebrande** (`hillsbrad`), deux routes autour de la colline de Darrow entre Austrivage et Moulin-de-Tarren
 - **Tanaris** (`tanaris`), deux routes autour du désert Abysséen entre la crique des Gréements (Alliance, côte est) et la vallée des Chardonniers (Horde, ouest)
+- **Rives Claires** (`riverglades`), deux routes entre Farholde (Alliance, sud) et Rog'mar (Horde, centre)
 
 Le panneau principal permet de basculer entre les fronts disponibles. Les pins et la logique de capture s'adaptent à la carte où vous vous trouvez.
 
@@ -148,9 +149,24 @@ fronts, bonus, stocks) empruntent également ce réseau.
 - Les totaux de guilde additionnent les VH de tous les membres connus, même hors du classement affiché, avec dédoublonnage des identités. Ce ne sont pas des victimes uniques. Une guilde temporairement indisponible au chargement ne supprime plus le rattachement connu.
 - Le volet latéral **Prochain objectif** remplace le bandeau flottant : vignette du front actuel et nom du prochain point à capturer. Le repère automatique sur la carte et les minuteurs de capture restent disponibles. Avec l'option « Prochain objectif flottant », la petite fenêtre au milieu de l'écran montre aussi le minuteur et la barre pendant la capture d'une zone.
 - Depuis la 2.1.0, chaque région suit son reset hebdomadaire : Amériques mardi 15:00 UTC, Europe mercredi 04:00 UTC, Corée et Taïwan mercredi 23:00 UTC (une autre région : le reset lu dans le client). Pendant la bêta, tous les comptes utilisaient la même semaine américaine (mardi 08:00 UTC, ancre commune de l’addon). Aucun reset EU le mercredi. Une sauvegarde absente au login ne déclenche plus de faux reset hebdomadaire.
-- **Avant-postes** sur les huit fronts (Hautebrande : Vigie de Lordaeron, à la tour de la Pointe du Midi), plus **Savix Chapel** dans la forêt des Pins-Argentés (61,8 / 64,4), **Aeythyr Lodge** aux Maleterres de l'Est (52,1 / 18,4), **Lesi's Bear Cave** à Sombrivage (43,4 / 45,8) et **Anad'Ora Moonwell** à Féralas (58,1 / 44,9), près de l'entrée de Hache-Tripes, capturables en permanence.
+- **Avant-postes** sur les neuf fronts (Hautebrande : Vigie de Lordaeron, à la tour de la Pointe du Midi), plus **Savix Chapel** dans la forêt des Pins-Argentés (61,8 / 64,4), **Aeythyr Lodge** aux Maleterres de l'Est (52,1 / 18,4), **Lesi's Bear Cave** à Sombrivage (43,4 / 45,8) et **Anad'Ora Moonwell** à Féralas (58,1 / 44,9), près de l'entrée de Hache-Tripes, capturables en permanence.
 - **Forêts de bois** dans les Paluns (53,8 / 43,7) et en Orneval (33,6 / 63,6).
 - Appel de faction pour alerter les alliés accessibles par les passerelles de synchronisation.
+- **Réponses aux cors** (2.9.0, `CallAnswer.lua`, préfixe `OverlordCA`) : la ligne de chat d'un cor porte « J'arrive »
+  (repère sur la carte, l'appelant est prévenu) et « Rejoindre » (invitation ordinaire du jeu, envoyée par le client de
+  l'appelant) ; la ligne d'un assaut allié sur un fort ou un avant-poste porte « Rejoindre ». Chuchotements seulement,
+  jamais relayés, rien en instance. Touches dans `Bindings.xml`, commandes `/ov horn`, `/ov coming`, `/ov join`.
+- **Chefs de capitale** (2.9.0, `CityBosses.lua`) : la mort d'un chef est créditée à la guilde la plus nombreuse du raid,
+  gardée aussitôt, dite par ses membres à tour de rôle, puis rattrapée de voisin en voisin (`SideBoards.lua`). Affichée
+  dans la Salle de Guerre et dans le classement, à droite de l'arène de Gurubashi (bouton parchemin : guildes, puis
+  derniers tombés). **VH à vie** (`LifetimeBoard.lua`) : le total du jeu, dit toutes les 6 h par chaque client, les 64
+  premiers rattrapés d'abord. Ces deux tableaux et l'arène passent en dernier sur le réseau : un délai d'une heure y est
+  normal, une perte ne l'est pas. D'où, depuis l'audit du 2026-12-14 : trois récits gardés par mort et par guilde (un
+  témoin qui change de guilde ne fait pas refuser la mort aux suivants), 900 lignes de chefs et 2 000 prises d'arène par
+  semaine (plus que ce que la semaine peut produire pour l'arène), une page arrivée en retard est lue, un parcours coupé
+  reprend où il s'est arrêté, et une ligne ancienne manquante est cherchée page par page, une fois par heure au plus. Deux guildes
+  qui disent la mort d'un même chef à plus de 180 s d'écart comptent pour deux morts (`GUILDS_SEC`). Une prise d'arène
+  dont le joueur a changé de guilde depuis est crue si le tableau d'un voisin la porte (`MOVED_GUILDS`).
 - **Commandant** : rôle du chef de groupe sur un front, position sur la carte/minimap,
   badge de nameplate et libération du rôle à la mort ou à la perte du commandement.
   La communauté n'est pas requise ; les annonces passent aussi par les bridges Forever.
@@ -161,7 +177,7 @@ fronts, bonus, stocks) empruntent également ce réseau.
 
 ### Langues
 
-Interface traduite en **anglais**, **français**, **espagnol**, **allemand**, **russe**, **portugais brésilien** et **chinois simplifié**. Le guide Forever dans `GuideLocales.lua` décrit les huit fronts, les layers et la synchronisation ; les chaînes ptBR et zhCN se trouvent dans leurs fichiers `Locales_*.lua`.
+Interface traduite en **anglais**, **français**, **espagnol**, **allemand**, **russe**, **portugais brésilien** et **chinois simplifié**. Le guide Forever dans `GuideLocales.lua` décrit les neuf fronts, les layers et la synchronisation ; les chaînes ptBR et zhCN se trouvent dans leurs fichiers `Locales_*.lua`.
 
 ## Commandes
 

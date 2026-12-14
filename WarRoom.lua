@@ -1,7 +1,8 @@
 -- WarRoom.lua: the War Room (2.8.1). What to do now: enemy captures under way (threats), quiet
 -- fronts to attack and allied captures to finish (openings), this week's front victories.
 -- My Guild: the captures that pass the guild above, guild against guild this week, busy hours,
--- holdings and top members. Watched sites: their capture alerts reach the player anywhere.
+-- holdings and top members. City leaders (2.9.0): the eight of them, the guilds ranked by leaders
+-- slain, the last to fall. Watched sites: their capture alerts reach the player anywhere.
 --   * No network: read from the map, the front activity, the ranking and the signed site ledger.
 --   * Frames made once, no OnUpdate, a 2 s ticker only while shown, hidden in instances.
 Overlord = Overlord or {}
@@ -14,7 +15,7 @@ WR.ARENA_MAP_ID = 1434
 WR.MEMBERS_TTL = 30
 -- Front activity covers the last 5 minutes: a front is called quiet only after that long online.
 WR.QUIET_SEC = 300
-WR.NOW_ROWS = 7
+WR.NOW_ROWS = 6
 WR._loadAt = GetTime and GetTime() or 0
 
 local IS_FR = (GetLocale and GetLocale() == "frFR") or false
@@ -36,14 +37,12 @@ local FALLBACK = {
     WR_NO_HOLDINGS        = { "No keep, outpost or arena held right now.", "Aucun fort, avant-poste ou arène détenu actuellement." },
     WR_TOP_MEMBERS_HEADER = { "Top Weekly Contributors", "Top Contributeurs (semaine)" },
     WR_NO_MEMBERS         = { "No weekly member activity synced yet.", "Aucune activité hebdomadaire synchronisée." },
-    WR_MORE               = { "+%d more", "+%d autres" },
     WR_HK_SHORT           = { "HK", "VH" },
     WR_WATCH_UNKNOWN      = { "Unknown site \"%s\". Sites: %s", "Site inconnu « %s ». Sites : %s" },
     WR_ERR_INSTANCE       = { "Not available in instances and battlegrounds.", "Indisponible en instance et champ de bataille." },
     WR_BUTTON_LABEL       = { "War Room", "Salle de Guerre" },
     WR_BUTTON_TIP         = { "Open the War Room: threats, openings, this week's victories and your guild (/ov war).", "Ouvrir la Salle de Guerre : menaces, occasions, victoires de la semaine et votre guilde (/ov war)." },
     WR_ARENA_WATCH_ALERT  = { "[Watched] %s (%s) took the Gurubashi Arena!", "[Surveillé] %s (%s) a pris l'Arène de Gurubashi !" },
-    WR_NOW_HEADER         = { "Right now", "En ce moment" },
     WR_THREATS            = { "Threats", "Menaces" },
     WR_CHANCES            = { "Openings", "Occasions" },
     WR_NO_THREATS         = { "No enemy capture under way.", "Aucune capture ennemie en cours." },
@@ -79,8 +78,6 @@ local FALLBACK = {
     WR_VS_LOST            = { "Lost", "Perdus" },
     WR_NO_VS              = { "No site changed hands between your guild and another this week.", "Aucun site n'a changé de main entre votre guilde et une autre cette semaine." },
     WR_HOURS_HEADER       = { "Busy hours (sites taken this week, your time)", "Heures fortes (sites pris cette semaine, votre heure)" },
-    WR_HOURS_ALL          = { "all captures", "toutes les prises" },
-    WR_HOURS_LOST         = { "your guild's losses", "pertes de votre guilde" },
     WR_HOURS_TIP          = { "%d:00: %d taken, %d from your guild", "%d h : %d prises, %d à votre guilde" },
     WR_NO_HOURS           = { "No keep or outpost taken this week yet.", "Aucun fort ni avant-poste pris cette semaine pour l'instant." },
     WR_WATCH_MENU         = { "Watched sites: capture alerts anywhere", "Sites surveillés : alertes de capture partout" },
@@ -95,12 +92,13 @@ local function T(key)
 end
 WR.T = T
 
-local GOLD = { 1, 0.82, 0 }
-local ALLY = { 0.30, 0.62, 1.00 }
-local HORDE = { 1.00, 0.30, 0.30 }
+-- (The ranking's colours: LeaderboardUI's palette and sides.)
+local GOLD = { 0.973, 0.718, 0 }
+local ALLY = { 0.427, 0.702, 0.949 }
+local HORDE = { 1.00, 0.40, 0.27 }
 local ORANGE = { 1.00, 0.58, 0.15 }
 local MUTED = { 0.62, 0.62, 0.62 }
-local WHITE = { 0.93, 0.93, 0.93 }
+local WHITE = { 0.925, 0.937, 0.969 }
 
 local function Num(v)
     v = math.floor(tonumber(v) or 0)
@@ -641,14 +639,14 @@ function WR:BuildMyGuildSnapshot()
         }
     end
 
-    -- 3. Top 10 members this week (the local ranking).
+    -- 3. Members this week (the local ranking): the first 40, the wheel reaches them all.
     local members = self:CachedGuildMembers(lb, guild)
     if type(members) == "table" and #members > 0 then
         local totalHK = snap.killsTotal
         if totalHK <= 0 then
             for i = 1, #members do totalHK = totalHK + (tonumber(members[i].kills) or 0) end
         end
-        for i = 1, math.min(10, #members) do
+        for i = 1, math.min(40, #members) do
             local m = members[i]
             local info = lb.playerInfo and lb.playerInfo[m.name]
             local kills = tonumber(m.kills) or 0
@@ -661,7 +659,7 @@ function WR:BuildMyGuildSnapshot()
         local sum = lb:GetGuildMembersSummary(guild)
         if sum and type(sum.names) == "table" then
             local totalHK = math.max(1, snap.killsTotal)
-            for i = 1, math.min(10, #sum.names) do
+            for i = 1, math.min(40, #sum.names) do
                 local n = sum.names[i]
                 local k = tonumber(sum.kills and sum.kills[i]) or 0
                 local info = lb.playerInfo and lb.playerInfo[n]
@@ -764,7 +762,9 @@ end
 -- Window (Lazy Creation, Blizzard/Overlord Native Atlases, Zero OnUpdate)
 -- ============================================================
 
-local FRAME_W, FRAME_H = 608, 600
+-- (2.9.0: drawn like the ranking, tables of the same make; one row per front.)
+local FRAME_W, FRAME_H, PAD = 752, 664, 26
+local PANE_W = FRAME_W - 2 * PAD
 local FRONT_ART_ASPECT = 244 / 104
 
 local ICON_KEEP    = "Interface\\Icons\\Achievement_BG_winAB"
@@ -1130,9 +1130,10 @@ end
 -- Window blocks (each made once; painted by the 2 s ticker while shown)
 -- ============================================================
 
-local NOW_ROW_H = 19
-local VIC_ROW_H = 30
-local GREEN = { 0, 1, 0 }
+local VIC_ROW_H = 26
+local TITLE_H = 32 -- above a table's band: its title and the air around it
+local GREEN = { 0.40, 1.00, 0.40 }
+local SOFT = { 0.95, 0.88, 0.70 }
 
 local function RowHighlight(row)
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
@@ -1141,14 +1142,6 @@ local function RowHighlight(row)
     hl:SetTexCoord(0, 0.625, 0, 0.6875)
     hl:SetBlendMode("ADD")
     hl:SetAlpha(0.18)
-end
-
-local function SectionHeader(parent, text, anchor, x, y)
-    local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    fs:SetPoint("TOPLEFT", anchor, "TOPLEFT", x, y)
-    fs:SetText(text)
-    fs:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    return fs
 end
 
 local function HideTip()
@@ -1166,9 +1159,16 @@ local function FactionName(faction)
     return T("WR_UNCLAIMED")
 end
 
+local function SideColor(faction)
+    return faction == "Alliance" and ALLY or (faction == "Horde" and HORDE or MUTED)
+end
+
 local function FactionText(faction, text)
-    local c = faction == "Alliance" and ALLY or (faction == "Horde" and HORDE or MUTED)
-    return Hex(c) .. tostring(text) .. "|r"
+    return Hex(SideColor(faction)) .. tostring(text) .. "|r"
+end
+
+local function SideNumbers(a, h)
+    return FactionText("Alliance", tostring(a or 0)), FactionText("Horde", tostring(h or 0))
 end
 
 local function FormatWait(sec)
@@ -1176,378 +1176,469 @@ local function FormatWait(sec)
     return string.format("%dh%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60))
 end
 
-local function SiteIconPath(isKeep)
-    return isKeep and ICON_KEEP or ICON_OUTPOST
+local function SetCell(fs, text, color)
+    fs:SetText(text)
+    fs:SetTextColor(color[1], color[2], color[3])
 end
 
-local function SetSiteIcon(tex, isKeep)
-    tex:SetTexture(SiteIconPath(isKeep))
-    tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-end
+-- A table of the window, drawn with the ranking's own pieces (LeaderboardUI.Kit): the title, the
+-- band of the column heads, the rows. The rows are made once and the wheel moves the list under
+-- them, so every line can be read however many there are.
+-- o: x, y (top left), w, rows, rowH, h (panel height when it must line up with another), title,
+-- empty, columns { x, w, text, justify, font }, icon { x, size }, click(item, button),
+-- tip(owner, item), fill(row, item, place).
+local Table = {}
+Table.__index = Table
 
--- A column of the "Right now" card: a small title and NOW_ROWS rows.
-local function BuildNowColumn(card, x, w, title)
-    local hdr = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    hdr:SetPoint("TOPLEFT", card, "TOPLEFT", x + 4, -7)
-    hdr:SetText(title)
-    hdr:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    local empty = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    empty:SetPoint("TOPLEFT", card, "TOPLEFT", x + 6, -30)
-    empty:SetWidth(w - 12)
-    empty:SetJustifyH("LEFT")
-    empty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    local col = { empty = empty, rows = {} }
-    for i = 1, WR.NOW_ROWS do
-        local row = CreateFrame("Button", nil, card)
-        row:SetSize(w, NOW_ROW_H)
-        row:SetPoint("TOPLEFT", card, "TOPLEFT", x, -24 - (i - 1) * (NOW_ROW_H + 1))
-        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        RowHighlight(row)
-        local icon = row:CreateTexture(nil, "ARTWORK")
-        icon:SetSize(15, 15)
-        icon:SetPoint("LEFT", row, "LEFT", 4, 0)
-        local right = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        right:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-        right:SetJustifyH("RIGHT")
-        local name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        name:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        name:SetPoint("RIGHT", right, "LEFT", -6, 0)
-        name:SetJustifyH("LEFT")
-        name:SetWordWrap(false)
-        row.icon, row.nameFS, row.rightFS = icon, name, right
-        row:SetScript("OnClick", function(btn, mouseBtn) WR:ActivateNowRow(btn._data, mouseBtn) end)
-        row:SetScript("OnEnter", function(btn) WR:ShowNowTooltip(btn, btn._data) end)
-        row:SetScript("OnLeave", HideTip)
-        row:Hide()
-        col.rows[i] = row
-    end
-    return col
-end
-
-local function BuildVictoryRow(card, i, w)
-    local row = CreateFrame("Button", nil, card)
-    row:SetSize(w, VIC_ROW_H - 2)
-    row:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -5 - (i - 1) * VIC_ROW_H)
-    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    local rowBg = row:CreateTexture(nil, "BACKGROUND")
-    rowBg:SetAllPoints()
-    rowBg:SetColorTexture(1, 0.92, 0.72, (i % 2 == 0) and 0.04 or 0.0)
-    RowHighlight(row)
-
-    -- Front thumbnail (the same artwork as the panel's front picker), star on the featured front.
-    local thumbFrame = CreateFrame("Frame", nil, row, "BackdropTemplate")
-    thumbFrame:SetSize(22, 22)
-    thumbFrame:SetPoint("LEFT", row, "LEFT", 4, 0)
-    thumbFrame:SetBackdrop({ edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 6 })
-    thumbFrame:SetBackdropBorderColor(0.75, 0.58, 0.22, 0.80)
-    local thumb = thumbFrame:CreateTexture(nil, "ARTWORK")
-    thumb:SetPoint("TOPLEFT", 2, -2)
-    thumb:SetPoint("BOTTOMRIGHT", -2, 2)
-    local featStar = thumbFrame:CreateTexture(nil, "OVERLAY")
-    featStar:SetSize(12, 12)
-    featStar:SetPoint("TOPLEFT", thumbFrame, "TOPLEFT", -3, 3)
-    ApplyStarTexture(featStar)
-    featStar:SetVertexColor(1, 0.88, 0.20, 1)
-    featStar:Hide()
-
-    local nameFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    nameFS:SetPoint("LEFT", thumbFrame, "RIGHT", 6, 0)
-    nameFS:SetWidth(120)
-    nameFS:SetJustifyH("LEFT")
-    nameFS:SetWordWrap(false)
-
-    -- Points held by each side (woven Alliance / Horde cloth).
-    local bar = CreateClothTugBar(row, 140, 17)
-    bar:SetPoint("LEFT", nameFS, "RIGHT", 4, 0)
-
-    local swords = row:CreateTexture(nil, "ARTWORK")
-    swords:SetSize(14, 14)
-    swords:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    swords:SetTexture(ICON_SIEGE)
-    swords:Hide()
-
-    local line1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    -- (Fixed sizes: two lines stacked on the row's centre, from the bar to the swords.)
-    local textW = w - (4 + 22 + 6 + 120 + 4 + 140) - 8 - 22
-    line1:SetPoint("BOTTOMLEFT", bar, "RIGHT", 8, 1)
-    line1:SetSize(textW, 12)
-    line1:SetJustifyH("LEFT")
-    line1:SetWordWrap(false)
-    local line2 = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    line2:SetPoint("TOPLEFT", bar, "RIGHT", 8, -1)
-    line2:SetSize(textW, 12)
-    line2:SetJustifyH("LEFT")
-    line2:SetWordWrap(false)
-
-    row.rowBg, row.thumbFrame, row.thumb, row.featStar = rowBg, thumbFrame, thumb, featStar
-    row.nameFS, row.bar, row.swords, row.line1, row.line2 = nameFS, bar, swords, line1, line2
-    row:SetScript("OnClick", function(btn, mouseBtn)
-        local d = btn._data
-        if not d then return end
-        if mouseBtn == "RightButton" then
-            if Overlord.GroupFinderUI and Overlord.GroupFinderUI.Show then Overlord.GroupFinderUI:Show() end
-        else
-            WR:FocusFront(d.frontId)
+function Table.New(parent, o)
+    local K = Overlord.LeaderboardUI.Kit
+    local P = K.Palette()
+    local self = setmetatable({ rows = {}, items = {}, offset = 0, rowH = o.rowH or 24, fill = o.fill }, Table)
+    local band = K.SubPanel(parent, o.w, K.HEADER_H, P, { header = true })
+    band:SetPoint("TOPLEFT", parent, "TOPLEFT", o.x, o.y - TITLE_H)
+    self.title = Overlord.LeaderboardUI.AddTableTitle(band, o.title, P)
+    for _, col in ipairs(o.columns) do
+        if col.text then
+            local fs = band:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            fs:SetPoint("LEFT", band, "LEFT", col.x, 0)
+            fs:SetWidth(col.w)
+            fs:SetJustifyH(col.justify or "LEFT")
+            fs:SetWordWrap(false)
+            fs:SetText(col.text)
+            K.HeaderColor(fs, P)
         end
+    end
+    local panel = K.SubPanel(parent, o.w, o.h or (o.rows * self.rowH + 8), P)
+    panel:SetPoint("TOPLEFT", band, "BOTTOMLEFT", 0, -4)
+    self.panel = panel
+    for i = 1, o.rows do
+        local row = CreateFrame("Button", nil, panel)
+        row:SetSize(o.w - 8, self.rowH)
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4 - (i - 1) * self.rowH)
+        row.bg = row:CreateTexture(nil, "BACKGROUND")
+        row.bg:SetAllPoints()
+        row.glow = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+        row.glow:SetAllPoints()
+        row.glow:Hide()
+        if o.icon then
+            row.icon = row:CreateTexture(nil, "ARTWORK")
+            row.icon:SetSize(o.icon.size, o.icon.size)
+            row.icon:SetPoint("LEFT", row, "LEFT", o.icon.x - 4, 0)
+        end
+        row.cells = {}
+        for c, col in ipairs(o.columns) do
+            local fs = row:CreateFontString(nil, "OVERLAY", col.font or "GameFontNormal")
+            fs:SetPoint("LEFT", row, "LEFT", col.x - 4, 0)
+            fs:SetSize(col.w, self.rowH)
+            fs:SetJustifyH(col.justify or "LEFT")
+            fs:SetWordWrap(false)
+            row.cells[c] = fs
+        end
+        if o.click then
+            row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            row:SetScript("OnClick", function(btn, mouseBtn) if btn.item then o.click(btn.item, mouseBtn) end end)
+        end
+        if o.tip then
+            row:SetScript("OnEnter", function(btn) if btn.item then o.tip(btn, btn.item) end end)
+            row:SetScript("OnLeave", HideTip)
+        end
+        if o.click or o.tip then RowHighlight(row) else row:EnableMouse(false) end
+        row:Hide()
+        self.rows[i] = row
+    end
+    self.empty = panel:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    self.empty:SetPoint("CENTER", panel, "CENTER", 0, 0)
+    self.empty:SetWidth(o.w - 32)
+    self.empty:SetText(o.empty or "")
+    self.up, self.down = K.Indicators(panel, panel)
+    panel:EnableMouseWheel(true)
+    panel:SetScript("OnMouseWheel", function(_, delta)
+        local before = self.offset
+        self.offset = before - delta * 2
+        self:Paint(self.items)
+        if self.offset ~= before then HideTip() end
     end)
-    row:SetScript("OnEnter", function(btn) WR:ShowVictoryTooltip(btn, btn._data) end)
-    row:SetScript("OnLeave", HideTip)
-    return row
+    return self
 end
 
-local function BuildWarPane(f, top, paneW)
+function Table:Paint(items)
+    local P = Overlord.LeaderboardUI.Kit.Palette()
+    self.items = items
+    local last = math.max(0, #items - #self.rows)
+    self.offset = math.max(0, math.min(self.offset, last))
+    for i, row in ipairs(self.rows) do
+        local place = self.offset + i
+        local item = items[place]
+        row.item = item
+        row:SetShown(item ~= nil)
+        if item then
+            -- (The stripe follows the line, not the frame: it moves with the wheel.)
+            local c = place % 2 == 0 and P.rowEven or P.rowOdd
+            row.bg:SetColorTexture(c[1], c[2], c[3], c[4])
+            self.fill(row, item, place)
+        end
+    end
+    self.empty:SetShown(#items == 0)
+    self.up:SetShown(self.offset > 0)
+    self.down:SetShown(self.offset < last)
+end
+
+-- A title that explains its table when pointed at.
+local function TitleTip(list, title, body)
+    local strip = list.title
+    strip:EnableMouse(true)
+    strip:SetScript("OnEnter", function(owner)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+        GameTooltip:AddLine(title, 1, 0.82, 0)
+        GameTooltip:AddLine(body, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    strip:SetScript("OnLeave", HideTip)
+end
+
+local function IsOwnGuild(guild, faction)
+    local own = OwnGuildName()
+    return own ~= "" and faction == Overlord.PlayerFaction and guild:lower() == own:lower()
+end
+
+local function NewPane(f, top)
     local pane = CreateFrame("Frame", nil, f)
-    pane:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -top)
-    pane:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
-
-    SectionHeader(pane, T("WR_NOW_HEADER"), pane, 4, 0)
-    local nowH = 24 + WR.NOW_ROWS * (NOW_ROW_H + 1) + 4
-    local nowCard = CreateInsetCard(pane, paneW, nowH)
-    nowCard:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -18)
-    local colW = math.floor((paneW - 18) / 2)
-    pane.threats = BuildNowColumn(nowCard, 6, colW, T("WR_THREATS"))
-    pane.chances = BuildNowColumn(nowCard, 12 + colW, colW, T("WR_CHANCES"))
-    local split = nowCard:CreateTexture(nil, "ARTWORK")
-    split:SetWidth(1)
-    split:SetPoint("TOP", nowCard, "TOPLEFT", 9 + colW, -6)
-    split:SetPoint("BOTTOM", nowCard, "BOTTOMLEFT", 9 + colW, 6)
-    split:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.22)
-
-    local vicHdr = pane:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    vicHdr:SetPoint("TOPLEFT", nowCard, "BOTTOMLEFT", 4, -10)
-    vicHdr:SetText(T("WR_VICTORY_HEADER"))
-    vicHdr:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    local vicCard = CreateInsetCard(pane, paneW, 8 * VIC_ROW_H + 8)
-    vicCard:SetPoint("TOPLEFT", nowCard, "BOTTOMLEFT", 0, -28)
-    pane.vicRows = {}
-    for i = 1, 8 do pane.vicRows[i] = BuildVictoryRow(vicCard, i, paneW - 12) end
+    pane:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -top)
+    pane:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, PAD)
+    pane:Hide()
     return pane
 end
 
--- Holdings: 6 buttons in 3 columns.
-local function BuildHoldings(pane, anchor, paneW)
-    local card = CreateInsetCard(pane, paneW, 48)
-    card:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -26)
-    SectionHeader(pane, T("WR_HOLDINGS_HEADER"), card, 4, 18)
-    pane.holdEmpty = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pane.holdEmpty:SetPoint("CENTER")
-    pane.holdEmpty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    pane.holdEmpty:SetText(T("WR_NO_HOLDINGS"))
-    pane.holdBtns = {}
-    local colW = math.floor((paneW - 24) / 3)
-    for i = 1, 6 do
-        local col = (i - 1) % 3
-        local rIdx = math.floor((i - 1) / 3)
-        local b = CreateFrame("Button", nil, card)
-        b:SetSize(colW, 18)
-        b:SetPoint("TOPLEFT", card, "TOPLEFT", 6 + col * (colW + 6), -6 - rIdx * 19)
-        local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints()
-        hl:SetColorTexture(1, 0.85, 0.35, 0.14)
-        b.icon = b:CreateTexture(nil, "ARTWORK")
-        b.icon:SetSize(15, 15)
-        b.icon:SetPoint("LEFT", b, "LEFT", 2, 0)
-        b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        b.text:SetPoint("LEFT", b.icon, "RIGHT", 5, 0)
-        b.text:SetWidth(colW - 26)
-        b.text:SetJustifyH("LEFT")
-        b.text:SetWordWrap(false)
-        b:SetScript("OnClick", function(btn) if btn._data then WR:FocusSite(btn._data) end end)
-        pane.holdBtns[i] = b
+-- ---------- The War Room tab ----------
+local HALF_W = math.floor((PANE_W - 12) / 2)
+
+local function FillNow(row, d)
+    local icon = row.icon
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    if d.kind == "site" then
+        icon:SetTexture(d.isKeep and ICON_KEEP or ICON_OUTPOST)
+    elseif d.kind == "front" then
+        ApplyFrontThumb(icon, d.frontId)
+    else
+        icon:SetTexture(FactionLogo(d.attackerFaction))
+        icon:SetTexCoord(0, 1, 0, 1)
     end
-    return card
+    local label = tostring(d.name)
+    if d.kind ~= "front" and d.frontLabel then
+        label = label .. "  " .. Hex(MUTED) .. tostring(d.frontLabel) .. "|r"
+    end
+    SetCell(row.cells[1], label, (d.ours or d.prio == 1) and ORANGE or WHITE)
+    if d.kind == "front" then
+        SetCell(row.cells[2], string.format(T("WR_CHANCE_COUNT"), d.points, d.sites), GREEN)
+    elseif d.ally then
+        SetCell(row.cells[2], string.format(T("WR_TO_FINISH"), d.pct or 0), GREEN)
+    else
+        SetCell(row.cells[2], string.format("%d%%", d.pct or 0), ORANGE)
+    end
 end
 
-local function BuildMembers(pane, anchor, w, h)
-    local card = CreateInsetCard(pane, w, h)
-    card:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -26)
-    SectionHeader(pane, T("WR_TOP_MEMBERS_HEADER"), card, 4, 18)
-    pane.memEmpty = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pane.memEmpty:SetPoint("CENTER")
-    pane.memEmpty:SetWidth(w - 24)
-    pane.memEmpty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    pane.memEmpty:SetText(T("WR_NO_MEMBERS"))
-    pane.memRows = {}
-    for i = 1, 10 do
-        local rFrame = CreateFrame("Frame", nil, card)
-        rFrame:SetSize(w - 12, 16)
-        rFrame:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -6 - (i - 1) * 17)
-        local stripe = rFrame:CreateTexture(nil, "BACKGROUND")
-        stripe:SetAllPoints()
-        stripe:SetColorTexture(1, 0.92, 0.72, (i % 2 == 0) and 0.04 or 0.0)
-        local shareBar = rFrame:CreateTexture(nil, "BACKGROUND", nil, 1)
-        shareBar:SetPoint("TOPLEFT", rFrame, "TOPLEFT", 0, -1)
-        shareBar:SetPoint("BOTTOMLEFT", rFrame, "BOTTOMLEFT", 0, 1)
-        shareBar:SetColorTexture(0.85, 0.68, 0.20, 0.14)
-        shareBar:Hide()
-        local rankFS = rFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        rankFS:SetPoint("LEFT", rFrame, "LEFT", 2, 0)
-        rankFS:SetWidth(20)
-        rankFS:SetJustifyH("RIGHT")
-        local clsIcon = rFrame:CreateTexture(nil, "ARTWORK")
-        clsIcon:SetSize(13, 13)
-        clsIcon:SetPoint("LEFT", rankFS, "RIGHT", 4, 0)
-        clsIcon:Hide()
-        local lineR = rFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        lineR:SetPoint("RIGHT", rFrame, "RIGHT", -4, 0)
-        lineR:SetJustifyH("RIGHT")
-        local lineL = rFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        lineL:SetPoint("LEFT", clsIcon, "RIGHT", 5, 0)
-        lineL:SetPoint("RIGHT", lineR, "LEFT", -6, 0)
-        lineL:SetJustifyH("LEFT")
-        lineL:SetWordWrap(false)
-        pane.memRows[i] = {
-            frame = rFrame, rank = rankFS, clsIcon = clsIcon,
-            left = lineL, right = lineR, shareBar = shareBar, maxW = w - 12,
-        }
-    end
-    return card
+local function NowTable(pane, x, title)
+    return Table.New(pane, {
+        x = x, y = 0, w = HALF_W, rows = WR.NOW_ROWS, title = title, icon = { x = 10, size = 18 },
+        columns = {
+            { x = 34, w = HALF_W - 34 - 142, text = T("WR_COL_PLACE"), font = "GameFontHighlight" },
+            { x = HALF_W - 138, w = 114, text = T("WR_COL_STATE"), justify = "RIGHT" },
+        },
+        fill = FillNow,
+        click = function(d, button) WR:ActivateNowRow(d, button) end,
+        tip = function(owner, d) WR:ShowNowTooltip(owner, d) end,
+    })
 end
 
-local VS_ROWS = 9
-local function BuildVersusCard(pane, memCard, w, h)
-    local card = CreateInsetCard(pane, w, h)
-    card:SetPoint("TOPLEFT", memCard, "TOPRIGHT", 8, 0)
-    SectionHeader(pane, T("WR_VS_HEADER"), card, 4, 18)
-    local lostHdr = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    lostHdr:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -6)
-    lostHdr:SetWidth(62)
-    lostHdr:SetJustifyH("RIGHT")
-    lostHdr:SetText(T("WR_VS_LOST"))
-    local tookHdr = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    tookHdr:SetPoint("RIGHT", lostHdr, "LEFT", -4, 0)
-    tookHdr:SetWidth(62)
-    tookHdr:SetJustifyH("RIGHT")
-    tookHdr:SetText(T("WR_VS_TOOK"))
-    pane.vsEmpty = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pane.vsEmpty:SetPoint("CENTER", card, "CENTER", 0, -6)
-    pane.vsEmpty:SetWidth(w - 24)
-    pane.vsEmpty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    pane.vsEmpty:SetText(T("WR_NO_VS"))
-    pane.vsRows = {}
-    for i = 1, VS_ROWS do
-        local rFrame = CreateFrame("Frame", nil, card)
-        rFrame:SetSize(w - 12, 16)
-        rFrame:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -22 - (i - 1) * 17)
-        local stripe = rFrame:CreateTexture(nil, "BACKGROUND")
-        stripe:SetAllPoints()
-        stripe:SetColorTexture(1, 0.92, 0.72, (i % 2 == 0) and 0.04 or 0.0)
-        local crest = rFrame:CreateTexture(nil, "ARTWORK")
-        crest:SetSize(13, 13)
-        crest:SetPoint("LEFT", rFrame, "LEFT", 2, 0)
-        local lost = rFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        lost:SetPoint("RIGHT", rFrame, "RIGHT", -4, 0)
-        lost:SetWidth(62)
-        lost:SetJustifyH("RIGHT")
-        local took = rFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        took:SetPoint("RIGHT", lost, "LEFT", -4, 0)
-        took:SetWidth(62)
-        took:SetJustifyH("RIGHT")
-        local name = rFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        name:SetPoint("LEFT", crest, "RIGHT", 4, 0)
-        name:SetPoint("RIGHT", took, "LEFT", -4, 0)
-        name:SetJustifyH("LEFT")
-        name:SetWordWrap(false)
-        pane.vsRows[i] = { frame = rFrame, crest = crest, name = name, took = took, lost = lost }
-    end
-    return card
+local function FrontIsFighting(d)
+    return d.activity and d.activity.active and (tonumber(d.activity.kills) or 0) > 0 or false
 end
 
-local function BuildHours(pane, anchor, w, h)
-    local card = CreateInsetCard(pane, w, h)
-    card:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -26)
-    SectionHeader(pane, T("WR_HOURS_HEADER"), card, 4, 18)
-    local legend = pane:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    legend:SetPoint("BOTTOMRIGHT", card, "TOPRIGHT", -4, 5)
-    legend:SetText(Hex(GOLD) .. T("WR_HOURS_ALL") .. "|r  ·  " .. Hex(ORANGE) .. T("WR_HOURS_LOST") .. "|r")
-    pane.hoursEmpty = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pane.hoursEmpty:SetPoint("CENTER")
-    pane.hoursEmpty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    pane.hoursEmpty:SetText(T("WR_NO_HOURS"))
-    pane.hourBars = {}
-    local slotW = (w - 16) / 24
-    local maxH = h - 22
-    pane.hourMaxH = maxH
-    for i = 1, 24 do
-        local slot = CreateFrame("Frame", nil, card)
-        slot:SetSize(slotW, h - 10)
-        slot:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 8 + (i - 1) * slotW, 5)
-        slot:EnableMouse(true)
-        local all = slot:CreateTexture(nil, "ARTWORK")
-        all:SetPoint("BOTTOMLEFT", slot, "BOTTOMLEFT", 2, 11)
-        all:SetSize(math.max(1, slotW - 4), 1)
-        all:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.55)
-        all:Hide()
-        local lost = slot:CreateTexture(nil, "ARTWORK", nil, 1)
-        lost:SetPoint("BOTTOMLEFT", slot, "BOTTOMLEFT", 2, 11)
-        lost:SetSize(math.max(1, slotW - 4), 1)
-        lost:SetColorTexture(ORANGE[1], ORANGE[2], ORANGE[3], 0.90)
-        lost:Hide()
-        if (i - 1) % 3 == 0 then
-            local lbl = slot:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            lbl:SetPoint("BOTTOM", slot, "BOTTOM", 0, 0)
-            lbl:SetText(tostring(i - 1))
-        end
-        local bar = { slot = slot, all = all, lost = lost, count = 0, lostCount = 0 }
-        slot:SetScript("OnEnter", function(frame)
-            if not GameTooltip then return end
-            GameTooltip:SetOwner(frame, "ANCHOR_TOP")
-            GameTooltip:AddLine(string.format(T("WR_HOURS_TIP"), i - 1, bar.count, bar.lostCount), 1, 1, 1)
-            GameTooltip:Show()
-        end)
-        slot:SetScript("OnLeave", HideTip)
-        pane.hourBars[i] = bar
+local function FillVictory(row, d)
+    if not row.bar then
+        -- Points held by each side: the woven Alliance and Horde cloth.
+        row.bar = CreateClothTugBar(row, 150, 17)
+        row.bar:SetPoint("LEFT", row, "LEFT", 200, 0)
+        row.star = row:CreateTexture(nil, "OVERLAY")
+        row.star:SetSize(13, 13)
+        row.star:SetPoint("CENTER", row.icon, "TOPLEFT", 1, -1)
+        ApplyStarTexture(row.star)
+        row.swords = row:CreateTexture(nil, "ARTWORK")
+        row.swords:SetSize(16, 16)
+        row.swords:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.swords:SetTexture(ICON_SIEGE)
     end
-    return card
+    ApplyFrontThumb(row.icon, d.frontId)
+    row.star:SetShown(d.featured == true)
+    SetCell(row.cells[1], d.label, d.featured and SOFT or WHITE)
+    PaintClothTugBar(row.bar, d.alliance, d.horde, d.total)
+    SetCell(row.cells[2], string.format("%s - %s", SideNumbers(d.wins.Alliance, d.wins.Horde)), WHITE)
+    local state = row.cells[3]
+    local side = d.assault or d.fallen or d.open
+    if d.assault then
+        SetCell(state, string.format(T("WR_ASSAULT_LIVE"), FactionText(side.faction, FactionName(side.faction)),
+            side.capital, side.pct or 0), ORANGE)
+    elseif side then
+        SetCell(state, string.format(T(d.fallen and "WR_CAPITAL_HELD" or "WR_ASSAULT_OPEN"),
+            FactionText(side.faction, FactionName(side.faction)), side.capital), SOFT)
+    else
+        SetCell(state, string.format(T("WR_ASSAULT_LEFT"), SideNumbers(d.missing.Alliance, d.missing.Horde)), WHITE)
+    end
+    row.swords:SetShown(d.assault ~= nil or FrontIsFighting(d))
+    row.glow:SetColorTexture(0.95, 0.42, 0.08, 0.14)
+    row.glow:SetShown(d.assault ~= nil)
 end
 
-local function BuildGuildPane(f, top, paneW)
-    local pane = CreateFrame("Frame", nil, f)
-    pane:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -top)
-    pane:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
-    pane:Hide()
+local function BuildWarPane(f, top)
+    local pane = NewPane(f, top)
+    pane.threats = NowTable(pane, 0, T("WR_THREATS"))
+    pane.chances = NowTable(pane, HALF_W + 12, T("WR_CHANCES"))
+    pane.victories = Table.New(pane, {
+        x = 0, y = -(TITLE_H + 28 + WR.NOW_ROWS * 24 + 8) - 8, w = PANE_W, rowH = VIC_ROW_H,
+        title = T("WR_VICTORY_HEADER"), icon = { x = 10, size = 20 },
+        rows = math.max(1, #(Overlord.Fronts and Overlord.Fronts.Order or {})),
+        columns = {
+            { x = 36, w = 162, text = T("WR_COL_FRONT"), font = "GameFontHighlight" },
+            { x = 358, w = 72, text = T("WR_COL_WINS"), justify = "CENTER" },
+            { x = 438, w = 232, text = T("WR_COL_CAPITAL") },
+            { x = 204, w = 150, text = T("WR_COL_POINTS"), justify = "CENTER" }, -- (the cloth bar's head)
+        },
+        fill = FillVictory,
+        click = function(d, button)
+            if button == "RightButton" then
+                if Overlord.GroupFinderUI and Overlord.GroupFinderUI.Show then Overlord.GroupFinderUI:Show() end
+            else
+                WR:FocusFront(d.frontId)
+            end
+        end,
+        tip = function(owner, d) WR:ShowVictoryTooltip(owner, d) end,
+    })
+    return pane
+end
 
-    local summary = CreateInsetCard(pane, paneW, 84)
-    summary:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -2)
-    -- The guild's faction cloth (crest on the left, under the name), faded.
+-- ---------- The City leaders tab (CityBosses.lua) ----------
+-- The eight leaders, who fell this week and to whom; under them the guilds ranked by leaders
+-- slain and the last to fall.
+local function FillLeader(row, boss)
+    local bosses, L = Overlord.CityBosses, Overlord.L or {}
+    local kills = bosses:Fold().byBoss[boss.id]
+    row.icon:SetTexture(FactionLogo(boss.side))
+    local name = bosses:Name(boss.id)
+    SetCell(row.cells[1], kills and string.format(L.CITYBOSS_CELL or "%s (%d)", name, #kills) or name, WHITE)
+    if kills then
+        SetCell(row.cells[2], kills[1].guild, SideColor(kills[1].faction))
+        SetCell(row.cells[3], FormatWait(math.max(60, Overlord.SideBoards.ServerNow() - kills[1].ts)), MUTED)
+    else
+        SetCell(row.cells[2], L.CITYBOSS_STANDING or "Undefeated", MUTED)
+        row.cells[3]:SetText("")
+    end
+end
+
+local function FillBossGuild(row, entry, place)
+    local K = Overlord.LeaderboardUI.Kit
+    SetCell(row.cells[1], place, K.MEDALS[place] or MUTED)
+    SetCell(row.cells[2], entry.guild, SideColor(entry.faction))
+    SetCell(row.cells[3], entry.kills, WHITE)
+    K.Glow(row, place, IsOwnGuild(entry.guild, entry.faction))
+end
+
+local function FillBossFall(row, kill)
+    SetCell(row.cells[1], FormatWait(math.max(60, Overlord.SideBoards.ServerNow() - kill.ts)), MUTED)
+    SetCell(row.cells[2], Overlord.CityBosses:Name(kill.boss), WHITE)
+    SetCell(row.cells[3], kill.guild, SideColor(kill.faction))
+    Overlord.LeaderboardUI.Kit.Glow(row, 0, IsOwnGuild(kill.guild, kill.faction))
+end
+
+local function BuildBossPane(f, top)
+    local pane = NewPane(f, top)
+    local L = Overlord.L or {}
+    pane.leaders, pane.sides = {}, { Alliance = {}, Horde = {} }
+    for _, boss in ipairs(Overlord.CityBosses.LIST) do
+        local side = pane.sides[boss.side]
+        side[#side + 1] = boss
+    end
+    for i, side in ipairs({ "Alliance", "Horde" }) do
+        pane.leaders[side] = Table.New(pane, {
+            x = (i - 1) * (HALF_W + 12), y = 0, w = HALF_W, rows = 4, rowH = 28, icon = { x = 10, size = 20 },
+            title = FactionText(side, FactionName(side)),
+            columns = {
+                { x = 36, w = 116, text = L.CITYBOSS_COL_LEADER or "Leader", font = "GameFontHighlight" },
+                { x = 156, w = 130, text = L.CITYBOSS_COL_BY or "Slain by" },
+                { x = 288, w = 46, text = L.ARENA_COL_WHEN or "When", justify = "RIGHT" },
+            },
+            fill = FillLeader,
+            tip = function(owner, boss) WR:ShowBossTooltip(owner, boss) end,
+        })
+    end
+    local y = -(TITLE_H + 28 + 4 * 28 + 8) - 8
+    pane.ranking = Table.New(pane, {
+        x = 0, y = y, w = HALF_W, rows = 11, title = L.ARENA_COL_GUILDS or "Guilds this week",
+        empty = L.CITYBOSS_RANK_EMPTY or "No guild yet this week", fill = FillBossGuild,
+        columns = {
+            { x = 8, w = 32, text = "#", justify = "CENTER" },
+            { x = 48, w = HALF_W - 48 - 100, text = L.LB_COL_GUILD or "Guild" },
+            { x = HALF_W - 96, w = 76, text = L.CITYBOSS_COL_KILLS or "Leaders", justify = "CENTER" },
+        },
+    })
+    TitleTip(pane.ranking, L.CITYBOSS_TITLE or "City leaders slain this week", L.CITYBOSS_TIP or "")
+    pane.falls = Table.New(pane, {
+        x = HALF_W + 12, y = y, w = HALF_W, rows = 11, title = L.CITYBOSS_RECENT or "Last to fall",
+        empty = L.CITYBOSS_RANK_EMPTY or "No guild yet this week", fill = FillBossFall,
+        columns = {
+            { x = 12, w = 54, text = L.ARENA_COL_WHEN or "When" },
+            { x = 72, w = 104, text = L.CITYBOSS_COL_LEADER or "Leader", font = "GameFontHighlight" },
+            { x = 182, w = HALF_W - 182 - 26, text = L.CITYBOSS_COL_BY or "Slain by" },
+        },
+    })
+    return pane
+end
+
+function WR:ShowBossTooltip(owner, boss)
+    if not GameTooltip then return end
+    local L = Overlord.L or {}
+    local bosses = Overlord.CityBosses
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(bosses:Name(boss.id), 1, 0.82, 0)
+    local now = Overlord.SideBoards.ServerNow()
+    local kills = bosses:Fold().byBoss[boss.id] or {}
+    for i = 1, math.min(8, #kills) do
+        local r, g, b = FactionRGB(kills[i].faction)
+        GameTooltip:AddLine(string.format(L.CITYBOSS_LINE or "<%s>, %s ago", kills[i].guild,
+            FormatWait(math.max(60, now - kills[i].ts))), r, g, b)
+    end
+    if #kills == 0 then GameTooltip:AddLine(L.CITYBOSS_STANDING or "Undefeated", MUTED[1], MUTED[2], MUTED[3]) end
+    GameTooltip:Show()
+end
+
+-- ---------- The My Guild tab ----------
+local function FillMember(row, m, place)
+    local K = Overlord.LeaderboardUI.Kit
+    K.ClassIcon(row.icon, m.class)
+    SetCell(row.cells[1], place, K.MEDALS[place] or MUTED)
+    local c = m.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
+    SetCell(row.cells[2], m.name, c and { c.r, c.g, c.b } or WHITE)
+    SetCell(row.cells[3], Num(m.kills), WHITE)
+    SetCell(row.cells[4], m.share .. "%", MUTED)
+    K.Glow(row, place, false)
+end
+
+local function FillHolding(row, h)
+    row.icon:SetTexture(h.kind == "arena" and ICON_ARENA or (h.kind == "keep" and ICON_KEEP or ICON_OUTPOST))
+    row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    -- (Orange: somebody is taking it.)
+    SetCell(row.cells[1], h.name, h.live and ORANGE or WHITE)
+end
+
+-- A count, or a dash for none.
+local function SetCount(fs, n, color)
+    SetCell(fs, n > 0 and n or "-", n > 0 and color or MUTED)
+end
+
+local function FillVersus(row, e)
+    row.icon:SetTexture(FactionLogo(e.faction))
+    SetCell(row.cells[1], e.guild, SideColor(e.faction))
+    SetCount(row.cells[2], e.took, GREEN)
+    SetCount(row.cells[3], e.lost, ORANGE)
+end
+
+local function FillHour(row, h)
+    SetCell(row.cells[1], string.format("%d:00 - %d:00", h.hour, (h.hour + 1) % 24), WHITE)
+    SetCount(row.cells[2], h.count, WHITE)
+    SetCount(row.cells[3], h.lost, ORANGE)
+end
+
+-- The guild: its faction's cloth, its name, its ranks, the captures that pass the guild above.
+local function BuildGuildHead(pane)
+    local K = Overlord.LeaderboardUI.Kit
+    local card = K.SubPanel(pane, PANE_W, 84, K.Palette())
+    card:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -4)
     local cloth = ResolveClothFile()
     if cloth then
-        local embW = math.floor(CLOTH_EMB_PX * (78 / CLOTH_H_PX) + 0.5)
-        local emb = summary:CreateTexture(nil, "BACKGROUND", nil, 1)
-        emb:SetPoint("TOPLEFT", 3, -3)
-        emb:SetPoint("BOTTOMLEFT", 3, 3)
-        emb:SetWidth(embW)
+        local emb = card:CreateTexture(nil, "BORDER", nil, 1)
+        emb:SetPoint("TOPLEFT")
+        emb:SetPoint("BOTTOMLEFT")
+        emb:SetWidth(math.floor(CLOTH_EMB_PX * (84 / CLOTH_H_PX) + 0.5))
         emb:SetTexture(cloth)
         emb:Hide()
-        local plain = summary:CreateTexture(nil, "BACKGROUND", nil, 1)
+        local plain = card:CreateTexture(nil, "BORDER", nil, 1)
         plain:SetPoint("TOPLEFT", emb, "TOPRIGHT", 0, 0)
-        plain:SetPoint("BOTTOMRIGHT", summary, "BOTTOMRIGHT", -3, 3)
+        plain:SetPoint("BOTTOMRIGHT")
         plain:SetTexture(cloth)
         plain:Hide()
         pane.gClothEmb, pane.gClothPlain = emb, plain
     end
-    pane.titleFS = summary:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    if pane.titleFS.SetShadowOffset then pane.titleFS:SetShadowOffset(1, -1) end
-    pane.ranksFS = summary:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pane.ranksFS:SetPoint("TOPRIGHT", summary, "TOPRIGHT", -10, -11)
+    local left = cloth and 116 or 14
+    pane.titleFS = card:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    local path = Overlord.UI and Overlord.UI.ResolveLocalizedFontPath
+        and Overlord.UI.ResolveLocalizedFontPath(Fancy24Font, "Fonts\\MORPHEUS.TTF")
+    if path then pane.titleFS:SetFont(path, 20, "") end
+    pane.titleFS:SetPoint("TOPLEFT", card, "TOPLEFT", left, -6)
+    pane.titleFS:SetSize(PANE_W - left - 260, 22)
+    pane.titleFS:SetJustifyH("LEFT")
+    pane.titleFS:SetWordWrap(false)
+    pane.titleFS:SetShadowOffset(1, -1)
+    pane.titleFS:SetShadowColor(0, 0, 0, 0.8)
+    pane.ranksFS = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pane.ranksFS:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -11)
     pane.ranksFS:SetJustifyH("RIGHT")
     pane.ranksFS:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     pane.lines = {}
     for i = 1, 3 do
-        local fs = summary:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local fs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", card, "TOPLEFT", left, -13 - i * 17)
+        fs:SetSize(PANE_W - left - 12, 16)
         fs:SetJustifyH("LEFT")
         fs:SetWordWrap(false)
         pane.lines[i] = fs
     end
-    pane.summary = summary
+end
 
-    local holdCard = BuildHoldings(pane, summary, paneW)
-    local memW = 318
-    local listH = 10 * 17 + 10
-    local memCard = BuildMembers(pane, holdCard, memW, listH)
-    BuildVersusCard(pane, memCard, paneW - memW - 8, listH)
-    BuildHours(pane, memCard, paneW, 62)
+local function BuildGuildPane(f, top)
+    local pane = NewPane(f, top)
+    BuildGuildHead(pane)
+    local gap, y = 4, -92
+    local function height(rows) return TITLE_H + 28 + rows * 24 + 8 end
+    -- (Three tables of three rows on the right line up with fifteen members on the left.)
+    local right = { holdings = 3, versus = 3, hours = 3 }
+    pane.members = Table.New(pane, {
+        x = 0, y = y, w = HALF_W, rows = 15, title = T("WR_TOP_MEMBERS_HEADER"),
+        empty = T("WR_NO_MEMBERS"), icon = { x = 46, size = 18 }, fill = FillMember,
+        columns = {
+            { x = 8, w = 32, text = "#", justify = "CENTER" },
+            { x = 72, w = HALF_W - 72 - 140, text = T("WR_COL_PLAYER"), font = "GameFontHighlight" },
+            { x = HALF_W - 136, w = 54, text = T("WR_HK_SHORT"), justify = "RIGHT" },
+            { x = HALF_W - 76, w = 50, text = T("WR_COL_SHARE"), justify = "RIGHT" },
+        },
+    })
+    local x = HALF_W + 12
+    pane.holdings = Table.New(pane, {
+        x = x, y = y, w = HALF_W, rows = right.holdings, title = T("WR_HOLDINGS_HEADER"),
+        empty = T("WR_NO_HOLDINGS"), icon = { x = 10, size = 18 }, fill = FillHolding,
+        columns = { { x = 34, w = HALF_W - 60, text = T("WR_COL_PLACE"), font = "GameFontHighlight" } },
+        click = function(h) WR:FocusSite(h) end,
+    })
+    y = y - height(right.holdings) - gap
+    local took = { x = HALF_W - 154, w = 64, text = T("WR_VS_TOOK"), justify = "CENTER" }
+    local lost = { x = HALF_W - 86, w = 64, text = T("WR_VS_LOST"), justify = "CENTER" }
+    pane.versus = Table.New(pane, {
+        x = x, y = y, w = HALF_W, rows = right.versus, title = T("WR_VS_HEADER"), empty = T("WR_NO_VS"),
+        icon = { x = 10, size = 18 }, fill = FillVersus,
+        columns = { { x = 34, w = took.x - 38, text = (Overlord.L or {}).LB_COL_GUILD or "Guild" }, took, lost },
+    })
+    y = y - height(right.versus) - gap
+    pane.hours = Table.New(pane, {
+        x = x, y = y, w = HALF_W, rows = right.hours, title = T("WR_HOURS_TITLE"), empty = T("WR_NO_HOURS"),
+        fill = FillHour,
+        columns = { { x = 12, w = took.x - 16, text = T("WR_COL_HOUR"), font = "GameFontHighlight" }, took, lost },
+        tip = function(owner, h)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+            GameTooltip:AddLine(string.format(T("WR_HOURS_TIP"), h.hour, h.count, h.lost), 1, 1, 1)
+            GameTooltip:Show()
+        end,
+    })
+    TitleTip(pane.hours, T("WR_HOURS_TITLE"), T("WR_HOURS_HEADER"))
     return pane
 end
 
@@ -1641,8 +1732,8 @@ function WR:CreateWindow()
 
     -- Titre sous la couronne : police des titres de fenetre, en or, seul.
     local titleStrip = CreateFrame("Frame", nil, f)
-    titleStrip:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -44)
-    titleStrip:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -44)
+    titleStrip:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -44)
+    titleStrip:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -44)
     titleStrip:SetHeight(28)
     local title = titleStrip:CreateFontString(nil, "OVERLAY", _G["Fancy24Font"] and "Fancy24Font" or "GameFontNormalLarge")
     title:SetPoint("CENTER", titleStrip, "CENTER", 0, 0)
@@ -1653,7 +1744,7 @@ function WR:CreateWindow()
     if title.SetShadowColor then title:SetShadowColor(0, 0, 0, 0.8) end
 
     -- Onglets : boutons WC3 de la maison, meme taille, sans icone ; l'actif est rouge natif.
-    local TAB_W, TAB_H = 172, 26
+    local TAB_W, TAB_H = 164, 26
     local tabWar = MakeTabBtn(f, TAB_W, TAB_H, T("WR_TAB_WARROOM"), nil, function()
         WR:SelectTab("warroom")
     end)
@@ -1663,11 +1754,17 @@ function WR:CreateWindow()
     end)
     tabGuild:SetPoint("LEFT", tabWar, "RIGHT", 6, 0)
     f.tabWar, f.tabGuild = tabWar, tabGuild
+    if Overlord.CityBosses then
+        f.tabBosses = MakeTabBtn(f, TAB_W, TAB_H, (Overlord.L or {}).CITYBOSS_TAB or "City Leaders", nil, function()
+            WR:SelectTab("leaders")
+        end)
+        f.tabBosses:SetPoint("LEFT", tabGuild, "RIGHT", 6, 0)
+    end
 
     -- Compteur des sites surveilles, a droite des onglets : un clic ouvre la liste des sites.
     local watchBtn = CreateFrame("Button", nil, f)
-    watchBtn:SetSize(160, TAB_H)
-    watchBtn:SetPoint("TOPRIGHT", titleStrip, "BOTTOMRIGHT", -4, -8)
+    watchBtn:SetSize(144, TAB_H)
+    watchBtn:SetPoint("TOPRIGHT", titleStrip, "BOTTOMRIGHT", 0, -8)
     local watchBadge = watchBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     watchBadge:SetPoint("RIGHT", watchBtn, "RIGHT", 0, 0)
     watchBadge:SetJustifyH("RIGHT")
@@ -1691,17 +1788,10 @@ function WR:CreateWindow()
     end)
     f.watchBadge = watchBadge
 
-    -- Filet dore sous les onglets : separe l'en-tete du contenu.
-    local hdrRule = f:CreateTexture(nil, "ARTWORK")
-    hdrRule:SetHeight(1)
-    hdrRule:SetPoint("TOPLEFT", titleStrip, "BOTTOMLEFT", 0, -(8 + TAB_H + 6))
-    hdrRule:SetPoint("TOPRIGHT", titleStrip, "BOTTOMRIGHT", 0, -(8 + TAB_H + 6))
-    hdrRule:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.28)
-
-    local HEADER_H = 44 + 28 + 8 + TAB_H + 16
-    local PANE_W = FRAME_W - 28
-    f.warPane = BuildWarPane(f, HEADER_H, PANE_W)
-    f.guildPane = BuildGuildPane(f, HEADER_H, PANE_W)
+    local HEADER_H = 44 + 28 + 8 + TAB_H + 8
+    f.warPane = BuildWarPane(f, HEADER_H)
+    f.guildPane = BuildGuildPane(f, HEADER_H)
+    if f.tabBosses then f.bossPane = BuildBossPane(f, HEADER_H) end
     f.watchMenu = BuildWatchMenu(f, watchBtn)
 
     self.frame = f
@@ -1709,8 +1799,9 @@ function WR:CreateWindow()
     return f
 end
 
+local TABS = { warroom = "warPane", myguild = "guildPane", leaders = "bossPane" }
 function WR:SelectTab(tab)
-    self.activeTab = (tab == "myguild") and "myguild" or "warroom"
+    self.activeTab = TABS[tab] and tab or "warroom"
     if self.frame and self.frame.watchMenu then self.frame.watchMenu:Hide() end
     if self.frame and self.frame:IsShown() then self:RefreshUI() end
 end
@@ -1785,6 +1876,12 @@ function WR:ShowVictoryTooltip(owner, d)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:AddLine(tostring(d.label), 1, 1, 1)
     if d.featured then GameTooltip:AddLine(T("WR_FEATURED"), GOLD[1], GOLD[2], GOLD[3]) end
+    local wins = string.format(T("WR_WINS"), SideNumbers(d.wins.Alliance, d.wins.Horde))
+    if d.nextWinIn then wins = wins .. ", " .. string.format(T("WR_NEXT_WIN"), FormatWait(d.nextWinIn)) end
+    GameTooltip:AddLine(wins, WHITE[1], WHITE[2], WHITE[3], true)
+    if FrontIsFighting(d) then
+        GameTooltip:AddLine(string.format(T("WR_FIGHTING"), tonumber(d.activity.kills) or 0), ORANGE[1], ORANGE[2], ORANGE[3])
+    end
     GameTooltip:AddLine(T("WR_VICTORY_TIP"), WHITE[1], WHITE[2], WHITE[3], true)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine(T("WR_CLICK_FRONT"), MUTED[1], MUTED[2], MUTED[3], true)
@@ -1795,189 +1892,50 @@ end
 -- Painting (the 2 s ticker, only while the window is shown)
 -- ============================================================
 
-local function PaintNowColumn(col, list, emptyText)
-    local n = #list
-    col.empty:SetShown(n == 0)
-    col.empty:SetText(emptyText)
-    local rows = col.rows
-    local more = n > #rows and (n - #rows + 1) or 0
-    for i = 1, #rows do
-        local row = rows[i]
-        local d = list[i]
-        if more > 0 and i == #rows then
-            row._data = nil
-            row:Show()
-            row.icon:Hide()
-            row.nameFS:SetText(string.format(T("WR_MORE"), more))
-            row.nameFS:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-            row.rightFS:SetText("")
-        elseif d then
-            row._data = d
-            row:Show()
-            row.icon:Show()
-            if d.kind == "site" then
-                SetSiteIcon(row.icon, d.isKeep)
-            elseif d.kind == "front" then
-                ApplyFrontThumb(row.icon, d.frontId)
-            else
-                local logo = FactionLogo(d.attackerFaction)
-                if logo then
-                    row.icon:SetTexture(logo)
-                    row.icon:SetTexCoord(0, 1, 0, 1)
-                else
-                    row.icon:Hide()
-                end
-            end
-            local label = tostring(d.name)
-            if d.kind ~= "front" and d.frontLabel then
-                label = label .. " |cFF9D9D9D" .. tostring(d.frontLabel) .. "|r"
-            end
-            row.nameFS:SetText(label)
-            if d.ours or d.prio == 1 then
-                row.nameFS:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-            else
-                row.nameFS:SetTextColor(WHITE[1], WHITE[2], WHITE[3])
-            end
-            if d.kind == "front" then
-                row.rightFS:SetText(string.format(T("WR_CHANCE_COUNT"), d.points, d.sites))
-                row.rightFS:SetTextColor(GREEN[1], GREEN[2], GREEN[3])
-            elseif d.ally then
-                row.rightFS:SetText(string.format(T("WR_TO_FINISH"), d.pct or 0))
-                row.rightFS:SetTextColor(GREEN[1], GREEN[2], GREEN[3])
-            else
-                row.rightFS:SetText(string.format("%d%%", d.pct or 0))
-                row.rightFS:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-            end
-        else
-            row._data = nil
-            row:Hide()
-        end
-    end
-end
-
-local function SideNumbers(a, h)
-    return FactionText("Alliance", tostring(a or 0)), FactionText("Horde", tostring(h or 0))
-end
-
-local function PaintVictoryRow(row, d, i)
-    row._data = d
-    if not d then
-        row:Hide()
-        return
-    end
-    row:Show()
-    ApplyFrontThumb(row.thumb, d.frontId)
-    row.featStar:SetShown(d.featured == true)
-    if d.featured then
-        row.thumbFrame:SetBackdropBorderColor(1.0, 0.85, 0.25, 1.0)
-        row.nameFS:SetTextColor(1, 0.90, 0.45)
-    else
-        row.thumbFrame:SetBackdropBorderColor(0.65, 0.50, 0.20, 0.72)
-        row.nameFS:SetTextColor(WHITE[1], WHITE[2], WHITE[3])
-    end
-    row.nameFS:SetText(d.label)
-    PaintClothTugBar(row.bar, d.alliance, d.horde, d.total)
-
-    local act = d.activity
-    local fighting = act and act.active and (tonumber(act.kills) or 0) > 0
-    if d.assault then
-        row.line1:SetText(string.format(T("WR_ASSAULT_LIVE"), FactionText(d.assault.faction, FactionName(d.assault.faction)),
-            d.assault.capital, d.assault.pct or 0))
-        row.line1:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-    elseif d.fallen then
-        row.line1:SetText(string.format(T("WR_CAPITAL_HELD"), FactionText(d.fallen.faction, FactionName(d.fallen.faction)),
-            d.fallen.capital))
-        row.line1:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    elseif d.open then
-        row.line1:SetText(string.format(T("WR_ASSAULT_OPEN"), FactionText(d.open.faction, FactionName(d.open.faction)),
-            d.open.capital))
-        row.line1:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    else
-        row.line1:SetText(string.format(T("WR_ASSAULT_LEFT"), SideNumbers(d.missing.Alliance, d.missing.Horde)))
-        row.line1:SetTextColor(WHITE[1], WHITE[2], WHITE[3])
-    end
-    local line2 = string.format(T("WR_WINS"), SideNumbers(d.wins.Alliance, d.wins.Horde))
-    if d.nextWinIn then line2 = line2 .. " · " .. string.format(T("WR_NEXT_WIN"), FormatWait(d.nextWinIn)) end
-    if fighting then line2 = line2 .. " · " .. string.format(T("WR_FIGHTING"), tonumber(act.kills) or 0) end
-    row.line2:SetText(line2)
-    row.swords:SetShown(fighting or d.assault ~= nil)
-    if d.assault then
-        row.rowBg:SetColorTexture(0.95, 0.42, 0.08, 0.14)
-    elseif d.featured then
-        row.rowBg:SetColorTexture(0.95, 0.78, 0.22, 0.10)
-    else
-        row.rowBg:SetColorTexture(1, 0.92, 0.72, (i % 2 == 0) and 0.04 or 0.0)
-    end
-end
-
 function WR:PaintWarRoom(f)
     local pane = f.warPane
     local now = self:BuildNow()
-    PaintNowColumn(pane.threats, now.threats, T("WR_NO_THREATS"))
-    PaintNowColumn(pane.chances, now.chances, now.waiting and T("WR_CHANCES_WAIT") or T("WR_NO_CHANCES"))
-    local rows = self:BuildVictoryRows()
-    for i = 1, #pane.vicRows do PaintVictoryRow(pane.vicRows[i], rows[i], i) end
+    pane.threats.empty:SetText(T("WR_NO_THREATS"))
+    pane.chances.empty:SetText(now.waiting and T("WR_CHANCES_WAIT") or T("WR_NO_CHANCES"))
+    pane.threats:Paint(now.threats)
+    pane.chances:Paint(now.chances)
+    pane.victories:Paint(self:BuildVictoryRows())
 end
 
-local MEDAL_COLORS = {
-    [1] = { 1.00, 0.84, 0.00 },
-    [2] = { 0.80, 0.82, 0.86 },
-    [3] = { 0.82, 0.52, 0.24 },
-}
+function WR:PaintBosses(f)
+    local pane, fold = f.bossPane, Overlord.CityBosses:Fold()
+    for side, list in pairs(pane.leaders) do list:Paint(pane.sides[side]) end
+    pane.ranking:Paint(fold.ranking)
+    pane.falls:Paint(fold.list)
+end
 
 local function PaintGuildCloth(pane, faction)
-    if not (pane.gClothEmb and pane.gClothPlain) then return end
+    local emb, plain = pane.gClothEmb, pane.gClothPlain
+    if not (emb and plain) then return end
+    emb:SetShown(faction ~= nil)
+    plain:SetShown(faction ~= nil)
     if faction == "Alliance" then
-        pane.gClothEmb:SetTexCoord(240 / 512, 150 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
-        pane.gClothEmb:SetVertexColor(0.75, 0.86, 1.0, 0.30)
-        pane.gClothEmb:Show()
-        pane.gClothPlain:SetTexCoord(150 / 512, 15 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
-        pane.gClothPlain:SetVertexColor(0.75, 0.86, 1.0, 0.30)
-        pane.gClothPlain:Show()
-    elseif faction == "Horde" then
-        pane.gClothEmb:SetTexCoord(485 / 512, 395 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
-        pane.gClothEmb:SetVertexColor(1.0, 0.72, 0.72, 0.30)
-        pane.gClothEmb:Show()
-        pane.gClothPlain:SetTexCoord(395 / 512, 260 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
-        pane.gClothPlain:SetVertexColor(1.0, 0.72, 0.72, 0.30)
-        pane.gClothPlain:Show()
-    else
-        pane.gClothEmb:Hide()
-        pane.gClothPlain:Hide()
+        emb:SetTexCoord(240 / 512, 150 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
+        plain:SetTexCoord(150 / 512, 15 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
+    elseif faction then
+        emb:SetTexCoord(485 / 512, 395 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
+        plain:SetTexCoord(395 / 512, 260 / 512, CLOTH_V_TOP, CLOTH_V_BOT)
     end
-end
-
-local function PlaceSummaryText(pane, xOff)
-    local card = pane.summary
-    pane.titleFS:ClearAllPoints()
-    pane.titleFS:SetPoint("TOPLEFT", card, "TOPLEFT", xOff, -9)
-    pane.titleFS:SetWidth(math.max(60, card:GetWidth() - xOff - 220))
-    pane.titleFS:SetWordWrap(false)
-    pane.titleFS:SetJustifyH("LEFT")
-    for i, fs in ipairs(pane.lines) do
-        fs:ClearAllPoints()
-        fs:SetPoint("TOPLEFT", card, "TOPLEFT", xOff, -17 - i * 16)
-        fs:SetWidth(math.max(60, card:GetWidth() - xOff - 12))
-    end
+    emb:SetVertexColor(1, 1, 1, 0.6)
+    plain:SetVertexColor(1, 1, 1, 0.6)
 end
 
 local function PaintSummary(pane, snap)
-    local xOff = (pane.gClothEmb and pane.gClothEmb:IsShown()) and 62 or 12
-    PlaceSummaryText(pane, xOff)
     local l1, l2, l3 = pane.lines[1], pane.lines[2], pane.lines[3]
+    l2:SetText("")
+    l3:SetText("")
     if snap.guild == "" then
-        pane.titleFS:SetText(T("WR_TAB_MYGUILD"))
-        pane.titleFS:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+        SetCell(pane.titleFS, T("WR_TAB_MYGUILD"), GOLD)
         pane.ranksFS:SetText("")
-        l1:SetText(T("WR_NO_GUILD"))
-        l1:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-        l2:SetText("")
-        l3:SetText("")
+        SetCell(l1, T("WR_NO_GUILD"), MUTED)
         return
     end
-    local r, g, b = FactionRGB(snap.faction)
-    pane.titleFS:SetText("<" .. snap.guild .. ">")
-    pane.titleFS:SetTextColor(r, g, b)
+    SetCell(pane.titleFS, snap.guild, WHITE)
     pane.ranksFS:SetText(string.format(T("WR_RANKS_SUMMARY"),
         snap.killsRank and tostring(snap.killsRank) or "-",
         snap.ratingRank and tostring(snap.ratingRank) or "-",
@@ -1985,147 +1943,40 @@ local function PaintSummary(pane, snap)
 
     local kills = string.format(T("WR_KILLS_LINE"), Num(snap.killsTotal))
     if snap.killsRank == 1 then
-        kills = kills .. "  |cFF00FF00" .. T("WR_RANK_FIRST") .. "|r"
+        kills = kills .. "  " .. Hex(GREEN) .. T("WR_RANK_FIRST") .. "|r"
     elseif snap.killsGap and snap.killsAboveGuild then
-        kills = kills .. "  |cFFFFD100" .. string.format(T("WR_GAP_KILLS"), Num(snap.killsGap),
+        kills = kills .. "  " .. Hex(SOFT) .. string.format(T("WR_GAP_KILLS"), Num(snap.killsGap),
             snap.killsAboveGuild, snap.killsRank - 1) .. "|r"
     end
-    l1:SetText(kills)
-    l1:SetTextColor(WHITE[1], WHITE[2], WHITE[3])
-
+    SetCell(l1, kills, WHITE)
     if snap.ratingRank == 1 then
-        l2:SetText(T("WR_OBJ_TOP"))
-        l2:SetTextColor(GREEN[1], GREEN[2], GREEN[3])
+        SetCell(l2, T("WR_OBJ_TOP"), GREEN)
     elseif snap.ratingGap and snap.ratingAboveGuild then
         local k, o, z = WR:CapturesForGap(snap.ratingGap)
-        l2:SetText(string.format(T("WR_OBJ_PASS"), snap.ratingAboveGuild, snap.ratingRank - 1, k, o, z))
-        l2:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+        SetCell(l2, string.format(T("WR_OBJ_PASS"), snap.ratingAboveGuild, snap.ratingRank - 1, k, o, z), SOFT)
     else
-        l2:SetText(T("WR_RANK_UNRANKED"))
-        l2:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
+        SetCell(l2, T("WR_RANK_UNRANKED"), MUTED)
     end
     if snap.ratingBelowGuild and snap.ratingBelowGap then
         local k, o, z = WR:CapturesForGap(snap.ratingBelowGap)
-        l3:SetText(string.format(T("WR_OBJ_THREAT"), snap.ratingBelowGuild, (snap.ratingRank or 0) + 1, k, o, z))
-        l3:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-    else
-        l3:SetText("")
+        SetCell(l3, string.format(T("WR_OBJ_THREAT"), snap.ratingBelowGuild, (snap.ratingRank or 0) + 1, k, o, z), ORANGE)
     end
 end
 
-local function PaintHoldings(pane, holdings)
-    pane.holdEmpty:SetShown(#holdings == 0)
-    local holdRows = #pane.holdBtns
-    local holdMore = #holdings > holdRows and (#holdings - holdRows + 1) or 0
-    for i = 1, holdRows do
-        local btn = pane.holdBtns[i]
-        local h = holdings[i]
-        btn._data = h
-        if h and holdMore > 0 and i == holdRows then
-            btn:Show()
-            btn._data = nil
-            btn.icon:SetTexture(ICON_OUTPOST)
-            btn.text:SetText(string.format(T("WR_MORE"), holdMore))
-        elseif h then
-            btn:Show()
-            btn.icon:SetTexture(h.kind == "arena" and ICON_ARENA or (h.kind == "keep" and ICON_KEEP or ICON_OUTPOST))
-            local tag = h.live and " |cFFFF8C33(!)|r" or ""
-            btn.text:SetText(h.name .. tag)
-        else
-            btn:Hide()
-        end
-    end
-end
-
-local function PaintMembers(pane, members)
-    local UI = Overlord.UI
-    pane.memEmpty:SetShown(#members == 0)
-    local maxKills = math.max(1, (members[1] and members[1].kills) or 1)
-    for i = 1, #pane.memRows do
-        local row = pane.memRows[i]
-        local m = members[i]
-        if m then
-            row.frame:Show()
-            local mc = MEDAL_COLORS[i] or MUTED
-            row.rank:SetText(i .. ".")
-            row.rank:SetTextColor(mc[1], mc[2], mc[3])
-            if UI and UI.SetClassIcon and m.class then
-                UI.SetClassIcon(row.clsIcon, m.class)
-            else
-                row.clsIcon:Hide()
-            end
-            local cc = m.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
-            row.left:SetText((cc and Hex({ cc.r, cc.g, cc.b }) or "|cFFEEEEEE") .. m.name .. "|r")
-            row.right:SetText(string.format("%s %s · %d%%", Num(m.kills), T("WR_HK_SHORT"), m.share))
-            row.right:SetTextColor(0.90, 0.85, 0.72)
-            row.shareBar:SetWidth(math.max(2, math.floor(row.maxW * (m.kills / maxKills) + 0.5)))
-            row.shareBar:Show()
-        else
-            row.frame:Hide()
-        end
-    end
-end
-
-local function PaintVersus(pane, vs)
-    pane.vsEmpty:SetShown(#vs == 0)
-    local rows = pane.vsRows
-    local more = #vs > #rows and (#vs - #rows + 1) or 0
-    for i = 1, #rows do
-        local row = rows[i]
-        local e = vs[i]
-        if more > 0 and i == #rows then
-            row.frame:Show()
-            row.crest:Hide()
-            row.name:SetText(string.format(T("WR_MORE"), more))
-            row.name:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-            row.took:SetText("")
-            row.lost:SetText("")
-        elseif e then
-            row.frame:Show()
-            local logo = FactionLogo(e.faction)
-            if logo then
-                row.crest:SetTexture(logo)
-                row.crest:Show()
-            else
-                row.crest:Hide()
-            end
-            local r, g, b = FactionRGB(e.faction)
-            row.name:SetText(e.guild)
-            row.name:SetTextColor(r, g, b)
-            row.took:SetText(e.took > 0 and tostring(e.took) or "-")
-            if e.took > 0 then row.took:SetTextColor(GREEN[1], GREEN[2], GREEN[3])
-            else row.took:SetTextColor(MUTED[1], MUTED[2], MUTED[3]) end
-            row.lost:SetText(e.lost > 0 and tostring(e.lost) or "-")
-            if e.lost > 0 then row.lost:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-            else row.lost:SetTextColor(MUTED[1], MUTED[2], MUTED[3]) end
-        else
-            row.frame:Hide()
-        end
-    end
-end
-
-local function PaintHours(pane, hours, lossHours)
-    local top = 0
-    for i = 1, 24 do top = math.max(top, tonumber(hours and hours[i]) or 0) end
-    pane.hoursEmpty:SetShown(top == 0)
+-- The hours of the week with captures, the busiest first.
+local function BusyHours(hours, lossHours)
+    local out = {}
     for i = 1, 24 do
-        local bar = pane.hourBars[i]
-        local c = top > 0 and (tonumber(hours[i]) or 0) or 0
-        local l = top > 0 and (tonumber(lossHours and lossHours[i]) or 0) or 0
-        bar.count, bar.lostCount = c, l
-        if c > 0 then
-            bar.all:SetHeight(math.max(1, math.floor(pane.hourMaxH * c / top + 0.5)))
-            bar.all:Show()
-        else
-            bar.all:Hide()
-        end
-        if l > 0 then
-            bar.lost:SetHeight(math.max(1, math.floor(pane.hourMaxH * math.min(l, c > 0 and c or l) / top + 0.5)))
-            bar.lost:Show()
-        else
-            bar.lost:Hide()
+        local count = tonumber(hours and hours[i]) or 0
+        if count > 0 then
+            out[#out + 1] = { hour = i - 1, count = count, lost = tonumber(lossHours and lossHours[i]) or 0 }
         end
     end
+    table.sort(out, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.hour < b.hour
+    end)
+    return out
 end
 
 function WR:PaintMyGuild(f)
@@ -2133,10 +1984,10 @@ function WR:PaintMyGuild(f)
     local snap = self:BuildMyGuildSnapshot()
     PaintGuildCloth(pane, snap.guild ~= "" and snap.faction or nil)
     PaintSummary(pane, snap)
-    PaintHoldings(pane, snap.holdings)
-    PaintMembers(pane, snap.members)
-    PaintVersus(pane, snap.vs)
-    PaintHours(pane, snap.hours, snap.lossHours)
+    pane.members:Paint(snap.members)
+    pane.holdings:Paint(snap.holdings)
+    pane.versus:Paint(snap.vs)
+    pane.hours:Paint(BusyHours(snap.hours, snap.lossHours))
 end
 
 -- The watched sites list: star, name, holder (the tenant the map shows).
@@ -2183,16 +2034,18 @@ end
 
 function WR:PaintWindow(f)
     f.watchBadge:SetText(string.format(T("WR_WATCHED_COUNT"), self:GetWatchedCount()))
-    local isGuild = (self.activeTab == "myguild")
-    StyleTabBtn(f.tabWar, not isGuild)
-    StyleTabBtn(f.tabGuild, isGuild)
-    if isGuild then
-        f.warPane:Hide()
-        f.guildPane:Show()
+    local tab = f[TABS[self.activeTab]] and self.activeTab or "warroom"
+    StyleTabBtn(f.tabWar, tab == "warroom")
+    StyleTabBtn(f.tabGuild, tab == "myguild")
+    if f.tabBosses then StyleTabBtn(f.tabBosses, tab == "leaders") end
+    for name, pane in pairs(TABS) do
+        if f[pane] then f[pane]:SetShown(name == tab) end
+    end
+    if tab == "myguild" then
         self:PaintMyGuild(f)
+    elseif tab == "leaders" then
+        self:PaintBosses(f)
     else
-        f.guildPane:Hide()
-        f.warPane:Show()
         self:PaintWarRoom(f)
     end
     if f.watchMenu and f.watchMenu:IsShown() then self:PaintWatchMenu(f.watchMenu) end
@@ -2223,17 +2076,21 @@ function WR:Show(tab)
         end
         return
     end
-    if tab then self.activeTab = (tab == "myguild") and "myguild" or "warroom" end
+    if tab then self.activeTab = TABS[tab] and tab or "warroom" end
     local f = self:CreateWindow()
     if not f then return end
     -- (Escape hides the window without WR:Hide: the list of watched sites opens closed.)
     if f.watchMenu then f.watchMenu:Hide() end
     if Overlord.UI and Overlord.UI.GetEffectiveUiScale then
-        f:SetScale(Overlord.UI:GetEffectiveUiScale())
+        -- (Brought back inside a low screen: it is taller since 2.9.0.)
+        local scale, high = Overlord.UI:GetEffectiveUiScale(), UIParent and UIParent.GetHeight and tonumber(UIParent:GetHeight())
+        if high and high > 100 then scale = math.min(scale, (high - 24) / FRAME_H) end
+        f:SetScale(scale)
     end
     f:Show()
     if f.Raise then f:Raise() end
     if Overlord.PlayPanelOpenSound then Overlord:PlayPanelOpenSound() end
+    if Overlord.SideBoards then pcall(Overlord.SideBoards.Opened, Overlord.SideBoards, "B") end
     self:RefreshUI()
     StopTicker()
     if C_Timer and C_Timer.NewTicker then

@@ -117,11 +117,11 @@ local function CanUseMacroAPI()
         and type(GetMacroIndexByName) == "function"
 end
 
-local function ResolveMacroIcon()
+local function ResolveMacroIcon(path)
     -- Les macros n'acceptent pas une texture situee dans le dossier d'un addon. Une icone
     -- de Blizzard evite donc le point d'interrogation sur les barres tierces et pendant le
     -- glisser; les boutons Blizzard recoivent le logo exact plus bas.
-    local iconPath = MACRO_ICON
+    local iconPath = path or MACRO_ICON
     if type(GetFileIDFromPath) == "function" then
         local ok, fileID = pcall(GetFileIDFromPath, iconPath)
         if ok and type(fileID) == "number" and fileID > 0 then return fileID end
@@ -311,6 +311,31 @@ function Overlord.ActionShortcut:Pickup()
         return false
     end
     return true
+end
+
+-- 2.9.0: the guild horn dragged from the war horns to a bar: a macro of its own, "/ov horn", with
+-- one of the game's icons. Never edited afterwards: a player's own icon or text stays.
+local HORN_MACRO_BODY, HORN_MACRO_ICON = "/ov horn", "Interface\\Icons\\INV_Misc_Horn_01"
+function Overlord.ActionShortcut:PickupHorn()
+    if IsInCombat() then
+        Notify((L and L.ACTION_SHORTCUT_COMBAT) or "The action bar shortcut cannot be created during combat.")
+        return false
+    end
+    local index
+    if CanUseMacroAPI() then
+        for i = 1, (tonumber(MAX_ACCOUNT_MACROS) or 120) + (tonumber(MAX_CHARACTER_MACROS) or 18) do
+            local _, _, body = GetMacro(i)
+            if NormalizeMacroBody(body) == HORN_MACRO_BODY then index = i break end
+        end
+        local name = not index and (IsMacroNameAvailable("Overlord Horn") and "Overlord Horn" or FindAvailableMacroName())
+        if name then
+            local ok, made = pcall(CreateMacro, name, ResolveMacroIcon(HORN_MACRO_ICON), HORN_MACRO_BODY, true)
+            index = ok and made or nil
+        end
+    end
+    if index and pcall(PickupMacro, index) then return true end
+    Notify((L and L.ACTION_SHORTCUT_FAILED) or "Unable to create the action bar shortcut.")
+    return false
 end
 
 -- 2.0 : plus de hooksecurefunc sur la methode Update des boutons d'action de Blizzard.

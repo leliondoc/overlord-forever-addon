@@ -178,6 +178,12 @@ function KB:NoteOwnHonorable(count)
     if credit > 0 then self:CreditOwn(credit) end
 end
 
+-- Blows still waiting for their honorable kill (a /reload takes them along, CombatTracker).
+function KB:Waiting()
+    prune(blows, now(), self.PAIR_SEC)
+    return #blows
+end
+
 -- Leaving the world for an instance, a reload of the baselines: nothing waits for a partner.
 function KB:ResetPairing()
     blows, honors = {}, {}

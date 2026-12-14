@@ -191,6 +191,10 @@ Overlord.Leaderboard = {
     GetExportPlayerMeta = function() return '', '' end,
 }
 -- No network API exists in this fixture: any attempted send fails the test.
+-- (City leaders slain, CityBosses.lua: what the ranking reads of it.)
+local bosses = { ranking = {}, list = {} }
+Overlord.CityBosses = { Fold = function() return bosses end, GuildCount = function() return 0 end, Name = function() return 'Thrall' end }
+GameTooltip_Hide = GameTooltip_Hide or function() end
 assert(loadfile('LeaderboardUI.lua'))()
 local ui = Overlord.LeaderboardUI
 ui:Show(); drain()
@@ -431,6 +435,38 @@ do
     ui:ToggleSitesWeek()
     assert(not frame.sitesWeek:IsShown() and arena:IsShown() and frame.outpostBlock:IsShown(),
         'The arena board did not come back with the keeps and outposts')
+    -- 2.9.0: two columns of two pages each. Left, the arena: its guilds, then (parchment) who took
+    -- it from whom; right, the city leaders slain: the guilds, then who fell and to whom.
+    do
+        local savedArena, now = Overlord.Arena, (GetServerTime or os.time)()
+        local board = { holder = { guild = 'Cross', faction = 'Alliance', ts = now - 7200 },
+            guilds = { { guild = 'Cross', faction = 'Alliance', captures = 4 } },
+            recent = { { ts = now - 600, guild = 'Cross', faction = 'Alliance', previous = 'Blood Oath', previousFaction = 'Horde' } } }
+        Overlord.Arena = { GetBoard = function() return board end, CatchUp = function() end }
+        bosses.ranking = { { guild = 'Cross', faction = 'Alliance', kills = 2, last = now - 60 } }
+        bosses.list = { { boss = 4949, ts = now - 900, guild = 'Cross', faction = 'Alliance' } }
+        ui:RefreshArena()
+        local left, right = arena.arena, arena.leaders
+        assert(left.title.title.text:find('Cross', 1, true) and left.page == 1 and right.page == 1,
+            'The arena column does not name its holder, or a column opens on its second page')
+        local function row(column) return column.pages[column.page].rows[1] end
+        assert(row(left):IsShown() and row(left).cells[2].text:find('Cross', 1, true) and tostring(row(left).cells[3].text) == '4')
+        assert(row(right):IsShown() and row(right).cells[2].text:find('Cross', 1, true) and tostring(row(right).cells[3].text) == '2',
+            'The guilds that slew leaders are not in the ranking')
+        left.pages[1].toggle.scripts.OnClick(left.pages[1].toggle)
+        assert(left.page == 2 and not left.pages[1].frame:IsShown() and left.pages[2].frame:IsShown() and right.page == 1
+            and row(left).cells[2].text:find('Blood Oath', 1, true), 'The parchment does not show the latest captures')
+        right.pages[1].toggle.scripts.OnClick(right.pages[1].toggle)
+        assert(right.page == 2 and row(right).cells[2].text == 'Thrall' and row(right).cells[3].text:find('Cross', 1, true),
+            'The parchment does not show who fell and to whom')
+        right.pages[2].toggle.scripts.OnClick(right.pages[2].toggle)
+        left.pages[2].toggle.scripts.OnClick(left.pages[2].toggle)
+        assert(left.page == 1 and right.page == 1 and left.pages[1].frame:IsShown(), 'The parchment does not come back')
+        bosses.ranking, bosses.list = {}, {}
+        ui:RefreshArena()
+        assert(not row(right):IsShown() and right.pages[1].empty:IsShown(), 'An emptied week still shows a guild')
+        Overlord.Arena = savedArena
+    end
     local saved = { Overlord.OutpostSites, Overlord.Outpost, Overlord.GuildKeep, Overlord.Sync, frame._lbSource }
     local names = { GetSite = function(_, k) return { key = k } end,
         GetShortDisplayName = function(_, s) return 'Name ' .. s.key end }

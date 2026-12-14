@@ -240,6 +240,30 @@ function NH:Compute()
                     "; sent last by the relay: %d refused on a busy queue, %d given up for other packets, %d expired",
                     relayRefused, relayDropped, relayExpired) or ""))
     end
+    -- 2.9.0: the two boards of SideBoards.lua (their packets leave with the arena's, counted there).
+    local side, bosses, lifetime = Overlord.SideBoards, Overlord.CityBosses, Overlord.Lifetime
+    if side and bosses and lifetime then
+        local function causes(refused)
+            local parts = {}
+            for reason, count in pairs(refused or {}) do parts[#parts + 1] = reason .. " " .. count end
+            table.sort(parts)
+            return #parts > 0 and ("; refused: " .. table.concat(parts, ", ")) or ""
+        end
+        local kills, waitingKills, killRefused, killEvicted, hidden, trimmed = bosses:GetStats()
+        add("cityBosses", killEvicted > 0 and "warn" or "ok", "City leaders slain",
+            string.format("%d this week (%d waiting to be judged)%s%s%s%s", kills, waitingKills,
+                killEvicted > 0 and string.format(", %d pushed out of the full list", killEvicted) or "",
+                trimmed > 0 and string.format(", %d waiting or repeated tellings pushed out", trimmed) or "",
+                hidden > 0 and string.format(", %d deaths hidden by the game", hidden) or "", causes(killRefused)))
+        local rows, rowRefused, rowEvicted = lifetime:GetStats()
+        add("lifetime", "ok", "All-time kills",
+            string.format("%d players of %d at most%s%s", rows, lifetime.ROWS_MAX,
+                rowEvicted > 0 and string.format(", %d left for a higher total", rowEvicted) or "", causes(rowRefused)))
+        local st = side.stats
+        add("sideBoards", "ok", "Side boards catch-up",
+            string.format("%d pages asked, %d given, %d asks unanswered%s", st.asked, st.answered, st.silent,
+                causes(st.refused)))
+    end
     if net and net.GetQueueSummary then
         local q = net:GetQueueSummary()
         add("queue", q.catchup >= q.catchupMax and "warn" or "ok", "Relay queue",

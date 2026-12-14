@@ -1010,6 +1010,11 @@ function dir:KnowsZone(zoneId)
 end
 dir.FACT_SKEW = 900
 
+-- The module behind a kind sent as the arena's: a capture of the pit, a city leader slain (2.9.0).
+function dir.ArenaModule(kind)
+    return kind == "AC" and addon.Arena or kind == "BC" and addon.CityBosses or nil
+end
+
 -- What the chain does with a broadcast: "fact", "start" (a siege starting; zone, wave), "release"
 -- (zone, wave), or nil when it stays off the chain.
 local function chainShape(p)
@@ -1027,8 +1032,8 @@ local function chainShape(p)
     end
     if kind == "K" then return #p.path == 1 and "rank" or nil end
     -- Gurubashi Arena capture (Arena.lua AC): last of all (the bucket's spare, ARENA_PER_MIN).
-    if kind == "AC" then
-        local arena = addon.Arena
+    if kind == "AC" or kind == "BC" then
+        local arena = dir.ArenaModule(kind)
         return arena and arena.ChainKey and arena:ChainKey(payload) and "fact" or nil
     end
     -- 2.5.0: a Commander's position (its cover and pace: ChainTargets).
@@ -1430,10 +1435,10 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         key, window = addon.GuildKillAlert:ChainCoverKey(p.payload), self.GW_COVER_SEC
         if not key then return nil end
     end
-    local arena = p.kind == "AC"
+    local arena = p.kind == "AC" or p.kind == "BC"
     local arenaWaiting
     if arena then
-        key, arenaWaiting = addon.Arena:ChainKey(p.payload)
+        key, arenaWaiting = self.ArenaModule(p.kind):ChainKey(p.payload)
         window = self.ARENA_COVER_SEC
         if not key then return nil end
     end
@@ -1865,7 +1870,7 @@ function dir:CommitChain(plan)
     local p, shape, own, at = plan.p, plan.shape, plan.own, plan.at
     local granted, frags, targets = plan.granted, plan.frags, plan.targets
     takeTokens(0, 1)
-    if p.kind == "AC" then
+    if self.ArenaModule(p.kind) then
         chain.arenaSpare = math.max(0, (chain.arenaSpare or 0) - granted * frags)
     else
         chain.tokens = math.max(0, chain.tokens - granted * frags)
@@ -1889,7 +1894,7 @@ function dir:CommitChain(plan)
         -- The point may be told again at once: a new wave is a new start.
         if plan.start and plan.start.cover then chain.cover[plan.start.cover] = nil end
     else
-        if p.kind == "AC" then
+        if self.ArenaModule(p.kind) then
             -- (An arena copy keeps the cover it replaced: lost whole, it gives that one back. Its
             -- own small book: past ARENA_COVERS the old ones go, then all of them, only the arena's.)
             local book = chain.arenaCover

@@ -1,0 +1,11 @@
+<Bindings>
+  <Binding name="OVERLORD_GUILD_HORN" category="Overlord">
+    if Overlord and Overlord.CallAnswer then Overlord.CallAnswer:OnKey("horn") end
+  </Binding>
+  <Binding name="OVERLORD_CALL_COMING" category="Overlord">
+    if Overlord and Overlord.CallAnswer then Overlord.CallAnswer:OnKey("coming") end
+  </Binding>
+  <Binding name="OVERLORD_CALL_JOIN" category="Overlord">
+    if Overlord and Overlord.CallAnswer then Overlord.CallAnswer:OnKey("join") end
+  </Binding>
+</Bindings>

@@ -118,13 +118,13 @@ local core = read("Core.lua")
 assert(core:find("OverlordDB.layerHelpEra, OverlordDB.layerJumperHop = nil, nil", 1, true)
     and core:find('OverlordDB.config.layerHelpMode = nil', 1, true), "the saved jump and helper choice are not cleared")
 
--- 5. The wiring: the file is loaded, /ov layer exists, the panel's button and badge open the
--- window, an instance stops it and the events of players in sight.
+-- 5. The wiring: the file is loaded, /ov layer exists, the code at the top left of the
+-- panel opens the window (2.9.0: no button any more), an instance stops it and the events of players in sight.
 assert(read("Overlord.toc"):find("\nLayerJumper%.lua\r?\n"), "the module is not loaded")
 assert(read("Commands.lua"):find('cmd == "layer" or cmd == "layers"', 1, true), "/ov layer is missing")
 local ui = read("UI.lua")
-assert(ui:find('L.LJ_TITLE or "Layers"', 1, true) and ui:find("if jumper and jumper.Toggle then jumper:Toggle() end", 1, true),
-    "the panel's button does not open the window")
+assert(ui:find("if jumper and jumper.Toggle then jumper:Toggle() end", 1, true),
+    "a click on the code does not open the window")
 assert(ui:find('return "#" .. (code or "OL?")', 1, true) and ui:find("self.shardText:SetText(BuildShardDisplayTag(shardID))", 1, true),
     "the badge at the top left of the panel does not show the code with its #")
 assert(core:find("self%.LayerJumper%.OnInstanceSuspend"), "an instance does not stop the module")

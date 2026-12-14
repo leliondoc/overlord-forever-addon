@@ -3161,6 +3161,34 @@ end
 -- niveau 60, et fiches playerInfo des noms refuses (guilde fantome).
 local LEGACY_SCORE_SANITIZE_VERSION = 10
 
+-- Rows set aside for the running week alone (SyncAux CAMPAIGN_KILL_ROW_REMOVALS): the copies already
+-- saved leave by name, a few table reads at each login of that week, nothing once it is over.
+function Overlord.Leaderboard:DropCampaignRemovedRows()
+    local sync = Overlord.Sync
+    local names = sync and sync.CampaignRemovedNames and sync:CampaignRemovedNames()
+    if not names or not OverlordDB then return false end
+    local changed = false
+    local function drop(bucket)
+        if type(bucket) ~= "table" then return end
+        for _, field in ipairs({ "kills", "bountyKills", "bountyTimes", "captureCount", "captures", "playerInfo" }) do
+            local rows = bucket[field]
+            for _, name in ipairs(type(rows) == "table" and names or {}) do
+                if rows[name] ~= nil then rows[name], changed = nil, true end
+            end
+        end
+    end
+    drop(OverlordDB.leaderboard)
+    for _, bucket in pairs(type(OverlordDB.leaderboardsByPool) == "table" and OverlordDB.leaderboardsByPool or {}) do drop(bucket) end
+    drop(OverlordDB.leaderboardSnapshot)
+    if changed then
+        dedupKillMaxIndex = nil
+        dedupCaptureMaxIndex = nil
+        dedupHardEpoch = dedupHardEpoch + 1
+        self:MarkDirty()
+    end
+    return changed
+end
+
 -- Migration de securite globale, executee avant Sync mais repartie sur plusieurs
 -- frames. Les SavedVariables visees peuvent justement etre anormalement grosses :
 -- une migration one-shot synchrone recréerait le spike qu'elle tente de reparer.
@@ -3466,6 +3494,7 @@ function Overlord.Leaderboard:Initialize(loadFromDB)
         -- La migration globale est une barriere : Initialize retourne false et
         -- le runner de login rejoue ce stage jusqu'au commit de la version.
         if self:EnsureLegacyScoreSanitized() == false then return false end
+        self:DropCampaignRemovedRows()
         local pendingReset = (tonumber(OverlordDB.pendingWeeklyResetAt) or 0) > 0
         if not pendingReset then
         if not self:RecoverMissedWeeklyResetIfNeeded(loadedBucket) then

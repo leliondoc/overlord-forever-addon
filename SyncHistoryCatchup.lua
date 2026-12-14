@@ -581,6 +581,8 @@ local function IsOldPagedPeer(net, name, minProtocol)
 end
 
 -- Voisins directs utilisables : ni nous-memes, ni penalises, ni trop anciens.
+-- (The keeps' history is asked of a neighbour on our own map layout alone: an older version does
+-- not answer another layout's request, and the turn would be lost.)
 local function DirectCandidates(minProtocol)
     local net = Overlord.Relay
     if not net or not net.GetDirectPeers then return {} end
@@ -590,7 +592,8 @@ local function DirectCandidates(minProtocol)
         if type(name) == "string" and name ~= ""
             and not (sync.ForeverIdentitiesMatch and sync:ForeverIdentitiesMatch(name, me))
             and (peerPenaltyUntil[name:lower()] or 0) <= now
-            and not IsOldPagedPeer(net, name, minProtocol) then
+            and not IsOldPagedPeer(net, name, minProtocol)
+            and not (minProtocol == HISTORY_MIN_PROTOCOL and net.PeerLayoutDiffers and net:PeerLayoutDiffers(name)) then
             out[#out + 1] = name
         end
     end
@@ -680,6 +683,8 @@ local function MaybeRequestOutpostHistory(target, force)
         and math.floor(tonumber(ack.campaignId) or 0) == campaignId
         and math.floor(tonumber(ack.historyAt) or 0) or 0
     if not force and historyAt > 0 and NowServer() - historyAt < HISTORY_ACK_SEC then return false end
+    local net = Overlord.Relay
+    if target and net and net.PeerLayoutDiffers and net:PeerLayoutDiffers(target) then target = nil end
     target = target or PickDirectPeer(HISTORY_MIN_PROTOCOL)
     if not target or not sync:RequestOutpostHistory(target) then return false end
     ack = type(ack) == "table" and ack.campaignId == campaignId and ack

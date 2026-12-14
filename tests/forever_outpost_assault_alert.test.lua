@@ -117,4 +117,20 @@ now = now + 140
 passer.fn()
 assert(alerts == 3, "an enemy gone before the half was told: " .. alerts)
 C_Timer.After = savedAfter
+-- 2.9.0: an assault by our own faction ends with "Join", made for the player the line names.
+do
+    local line, asked
+    L.OUTPOST_ALLY_ASSAULT_VS, L.OUTPOST_ALLY_ASSAULT = "ALLY %s %s %s", "ALLY %s %s"
+    Overlord.PrintNotification = function(_, text) line = text end
+    Overlord.CallAnswer = { SiteLink = function(_, key, name) asked = key .. ":" .. tostring(name) return " LINK" end }
+    local faction = Overlord.PlayerFaction
+    Overlord.PlayerFaction = "Horde"
+    op:GetState(siteKey).status = "in_progress" -- (the assault before it, ended above by hand)
+    now = now + 400
+    sync:OnReceiveOutpostState(wireAt("Sixth Guild"), "Channel Mate", "CHANNEL")
+    assert(line and line:find("ALLY", 1, true) and line:find("LINK$"), "no link on an allied assault: " .. tostring(line))
+    assert(asked and asked:find("^" .. siteKey .. ":"), "the link was made for another site: " .. tostring(asked))
+    Overlord.PlayerFaction = faction
+end
+
 print("Outpost assault alert: one per site per 5 min, guild flips no longer re-alert, told at half the capture")

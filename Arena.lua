@@ -18,7 +18,7 @@
 -- from the capturer himself); relayed or caught up, it is judged by content (the guild our
 -- ranking knows for the capturer, or our own roster). Otherwise it waits, kept apart, and is
 -- judged again whenever the board is read (another guild than the ranking's waits too: a guild
--- change the ranking learns later; only a capturer of the other side is refused outright).
+-- change the ranking learns later, or BoundedMove; only a capturer of the other side is refused outright).
 -- The ledger is a plain set of rows keyed by (date, capturer, guild); holder, counts and spacing are folded from it at read time, so every
 -- client holding the same rows shows the same board whatever order they came in.
 Overlord = Overlord or {}
@@ -32,10 +32,12 @@ AR.LIVE_SEC = 180
 AR.SPACING_SEC = 240
 -- Stranglethorn Vale: Classic (1434), the matching Retail ids (224, then 50/210 after the split).
 AR.MAP_IDS = { [1434] = true, [224] = true, [50] = true, [210] = true }
-AR.ROWS_MAX = 300
+-- (A pit fought over day and night makes 2,000 captures a week at most; at 300 the oldest were
+-- dropped everywhere after some 25 hours of it. Some 50 bytes a row.)
+AR.ROWS_MAX = 2000
 AR.PAGE_ROWS = 25
 -- (The whole ledger fits in one catch-up: ROWS_MAX / PAGE_ROWS pages.)
-AR.PAGES_MAX = 12
+AR.PAGES_MAX = 80
 AR.RECENT_MAX = 40
 AR.CATCHUP_DELAY = 90
 AR.CATCHUP_EVERY = 600
@@ -43,7 +45,17 @@ AR.CATCHUP_EVERY = 600
 -- CATCHUP_EVERY apart (a round ends just after a tick: a 300 s clock made them 900 s apart).
 AR.PULL_TICK = 60
 AR.RETRY_GAP = 120
-AR.ASK_TIMEOUT = 20
+-- (A full page leaves the quiet queue in 10 to 20 s, twice that for two askers: at 20 s it came for
+-- nothing and was asked again.)
+AR.ASK_TIMEOUT = 60
+-- A late answer is worth reading.
+AR.LATE_SEC = 120
+-- A background round whose first page teaches nothing while the ledgers differ reads them all: once
+-- an hour at most, once per content of the neighbour's ledger.
+AR.WALK_EVERY = 3600
+-- A neighbour whose ask says he holds more than we do is asked in turn, this far apart at least: a
+-- capture missed live then crosses a group in a few rounds instead of one random ask at a time.
+AR.ASK_BACK_GAP = 120
 AR.ASK_TRIES = 3
 AR.ANSWER_PER_ASKER_SEC = 20
 -- Pages answered a minute, in all (one full catch-up at most).
@@ -156,7 +168,9 @@ end
 
 -- Judged by content: "yes" (the ranking or our roster says so), "no" (the ranking names
 -- another guild), "side" (the ranking knows him on the other side), "wait" (nobody knows the
--- capturer's guild yet).
+-- capturer's guild yet). "told": the ranking has no guild for him (no kill this week) and the
+-- all-time board, which is what each player says of himself, names this one: no better than the
+-- author's own word, and bounded like it (Bounded).
 function AR:JudgeContent(row)
     local guild, faction = LadderOf(row.capturer)
     if faction and faction ~= row.faction then return "side" end
@@ -166,7 +180,41 @@ function AR:JudgeContent(row)
         and lb and lb.IsLocalGuildRosterMember and lb:IsLocalGuildRosterMember(row.capturer) then
         return "yes"
     end
+    local lifetime = Overlord.Lifetime
+    if lifetime and lifetime.Guild then
+        local known, side = lifetime:Guild(row.capturer)
+        if side == row.faction and Sanitize(known or ""):lower() == row.guild:lower() then return "told" end
+    end
     return "wait"
+end
+
+-- A capture a neighbour's board holds and whose capturer the ranking names in another guild: he has
+-- changed guild since (those who learnt it before still count it). Believed as such ("moved") from a
+-- catch-up page only, once per spacing and for MOVED_GUILDS guilds a week; on the board it gives way
+-- to any capture the ranking confirms at that moment (Fold).
+AR.MOVED_GUILDS = 3
+function AR:BoundedMove(s, row)
+    local guilds, n = { [row.guild] = true }, 1
+    for _, r in pairs(s.rows) do
+        if r ~= row and r.moved and r.capturer == row.capturer then
+            if math.abs(r.ts - row.ts) < self.SPACING_SEC then return false end
+            if not guilds[r.guild] then guilds[r.guild], n = true, n + 1 end
+        end
+    end
+    return n <= self.MOVED_GUILDS
+end
+
+-- A capturer's word alone, his guild not in the ranking: believed once per spacing and for one guild
+-- a week. A modified client naming a new guild at each capture fills no ledger; the other rows wait
+-- for the ranking, as relayed ones.
+function AR:Bounded(s, row)
+    for _, r in pairs(s.rows) do
+        if r ~= row and r.authorOnly and r.trusted and r.capturer == row.capturer
+            and (r.guild ~= row.guild or math.abs(r.ts - row.ts) < self.SPACING_SEC) then
+            return false
+        end
+    end
+    return true
 end
 
 -- Rows refused (by cause) and believed rows evicted from a full ledger, this session: shown in
@@ -187,8 +235,8 @@ function AR:GetStats()
     return kept, waiting, self.stats.refused, self.stats.evicted, self.stats.evictedWaiting
 end
 
--- how: "own" (our capture), "author" (heard from the capturer himself), "content" (relayed or
--- caught up). Returns true when the row is new or newly believed.
+-- how: "own" (our capture), "author" (heard from the capturer himself), "content" (relayed),
+-- "page" (from a neighbour's board, catch-up). Returns true when the row is new or newly believed.
 function AR:AddRow(ts, faction, capturer, guild, how)
     ts = math.floor(tonumber(ts) or 0)
     if ts <= 0 or ts > ServerNow() + 60 or not InWeek(ts) then return self:Refused("date") end
@@ -209,7 +257,7 @@ function AR:AddRow(ts, faction, capturer, guild, how)
     -- strong: our own capture or one the ranking confirms. Only such a row may push a believed
     -- row out of a full ledger (an author's word with an unknown guild may not: a sender naming
     -- a new guild each time would flush the week's history on his neighbours).
-    local trusted, strong
+    local trusted, strong, moved
     if how == "own" then
         trusted, strong = true, true
     else
@@ -217,30 +265,20 @@ function AR:AddRow(ts, faction, capturer, guild, how)
         if verdict == "side" then return self:Refused("content") end
         -- First-hand, the author's own word stands while nobody knows his guild (as a K row).
         -- Another guild than the ranking's waits, judged again on every read.
-        trusted = verdict == "yes" or (how == "author" and verdict == "wait")
         strong = verdict == "yes"
-        -- (An author's word alone, his guild unknown: believed once per spacing and for one guild
-        -- a week. A modified client naming a new guild at each capture fills no ledger; the other
-        -- rows wait for the ranking, as relayed ones.)
-        if trusted and not strong then
-            for _, r in pairs(s.rows) do
-                if r.authorOnly and r.trusted and r.capturer == canon
-                    and (r.guild ~= clean or math.abs(r.ts - ts) < self.SPACING_SEC) then
-                    trusted = false
-                    break
-                end
-            end
-        end
+        moved = how == "page" and verdict == "no" and self:BoundedMove(s, row) or nil
+        trusted = strong or moved or ((verdict == "told" or (how == "author" and verdict == "wait")) and self:Bounded(s, row))
     end
     if old then
         if not trusted then return false, "known" end
-        old.faction, old.trusted = faction, true
+        old.faction, old.trusted, old.authorOnly, old.moved = faction, true, not (strong or moved) or nil, moved
         self:Changed()
         return true
     end
     if (s.n or 0) >= self.ROWS_MAX and not self:Evict(s, ts, strong) then return self:Refused("full") end
     row.trusted = trusted or nil
-    row.authorOnly = (trusted and not strong) or nil
+    row.authorOnly = (trusted and not strong and not moved) or nil
+    row.moved = moved
     s.rows[key] = row
     s.n = (s.n or 0) + 1
     self:Changed()
@@ -284,14 +322,39 @@ function AR:Fold()
     local s = self:Store()
     local list = {}
     local promoted = false
+    local told = {}
     for _, row in pairs(s and s.rows or {}) do
-        if not row.trusted and self:JudgeContent(row) == "yes" then
-            row.trusted = true
+        local verdict = (not row.trusted or row.moved) and self:JudgeContent(row)
+        if verdict == "yes" then
+            row.trusted, row.moved = true, nil
             promoted = true
+        elseif verdict == "told" and not row.trusted then
+            told[#told + 1] = row
         end
         if row.trusted then list[#list + 1] = row end
     end
+    -- (In the order of their dates: each one believed bounds the next.)
+    table.sort(told, RowBefore)
+    for _, row in ipairs(told) do
+        if self:Bounded(s, row) then
+            row.trusted, row.authorOnly, promoted = true, true, true
+            list[#list + 1] = row
+        end
+    end
     table.sort(list, RowBefore)
+    -- A "moved" capture beside one believed otherwise gives way (an altered copy of it, at worst).
+    local kept, near = {}, nil
+    for i = #list, 1, -1 do
+        local row = list[i]
+        if not row.moved then near = row.ts elseif near and near - row.ts < self.SPACING_SEC then list[i] = false end
+    end
+    near = nil
+    for i = 1, #list do
+        local row = list[i]
+        if row and not row.moved then near = row.ts end
+        if row and not (row.moved and near and row.ts - near < self.SPACING_SEC) then kept[#kept + 1] = row end
+    end
+    list = kept
     local holder, lastTs = nil, nil
     local byGuild, guilds, taken = {}, {}, {}
     for _, row in ipairs(list) do
@@ -332,6 +395,7 @@ end
 -- Count and checksum of the rows believed: two clients holding the same rows stay silent.
 function AR:Digest()
     local f = self:Fold()
+    if f.sum then return #f.believed, f.sum end
     local sum = 0
     for _, row in ipairs(f.believed) do
         local h = row.ts % 1000003
@@ -339,6 +403,7 @@ function AR:Digest()
         for i = 1, #row.guild do h = (h * 31 + row.guild:byte(i)) % 2147483629 end
         sum = (sum + h) % 2147483629
     end
+    f.sum = sum
     return #f.believed, sum
 end
 
@@ -379,7 +444,12 @@ function AR:OnReceive(kind, payload, sender, channel)
     if kind == "AC" then return self:OnCapture(payload, sender) end
     -- (Catch-up is between direct neighbours only: a relayed ask or page names an origin nobody
     -- checked.)
-    if (kind == "AQ" or kind == "AL") and RelayHops() ~= 0 then return self:Refused("hops") end
+    if kind == "AQ" or kind == "AL" then
+        if RelayHops() ~= 0 then return self:Refused("hops") end
+        -- (And for us alone: an ask said to everybody would have everybody answer.)
+        local net = Overlord.Relay
+        if net.IsTargetedDispatch and not net:IsTargetedDispatch() then return self:Refused("everybody") end
+    end
     if kind == "AQ" then return self:OnAsk(payload, sender) end
     if kind == "AL" then return self:OnAnswer(payload, sender) end
 end
@@ -426,7 +496,8 @@ function AR:ChainKey(payload)
     local s = self:Store()
     local row = s and s.rows and s.rows[ts .. "|" .. capturer:lower() .. "|" .. guild:lower()]
     if not row or row.faction ~= FactionOf(code) then return nil end
-    if not row.trusted and self:JudgeContent(row) ~= "wait" then return nil end
+    local verdict = not row.trusted and self:JudgeContent(row)
+    if verdict and verdict ~= "wait" and verdict ~= "told" then return nil end
     -- (Second value: still waiting here; SyncDirectory gives it the minute's last pass only.)
     return "AC|" .. ts .. "|" .. capturer:lower(), not row.trusted
 end
@@ -465,16 +536,18 @@ end
 
 -- Catch-up: one direct neighbour asked at a time, a few tries, each answer checked against the ask.
 -- background (the PULL_TICK clock): the round reads the answerer's first page only, its newest
--- PAGE_ROWS captures (a live miss is recent); login, instance exit and board open walk on. Two
+-- PAGE_ROWS captures (a live miss is recent), and the others when they teach nothing while the
+-- ledgers differ (WALK_EVERY); login, instance exit and board open walk on. Two
 -- clocks: caughtUpAt (the last walk) gates walks; a background round also waits for bgAt (the
 -- last background round) and for a walk CATCHUP_EVERY old, so it never takes a walk's place.
--- Before any walk this session (nobody to ask at login yet), the background clock walks.
+-- Until a walk went to its end this session (nobody to ask at login, a page that never came), the
+-- background clock walks.
 function AR:CatchUp(force, background)
     if Overlord.InstanceSuspended or self.ask then return false end
     local now = GetTime and GetTime() or 0
     -- (A retry within a round passes its own kind: self.roundBackground.)
     local midRound = self.tried ~= nil and not force
-    if background and not self.caughtUpAt then background = false end
+    if background and not self.walkedOnce then background = false end
     if not force and not midRound then
         -- Nobody to ask the last time: not before RETRY_GAP (a solo player's tick stays cheap).
         if self.noPeerAt and now - self.noPeerAt < self.RETRY_GAP then return false end
@@ -505,6 +578,21 @@ function AR:CatchUp(force, background)
         return false
     end
     self.noPeerAt = nil
+    -- Every other ask goes to a Battle.net friend, of the other faction first: what one side misses
+    -- crosses by him alone, and at random he came once in 25 rounds.
+    self.friendTurn = not self.friendTurn
+    if self.friendTurn and net.peers then
+        local friends, others = {}, {}
+        for _, name in ipairs(candidates) do
+            local route = net.peers[name:lower()]
+            if route and route.bnet then
+                friends[#friends + 1] = name
+                local side = Overlord.SideBoards
+                if side and side.OtherSide(name) then others[#others + 1] = name end
+            end
+        end
+        if #others > 0 then candidates = others elseif #friends > 0 then candidates = friends end
+    end
     pick = candidates[math.random(1, #candidates)]
     self.tried[pick] = true
     if self:Ask(pick, 1) then
@@ -532,6 +620,18 @@ end
 -- The PULL_TICK clock: never on top of a pending 30 s retry (one retry chain per round).
 function AR:PullTick()
     if self.retryPending then return false end
+    local richer = self.richer
+    if richer and not self.ask and not self.tried and not Overlord.InstanceSuspended then
+        self.richer = nil
+        local now = GetTime and GetTime() or 0
+        local n, sum = self:Digest()
+        if richer.ledger ~= n .. ":" .. sum and now - richer.at <= self.CATCHUP_EVERY then
+            self.backAt, self.tried, self.roundBackground = now, { [richer.name] = true }, self.walkedOnce
+            if self:Ask(richer.name, 1) then return true end
+            -- (Refused by our own busy relay: the ordinary clock goes on.)
+            self.tried, self.roundBackground = nil, nil
+        end
+    end
     return self:CatchUp(false, true)
 end
 
@@ -557,15 +657,16 @@ function AR:Ask(peer, page)
     if C_Timer and C_Timer.After then
         C_Timer.After(self.ASK_TIMEOUT, function()
             if self.ask ~= ask then return end
-            self.ask = nil
+            self.ask, self.late = nil, ask
             -- Silent (an older client, gone): the next neighbour, a few times per round.
             local tries = 0
             for _ in pairs(self.tried or {}) do tries = tries + 1 end
             if page == 1 and tries < self.ASK_TRIES then
                 self:CatchUp(false, self.roundBackground)
             else
-                -- (A later page unanswered, or the tries spent: the rows taken so far stay.)
-                self:EndRound()
+                -- (A later page unanswered, or the tries spent: the rows taken so far stay. A walk
+                -- cut short is begun again soon.)
+                self:EndRound(page > 1 and not self.walkedOnce)
             end
         end)
     end
@@ -604,6 +705,12 @@ function AR:OnAsk(payload, sender)
             rows[#rows + 1] = string.format("%d,%s,%s,%s", row.ts, CodeOf(row.faction), row.capturer, row.guild)
         end
     end
+    local ledger = tostring(tonumber(count) or 0) .. ":" .. tostring(tonumber(sum) or 0)
+    if (tonumber(count) or 0) >= n and ledger ~= n .. ":" .. digest and self.walked ~= ledger
+        and not (self.dull and self.dull[ledger])
+        and now - (self.backAt or -self.ASK_BACK_GAP) >= self.ASK_BACK_GAP then
+        self.richer = { name = asker, ledger = ledger, at = now }
+    end
     local net = Net()
     if not net then return end
     -- Equal ledgers: an empty answer, so the asker stops instead of trying someone else.
@@ -628,13 +735,19 @@ function AR:OnAsk(payload, sender)
 end
 
 function AR:OnAnswer(payload, sender)
-    local ask = self.ask
-    if not ask or Canonical(sender) ~= ask.peer then return end
+    local from = Canonical(sender)
     local version, pool, week, page, pages, count, sum, rows = strsplit(":", payload, 8)
+    local function answers(asked)
+        return asked and asked.peer == from and asked.page == math.floor(tonumber(page) or 0)
+    end
+    local ask, late = self.ask, false
+    if not answers(ask) then
+        ask, late = self.late, true
+        if not answers(ask) or (GetTime and GetTime() or 0) - ask.at > self.LATE_SEC then return end
+    end
     if version ~= "1" or pool ~= Pool() or not SameWeek(week, WeekStart()) then return end
     page, pages = math.floor(tonumber(page) or 0), math.floor(tonumber(pages) or 0)
-    if page ~= ask.page then return end
-    self.ask = nil
+    if late then self.late = nil else self.ask = nil end
     local batch = {}
     self._batch = batch
     local added = 0
@@ -645,23 +758,32 @@ function AR:OnAnswer(payload, sender)
             if taken > self.PAGE_ROWS then break end
             local ts, code, capturer, guild = strsplit(",", entry, 4)
             local faction = FactionOf(code)
-            if faction and self:AddRow(ts, faction, capturer, guild or "", "content") then added = added + 1 end
+            if faction and self:AddRow(ts, faction, capturer, guild or "", "page") then added = added + 1 end
         end
     end)
     self._batch = nil
     if batch.changed then self:Changed() end
     if not ok then error(err, 0) end
+    -- (Late: its rows are taken, the round went on without it.)
+    if late then return end
     -- The next page while ours still differs from the answerer's ledger: a missing older row
     -- sits behind pages we know. A ledger walked to its end that still differs (a row believed
     -- on one side only) is not walked again: its known first page then ends the round.
     local theirs = tostring(tonumber(count) or 0) .. ":" .. tostring(tonumber(sum) or 0)
     local myN, mySum = self:Digest()
     local differs = theirs ~= (myN .. ":" .. mySum)
+    local now = GetTime and GetTime() or 0
+    if self.roundBackground and added == 0 and differs and pages > page and self.walked ~= theirs
+        and now - (self.walkAt or -self.WALK_EVERY) >= self.WALK_EVERY then
+        self.roundBackground = nil
+    end
     if pages > page and page < self.PAGES_MAX and differs and (added > 0 or self.walked ~= theirs)
         and not self.roundBackground then
-        if not self:Ask(ask.peer, page + 1) then self:EndRound() end
+        self.walkAt = now
+        if not self:Ask(ask.peer, page + 1) then self:EndRound(not self.walkedOnce) end
     else
         if differs and pages <= page then self.walked = theirs end
+        if not differs or not self.roundBackground then self.walkedOnce = true end
         -- 2.8.2: in a background round, a neighbour that taught us nothing while our ledgers still
         -- differ (it knows less, or other rows) is not the end of the round: the next neighbour,
         -- ASK_TRIES in all. Once per answerer's ledger (dull): the same ledger teaches nothing the

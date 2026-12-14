@@ -274,11 +274,12 @@ assert(#("BF:" .. string.rep("z", 11) .. "-9999999" .. ":18:18:" .. string.rep("
 -- only move together with the map layout "~y" (Relay LocalMapLayout: MAP_LAYOUT_SALT
 -- or the zone ids), in the same change, never alone (FRONT_RULES included).
 sync._frontMarks = {}
-local GOLDEN = { arathi = "jdmc", ashenvale = "xi4b", durotar = "u15r", elwynn = "w9up",
+local GOLDEN = { arathi = "6f7p", ashenvale = "xi4b", durotar = "u15r", elwynn = "w9up",
     hillsbrad = "6kdm", loch_modan = "ro3u", redridge = "zorv",
-    -- Tanaris (eighth front): its own mark; the seven others are unchanged, so their live
-    -- captures still cross between versions. Its point ids move "~y" (9rpf -> tkwc).
-    tanaris = "dzk4" }
+    -- 2.9.0: Arathi and Tanaris redrawn (layoutRev 2), Riverglades (ninth
+    -- front); the six others are unchanged, so their live captures still cross between
+    -- versions. "~y" moved in the same change (tkwc -> wnup).
+    tanaris = "crgq", riverglades = "bvhu" }
 assert(sync.FRONT_RULES == 1, "FRONT_RULES moved: every front mark moves, and \"~y\" must move with it")
 local frontCount = 0
 for id, front in pairs(Overlord.Fronts.Registry) do
@@ -288,10 +289,10 @@ for id, front in pairs(Overlord.Fronts.Registry) do
     assert(m == GOLDEN[id], "the mark of " .. id .. " moved (" .. tostring(m) .. "): live captures would be cut "
         .. "between versions; move \"~y\" in the same change and update both golden values")
 end
-assert(frontCount == 8, "a front left the registry: update the golden marks with \"~y\"")
+assert(frontCount == 9, "a front left the registry: update the golden marks with \"~y\"")
 assert(loadfile("SyncRelay.lua"))()
-assert(Overlord.Relay and Overlord.Relay.LocalMapLayout and Overlord.Relay.LocalMapLayout() == "tkwc",
-    "the map layout \"~y\" moved: update the golden front marks in the same change")
+assert(Overlord.Relay and Overlord.Relay.LocalMapLayout and Overlord.Relay.LocalMapLayout() == "wnup",
+    "the map layout \"~y\" moved (" .. tostring(Overlord.Relay.LocalMapLayout()) .. "): update the golden front marks in the same change")
 
 -- 2.3.0: no table built for every ZS received (each copy, refused ones included, reached the
 -- status test through a fresh set of the four statuses).

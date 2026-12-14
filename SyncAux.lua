@@ -711,7 +711,8 @@ function Overlord.Sync:BuildFactionCallPayload()
     local zoneId = (zone and zone.id) or ""
     local frontId = (Overlord.Fronts and Overlord.Fronts.activeFrontId) or ""
     local epoch = math.floor(GetTime())
-    return fac .. ":" .. zoneId .. ":" .. frontId .. ":" .. epoch
+    -- (2.9.0: ":j", this caller answers "On my way" and "Join": CallAnswer.lua.)
+    return fac .. ":" .. zoneId .. ":" .. frontId .. ":" .. epoch .. ":j"
 end
 
 -- Canal Overlord de la faction (tous les joueurs Overlord du royaume) + relais (amis
@@ -725,7 +726,10 @@ function Overlord.Sync:BroadcastFactionCall(payload)
     local sent = BroadcastViaBeta("FC", payload)
     if self:SendToChannel("FC", payload) then sent = sent + 1 end
     if (IsInRaid() or IsInGroup()) and self:SendToGroup("FC", payload) then sent = sent + 1 end
-    if sent > 0 then self:SetFactionCallSharedCooldown(FactionCallCooldownNow()) end
+    if sent > 0 then
+        self:SetFactionCallSharedCooldown(FactionCallCooldownNow())
+        if Overlord.CallAnswer then Overlord.CallAnswer:NoteOwnCall("f") end
+    end
     return sent
 end
 
@@ -805,7 +809,7 @@ end
 -- front: when two versions refuse each other's maps (other point ids), they now also
 -- ignore each other's live captures on the front that differs, instead of seeing
 -- impossible sieges there (Hillsbrad 2 -> 10 points: a capital taken with half the front
--- enemy, 2026-10). Routes are left out on purpose: a version that only changes routes
+-- enemy, 2026-10). Routes are left out on purpose (a redrawn front says layoutRev, below): a version that only changes routes
 -- keeps "~y", so its maps still cross; refusing its live captures would split live from
 -- maps. An unmarked message (2.0.7 and older) is ignored as well: 2.0.8 is the launch
 -- floor (FrontMarkRefuses). Every C and ZS we send must therefore carry the mark: a copy
@@ -835,7 +839,8 @@ function Overlord.Sync:GetFrontMark(zoneId)
         count = count + 1
     end
     if count == 0 then return nil end
-    add(front.id .. "#" .. tostring(self.FRONT_RULES))
+    -- (2.9.0: layoutRev, a front redrawn on the same point ids: other capitals, other routes.)
+    add(front.id .. "#" .. tostring(self.FRONT_RULES) .. (front.layoutRev and ("." .. front.layoutRev) or ""))
     local n, digits, out = hash % 1679616, "0123456789abcdefghijklmnopqrstuvwxyz", ""
     for _ = 1, 4 do
         local d = n % 36
@@ -1198,6 +1203,45 @@ function Overlord.Sync:ChannelSeatStep(generation)
     return false
 end
 
+-- 2.8.7: General given back its /1 (CurseForge report 2026-12-08: "your channel as number 1
+-- messed up my chat macros"). One join of ours before General (any version, any slow login)
+-- pushes General to /2, the game saves that, and /1 then stays free for good: the wait above sees
+-- a free number that never fills and ours takes /1 at every login. Seen on a character of ours
+-- (chat-cache: General slot 2, slot 1 empty). So, right after a join of ours that landed on /1
+-- with the game's General (zoneChannelID 1) on /2, the two swap, the way the game's channel
+-- settings reorder by drag (a swap between two joined channels works in game, 2026-10-20), and
+-- General keeps the colour it had. The game saves the new order: once per character. Nothing
+-- else moves (Trade and the rest keep their numbers, macros adapted since included). id: the
+-- number our join got.
+function Overlord.Sync:GiveBackGeneralSeat(id)
+    if id ~= 1 or self:InsideInstance() then return false end
+    local chat = C_ChatInfo
+    local swap = chat and chat.SwapChatChannelsByChannelIndex
+    local describe = chat and chat.GetChannelInfoFromIdentifier
+    if type(swap) ~= "function" or type(describe) ~= "function" then return false end
+    local readable = canaccessvalue or function() return true end
+    local ok, number, name = pcall(GetChannelName, 2)
+    if not ok or not readable(number) or not readable(name) or number ~= 2 or type(name) ~= "string" then
+        return false
+    end
+    local known, info = pcall(describe, name)
+    if not known or type(info) ~= "table" or not readable(info) or not readable(info.zoneChannelID)
+        or info.zoneChannelID ~= 1 then
+        return false
+    end
+    local function Colour(n)
+        local entry = ChatTypeInfo and ChatTypeInfo["CHANNEL" .. n]
+        if type(entry) == "table" and entry.r and entry.g and entry.b then return { entry.r, entry.g, entry.b } end
+    end
+    local generalColour, ourColour = Colour(2), Colour(1)
+    securecall(swap, 1, 2)
+    if type(ChangeChatColor) == "function" then
+        if generalColour then ChangeChatColor("CHANNEL1", generalColour[1], generalColour[2], generalColour[3]) end
+        if ourColour then ChangeChatColor("CHANNEL2", ourColour[1], ourColour[2], ourColour[3]) end
+    end
+    return true
+end
+
 -- Message chat de victoire totale, avec le front concerne quand il est connu.
 function Overlord.Sync:FormatTotalVictoryMessage(factionName, frontId)
     local known = frontId and frontId ~= "" and Overlord.Fronts and Overlord.Fronts.GetFront
@@ -1211,7 +1255,7 @@ end
 
 function Overlord.Sync:OnReceiveFactionCall(payload, sender)
     if not payload or payload == "" or not sender then return end
-    local facCode, zoneId, frontId = strsplit(":", payload, 4)
+    local facCode, zoneId, frontId, _, answers = strsplit(":", payload, 5)
     local senderFaction = nil
     if facCode == "A" then senderFaction = "Alliance"
     elseif facCode == "H" then senderFaction = "Horde" end
@@ -1243,8 +1287,11 @@ function Overlord.Sync:OnReceiveFactionCall(payload, sender)
     else
         msg = string.format(L.FACTION_CALL_RECEIVED_GENERIC, senderShort)
     end
-    -- Alerte de raid au centre de l'ecran (comme le commandant), sans fenetre.
-    Overlord:PrintNotification("|cFFFFD100[Overlord]|r |cFFFF4444" .. msg .. "|r")
+    -- Alerte de raid au centre de l'ecran (comme le commandant), sans fenetre. Les liens ne sont
+    -- que dans la ligne de chat, et seulement si l'appelant sait y repondre.
+    local links = answers == "j" and Overlord.CallAnswer and Overlord.CallAnswer:HornLinks("f", sender,
+        { zoneId = zoneId, frontId = frontId ~= "" and frontId or nil }) or ""
+    Overlord:PrintNotification("|cFFFFD100[Overlord]|r |cFFFF4444" .. msg .. "|r" .. links)
     Overlord:PrintRaidWarning(msg)
 end
 
@@ -1314,7 +1361,7 @@ function Overlord.Sync:BuildGuildCallPayload()
     end
     local zone = Overlord.Zones and Overlord.Zones.GetCurrentPlayerZone and Overlord.Zones:GetCurrentPlayerZone()
     local zoneId = (zone and type(zone.id) == "string") and zone.id or ""
-    return mapID .. ":" .. zoneId .. ":" .. x .. ":" .. y
+    return mapID .. ":" .. zoneId .. ":" .. x .. ":" .. y .. ":j"
 end
 
 function Overlord.Sync:BroadcastGuildCall(payload)
@@ -1324,6 +1371,7 @@ function Overlord.Sync:BroadcastGuildCall(payload)
     if self:GetGuildCallCooldownRemaining() > 0 then return false end
     if self:SendAddonChecked("CG:" .. payload, "GUILD") ~= true then return false end
     self:SetGuildCallCooldown(FactionCallCooldownNow())
+    if Overlord.CallAnswer then Overlord.CallAnswer:NoteOwnCall("g") end
     return true
 end
 
@@ -1346,7 +1394,7 @@ function Overlord.Sync:OnReceiveGuildCall(payload, sender)
     p.cgRecvLast[senderKey] = now
     self:SetGuildCallCooldown(FactionCallCooldownNow())
 
-    local mapField, zoneId, xField, yField = strsplit(":", payload, 5)
+    local mapField, zoneId, xField, yField, answers = strsplit(":", payload, 6)
     local mapName = ""
     local mapID = tonumber(mapField)
     if mapID and mapID > 0 and C_Map and C_Map.GetMapInfo then
@@ -1374,7 +1422,10 @@ function Overlord.Sync:OnReceiveGuildCall(payload, sender)
     else
         msg = string.format(L.GUILD_CALL_RECEIVED_GENERIC, senderShort)
     end
-    Overlord:PrintNotification("|cFFFFD100[Overlord]|r |cFFFF4444" .. msg .. "|r")
+    local spot = mapName ~= "" and x and y and x > 0 and y > 0 and x <= 100 and y <= 100
+    local links = answers == "j" and Overlord.CallAnswer and Overlord.CallAnswer:HornLinks("g", sender,
+        spot and { mapID = math.floor(mapID), x = x, y = y } or { zoneId = zoneId }) or ""
+    Overlord:PrintNotification("|cFFFFD100[Overlord]|r |cFFFF4444" .. msg .. "|r" .. links)
     Overlord:PrintRaidWarning(msg)
 end
 
@@ -1906,7 +1957,34 @@ local CAMPAIGN_KILL_ROW_REMOVALS = {
     [20261006] = {
         ["empire sucks"] = true,
     },
+    -- 2026-12-14 : total d'une autre semaine recredite apres un changement d'ordinateur (le
+    -- joueur le confirme). Cette semaine seulement : il revient au reset.
+    [20261209] = {
+        ["makaren pro"] = true,
+    },
 }
+
+-- The running campaign, as its rows are filed.
+local function RunningCampaignId()
+    local campaignId = OverlordDB and tonumber(OverlordDB.campaignId)
+    if not campaignId and Overlord.TimestampToCampaignId
+        and Overlord.GetCurrentCampaignStartTs then
+        campaignId = Overlord:TimestampToCampaignId(Overlord:GetCurrentCampaignStartTs())
+    end
+    return campaignId
+end
+
+-- The names set aside for the running week, as a row writes them ("Prenom Nom"), or nil.
+function Overlord.Sync:CampaignRemovedNames()
+    local campaignId = RunningCampaignId()
+    local removed = campaignId and CAMPAIGN_KILL_ROW_REMOVALS[campaignId]
+    if not removed then return nil end
+    local names = {}
+    for name in pairs(removed) do
+        names[#names + 1] = name:gsub("%a+", function(word) return word:sub(1, 1):upper() .. word:sub(2) end)
+    end
+    return names
+end
 
 function Overlord.Sync:IsDeniedKillContributor(playerName)
     if type(playerName) ~= "string" or playerName == "" then return false end
@@ -1924,11 +2002,7 @@ function Overlord.Sync:IsDeniedKillContributor(playerName)
     if self.HasForeverNameCase and not self:HasForeverNameCase(normalized) then return true end
     local lowerBase = normalized:lower()
     if BLOCKED_KILL_CONTRIBUTOR_BASES[lowerBase] == true then return true end
-    local campaignId = OverlordDB and tonumber(OverlordDB.campaignId)
-    if not campaignId and Overlord.TimestampToCampaignId
-        and Overlord.GetCurrentCampaignStartTs then
-        campaignId = Overlord:TimestampToCampaignId(Overlord:GetCurrentCampaignStartTs())
-    end
+    local campaignId = RunningCampaignId()
     local removed = campaignId and CAMPAIGN_KILL_ROW_REMOVALS[campaignId]
     return removed ~= nil and removed[lowerBase] == true
 end
@@ -2731,11 +2805,11 @@ end
 -- lignes par type sur cinq secondes laisse une marge superieure au debit legitime
 -- (~42) tout en coupant les rafales avant les allocations et mutations suivantes.
 -- Les snapshots territoriaux (OP/LO/LOC/ZA/ZS...) gardent leurs propres bornes.
-local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true }
+local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true }
 -- K : un proprietaire honnete emet son total au plus toutes les 30 s (trois copies
 -- directes au plus) ; 8 par 5 s coupe un flood de totaux sans toucher au legitime.
--- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood.
-local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8 }
+-- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still.
+local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8 }
 local senderBurstWindow = {}      -- sender -> { counts = { K=.. }, windowStart }
 local senderBurstQuarantine = {}  -- sender -> msgType -> expiration (GetTime)
 local BURST_WINDOW = 5

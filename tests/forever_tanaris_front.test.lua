@@ -10,17 +10,16 @@ assert(loadfile("Fronts.lua"))()
 assert(loadfile("Zones.lua"))()
 local F, Z = Overlord.Fronts, Overlord.Zones
 local front = assert(F:GetFront("tanaris"), "no Tanaris front")
-assert(F.Order[#F.Order] == "tanaris", "Tanaris is not the last front of the panel order")
 assert(front.preferredMapID == 1446 and front.mapIDs[1446] and front.mapIDs[71], "Tanaris map ids")
 assert(#front.zones == 10, "Tanaris is a 10-point front")
 assert(front.allianceCapitalId == "tanaris_lost_rigger" and front.hordeCapitalId == "tanaris_thistleshrub")
 local byId = {}
 for _, zone in ipairs(front.zones) do byId[zone.id] = zone end
 assert(byId.tanaris_lost_rigger.isCapital and byId.tanaris_thistleshrub.isCapital, "capitals not flagged")
-assert(not byId.tanaris_watchers.isCapital, "the Valley of the Watchers is no longer a capital")
+assert(not byId.tanaris_watchers and not byId.tanaris_dunemaul, "2.9.0: replaced by Southmoon and Noonshade")
 assert(byId.tanaris_lost_rigger.status == "captured", "the Alliance capital does not start held")
-assert(byId.tanaris_lost_rigger.center[1] == 72.7 and byId.tanaris_lost_rigger.center[2] == 44.9)
-assert(byId.tanaris_thistleshrub.center[1] == 29.5 and byId.tanaris_thistleshrub.center[2] == 66.0)
+assert(byId.tanaris_lost_rigger.center[1] == 72.7 and byId.tanaris_lost_rigger.center[2] == 46.5)
+assert(byId.tanaris_thistleshrub.center[1] == 29.8 and byId.tanaris_thistleshrub.center[2] == 66.8)
 -- Widest front map (6,900 yards): radii 3.5 and 4.5, Ashenvale's circles on the ground.
 local scale = F.CaptureRadiusScale
 for id, zone in pairs(byId) do
@@ -64,17 +63,17 @@ byId.tanaris_lost_rigger.owner = "Alliance"
 assert(Z:IsZoneAttackable(byId.tanaris_waterspring) and Z:IsZoneAttackable(byId.tanaris_southbreak),
     "the two points after the Alliance capital are not attackable")
 assert(not Z:IsZoneAttackable(byId.tanaris_sandsorrow), "a point two steps ahead reads attackable")
-for _, id in ipairs({ "tanaris_waterspring", "tanaris_sandsorrow", "tanaris_noxious_lair", "tanaris_dunemaul" }) do
+for _, id in ipairs({ "tanaris_waterspring", "tanaris_noonshade", "tanaris_sandsorrow", "tanaris_noxious_lair" }) do
     byId[id].owner = "Alliance"
 end
 assert(not Z:IsZoneAttackable(byId.tanaris_thistleshrub), "the Horde capital opens with one route only")
-for _, id in ipairs({ "tanaris_southbreak", "tanaris_gaping_chasm", "tanaris_eastmoon", "tanaris_watchers" }) do
+for _, id in ipairs({ "tanaris_southbreak", "tanaris_gaping_chasm", "tanaris_eastmoon", "tanaris_southmoon" }) do
     byId[id].owner = "Alliance"
 end
 assert(Z:IsZoneAttackable(byId.tanaris_thistleshrub), "the Horde capital stays closed with both routes held")
 local horde = front.prereqs.Horde
 assert(#horde.tanaris_thistleshrub == 0 and #horde.tanaris_lost_rigger == 2, "Horde start and goal")
-assert(horde.tanaris_dunemaul[1] == "tanaris_thistleshrub" and horde.tanaris_watchers[1] == "tanaris_thistleshrub")
+assert(horde.tanaris_noxious_lair[1] == "tanaris_thistleshrub" and horde.tanaris_southmoon[1] == "tanaris_thistleshrub")
 -- The Horde rules are the exact mirror of the Alliance ones.
 local alliance = front.prereqs.Alliance
 for id, needs in pairs(alliance) do
