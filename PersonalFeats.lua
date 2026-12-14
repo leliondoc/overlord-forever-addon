@@ -20,8 +20,8 @@ local FEAT_DEFS = {
       en = { "Front Veteran", "Capture a point on 6 different war fronts." },
       fr = { "Vétéran des fronts", "Capturer un point sur 6 fronts différents." } },
     { id = "fronts_8",      kind = "set",   field = "fronts",    goal = 8,    points = 25, icon = "Interface\\Icons\\Achievement_BG_winAB",
-      en = { "Front Conqueror", "Capture a point on all 8 war fronts." },
-      fr = { "Conquérant des 8 fronts", "Capturer un point sur chacun des 8 fronts." } },
+      en = { "Front Conqueror", "Capture a point on 8 different war fronts." },
+      fr = { "Conquérant des fronts", "Capturer un point sur 8 fronts différents." } },
 
     { id = "nemesis_1",     kind = "count", field = "nemesis",   goal = 1,    points = 10, icon = "Interface\\Icons\\Ability_Rogue_Eviscerate",
       en = { "Bounty Claimed", "Land 1 killing blow on an enemy Nemesis." },

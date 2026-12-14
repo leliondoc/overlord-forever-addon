@@ -89,13 +89,6 @@ function LJ:CreateWindow()
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
     f:SetMovable(true)
-    -- (The panel's Layers OL button lights while this window is open, however it was closed.)
-    local function gridButton()
-        local ui = Overlord.UI
-        if ui and ui.ScheduleActionGridActiveRefresh then ui:ScheduleActionGridActiveRefresh() end
-    end
-    f:SetScript("OnShow", gridButton)
-    f:SetScript("OnHide", gridButton)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(frame) frame:StartMoving() end)
     f:SetScript("OnDragStop", function(frame) frame:StopMovingOrSizing() end)

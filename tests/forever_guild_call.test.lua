@@ -40,11 +40,18 @@ sync.SendAddonChecked = function(_, msg, chatType)
 end
 local warnings = {}
 Overlord.PrintRaidWarning = function(_, text) warnings[#warnings + 1] = text end
-Overlord.PrintNotification = function() end
+local lines = {}
+Overlord.PrintNotification = function(_, text) lines[#lines + 1] = text end
+-- 2.9.0: the chat line (never the raid warning) ends with the links when the caller answers.
+local linked = {}
+Overlord.CallAnswer = {
+    NoteOwnCall = function(_, kind) linked.own = kind end,
+    HornLinks = function(_, kind, sender, place) linked = { kind = kind, sender = sender, place = place } return " LINKS" end,
+}
 
 -- 1. The payload: map id, Overlord point, whole percents.
 local payload = sync:BuildGuildCallPayload()
-assert(payload == "1437:wetlands_menethil_keep:45:62", "unexpected guild call payload: " .. payload)
+assert(payload == "1437:wetlands_menethil_keep:45:62:j", "unexpected guild call payload: " .. payload)
 
 -- 2. One GUILD message, then 10 minutes of cooldown for this guild.
 assert(sync:BroadcastGuildCall(payload) == true, "the guild call was refused")
@@ -99,6 +106,15 @@ assert(#warnings == 1, "a guild call heard on GUILD was not shown")
 assert(warnings[1] == "Starbux Skyfire calls the guild to arms: Menethil Keep, Wetlands (45, 62)!",
     "unexpected warning: " .. tostring(warnings[1]))
 assert(sync:GetGuildCallCooldownRemaining() > 600 - 5, "receiving a call did not start the guild cooldown")
+
+assert(not lines[#lines]:find("LINKS", 1, true), "a horn of an earlier version got links nobody answers")
+OverlordDB.guildCallAt, sync:GetPriv().cgRecvLast = nil, nil
+sync:OnAddonMessage(PREFIX, "CG:1437:wetlands_menethil_keep:45:62:j", "GUILD", "Starbux Skyfire")
+assert(#warnings == 2 and warnings[2] == warnings[1], "the links changed the raid warning")
+assert(lines[#lines]:find("LINKS$"), "no links on the chat line")
+assert(linked.kind == "g" and linked.sender == "Starbux Skyfire" and linked.place.mapID == 1437
+    and linked.place.x == 45 and linked.place.y == 62, "the place of the horn is lost")
+table.remove(warnings)
 
 -- 6. During that cooldown nothing else is shown, the same caller or another.
 sync:OnAddonMessage(PREFIX, "CG:1437::50:50", "GUILD", "Other Member")

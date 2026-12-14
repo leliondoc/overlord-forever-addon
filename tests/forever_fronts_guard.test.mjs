@@ -7,15 +7,15 @@ const toc = readFileSync(new URL("../Overlord.toc", import.meta.url), "utf8");
 const outpost = readFileSync(new URL("../Outpost.lua", import.meta.url), "utf8");
 
 test("Forever fronts: eight Classic map campaigns", () => {
-    assert.match(fronts, /Overlord\.Fronts\.Order = \{"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris"\}/);
+    assert.match(fronts, /Overlord\.Fronts\.Order = \{"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades"\}/);
     // Tanaris: 10 points on the Classic map 1446, Gnome against Goblin, both capitals on
     // the reachable desert floor (nothing on the southern mountains or Land's End Beach).
-    assert.match(fronts, /id = "tanaris",\s+preferredMapID = 1446,/);
-    assert.match(fronts, /Zone\("tanaris_thistleshrub", \{ center = \{29\.5, 66\.0\}, radius = 4\.5,/);
-    assert.match(fronts, /Zone\("tanaris_lost_rigger", \{ center = \{72\.7, 44\.9\}, radius = 4\.5,/);
+    assert.match(fronts, /id = "tanaris",\s+(?:--[^\n]*\n\s+)*layoutRev = 2,\s+preferredMapID = 1446,/);
+    assert.match(fronts, /Zone\("tanaris_thistleshrub", \{ center = \{29\.8, 66\.8\}, radius = 4\.5,/);
+    assert.match(fronts, /Zone\("tanaris_lost_rigger", \{ center = \{72\.7, 46\.5\}, radius = 4\.5,/);
     assert.match(fronts, /Alliance = "GNOME_MALE", Horde = "GOBLIN_MALE"/);
     assert.match(fronts, /tanaris = "Interface\\\\QuestionFrame\\\\Answer-WarBoard-Classic-Tanaris\.blp"/);
-    const tanarisBlock = fronts.slice(fronts.indexOf('    tanaris = {'), fronts.indexOf('Overlord.Fronts.Order'));
+    const tanarisBlock = fronts.slice(fronts.indexOf('    tanaris = {'), fronts.indexOf('    riverglades = {'));
     assert.equal((tanarisBlock.match(/Zone\("tanaris_/g) || []).length, 10);
     assert.doesNotMatch(tanarisBlock, /center = \{5[0-9]\.[0-9], (8[5-9]|9[0-9])\./, "a point sits on the unreachable south");
     assert.match(fronts, /activeFrontId = "arathi"/);
@@ -39,7 +39,7 @@ test("Forever fronts: eight Classic map campaigns", () => {
         "hillsbrad_nethander", "hillsbrad_dun_garok", "hillsbrad_thoradin_gate", "hillsbrad_durnholde"]) {
         assert.ok(fronts.includes(`Zone("${id}"`), `${id} is missing`);
     }
-    const hillsbradBlock = fronts.slice(fronts.indexOf('hillsbrad = {'), fronts.indexOf('Overlord.Fronts.Order'));
+    const hillsbradBlock = fronts.slice(fronts.indexOf('hillsbrad = {'), fronts.indexOf('    riverglades = {'));
     assert.doesNotMatch(hillsbradBlock, /radius = 7\.5/);
     assert.doesNotMatch(fronts, /id = "gilneas"/);
     assert.doesNotMatch(fronts, /id = "southern_barrens"/);
@@ -85,9 +85,9 @@ test("TOC Forever 16001 and CurseForge 1701204", () => {
 });
 
 test("Outposts cover all eight fronts and four open-world sites", () => {
-    assert.match(outpost, /tanaris = \{[\s\S]*?frontId = "tanaris"[\s\S]*?center = \{ 54\.5, 45\.5 \}/);
+    assert.match(outpost, /tanaris = \{[\s\S]*?frontId = "tanaris"[\s\S]*?center = \{ 53\.0, 45\.8 \}/);
     assert.match(outpost, /frontId = "arathi"/);
-    assert.match(outpost, /center = \{ 31[.]1, 60[.]2 \}/);
+    assert.match(outpost, /center = \{ 18[.]5, 67[.]8 \}/);
     assert.match(outpost, /loch_modan = \{[\s\S]*?center = \{ 40\.3, 39\.4 \}/);
     assert.match(outpost, /center = \{ 47\.8, 49\.6 \}/);
     assert.match(outpost, /center = \{ 29\.0, 32\.0 \}/);
@@ -174,9 +174,10 @@ test("Forever panel greys disabled modules", () => {
     // the top left of the panel and from a Layers button of the grid (row 4, left, where
     // Contact was); no LAYER_JUMPER text.
     assert.doesNotMatch(ui, /layerBtn|LAYER_JUMPER/);
-    assert.match(ui, /layersBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(4\)\)/);
-    assert.match(ui, /layersBtn:SetScript\("OnClick", function\(\)\s+local jumper = Overlord\.LayerJumper\s+if jumper and jumper\.Toggle then jumper:Toggle\(\) end/);
-    assert.match(ui, /panelOpen\(zoneListFrame\.layersBtn, nextState\.layers\)/);
+    // 2.9.0: the Layers OL button is gone, the code at the top left still opens the window; the
+    // website took its place and the all-time ranking took the website's.
+    assert.doesNotMatch(ui, /layersBtn/);
+    assert.match(ui, /panelOpen\(zoneListFrame\.lifetimeBtn, nextState\.lifetime\)/);
     assert.match(ui, /shardFrame:SetScript\("OnClick", function\(\)\s+local jumper = Overlord\.LayerJumper\s+if jumper and jumper\.Toggle then jumper:Toggle\(\) end/);
     assert.doesNotMatch(locales, /LAYER_JUMPER/);
     // The author's contact link: no longer a grid button, a button row of the options.
@@ -187,7 +188,7 @@ test("Forever panel greys disabled modules", () => {
     assert.match(readFileSync(new URL("../Core.lua", import.meta.url), "utf8"), /Overlord\.CONTACT_URL = "https:\/\/x\.com\/TromaFR"/);
     assert.match(locales, /L\.CONTACT_BUTTON = "Contact"/);
     // 2.2.1: the website link in place of "Your rank", same link window.
-    assert.match(ui, /websiteBtn:SetPoint\("TOPRIGHT", actionsCard, "TOPRIGHT", -4, gridTop\)/);
+    assert.match(ui, /websiteBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(4\)\)/);
     assert.match(ui, /Overlord\.UI:ShowWebsitePopup\(\)/);
     assert.match(ui, /linkPopupKind == "website" then return Overlord\.WEBSITE_URL/);
     assert.doesNotMatch(ui, /rankBtn/);

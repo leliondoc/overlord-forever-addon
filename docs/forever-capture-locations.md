@@ -95,21 +95,44 @@ Deux routes contournent la colline de Darrow, dont la mine de coins reste neutre
 
 Les deux villes elles-mêmes ([aubergiste d'Austrivage à 51/58](https://wowwiki-archive.fandom.com/wiki/Innkeeper_Anderson), [Tarren Mill vers 60/19](https://classictinker.com/locations/tarren-mill/)) ne sont plus des points de capture : le test couvre les centres, les abords, l'ancien cercle de 2.0 d'Austrivage devenu terrain libre, la mine de Darrow hors du front et le fait que les deux centres-villes restent en dehors. La carte 623 du champ de bataille homonyme est exclue du front de monde ouvert.
 
-## Tanaris (nouveau front)
+## Tanaris (2.6.0, points replacés en 2.9.0)
 
-Carte Classic 1446 (alias 71), 6 900 m de large : la plus grande carte de front, d'où des rayons de 3.5 (points) et 4.5 (capitales), qui donnent sur le terrain la taille des cercles d'Orneval. Points placés sur le terrain du client Forever (parcelles ADT/MCNK de Kalimdor) : chaque cercle entier est en Tanaris. Les huit points de route sont sans eau (MH2O), sur le fond du désert qu'on atteint à pied depuis Gadgetzan. Les deux capitales sont choisies par l'auteur : la crique des Gréements, sur la côte est (environ la moitié du cercle couvre l'eau de la crique), et la vallée des Chardonniers, à l'ouest. Les montagnes et la plage du Bout-du-Monde, au sud, sont hors d'atteinte : rien n'y est posé.
+Carte Classic 1446 (alias 71), 6 900 m de large : la plus grande carte de front, d'où des rayons de 3.5 (points) et 4.5 (capitales). Points placés sur le terrain du client Forever (parcelles ADT/MCNK de Kalimdor) : chaque cercle est en Tanaris, sur un sol qu'on atteint à pied depuis Gadgetzan, au plus près du lieu dont il porte le nom. Les deux capitales sont choisies par l'auteur. En 2.9.0, Cognedunes et Guetteurs laissent la place aux ruines d'Ombre-du-Zénith (au nord) et aux ruines de Sudelune (au sud).
 
-| Objectif | Centre (%) | Repère |
-| --- | --- | --- |
-| `tanaris_lost_rigger` (capitale Alliance) | 72.7, 44.9 | crique des Gréements, côte est, rayon 4.5 |
-| `tanaris_waterspring` | 59.0, 41.0 | champ des Puisatiers |
-| `tanaris_sandsorrow` | 42.0, 29.5 | guet de Tristesable |
-| `tanaris_noxious_lair` | 36.5, 45.5 | sable plat au pied du Repaire nuisible |
-| `tanaris_dunemaul` | 38.5, 57.0 | bord ouest de la base des Cognedunes |
-| `tanaris_southbreak` | 62.0, 58.0 | sable au-dessus du rivage de Brisesud |
-| `tanaris_gaping_chasm` | 55.5, 65.5 | bord nord du Gouffre béant, hors du trou |
-| `tanaris_eastmoon` | 46.5, 63.0 | ruines d'Estelune |
-| `tanaris_watchers` | 36.0, 74.0 | vallée des Guetteurs, devant la porte d'Uldum |
-| `tanaris_thistleshrub` (capitale Horde) | 29.5, 66.0 | cercle de pierres de la vallée des Chardonniers, rayon 4.5 |
+| Objectif | Centre (%) |
+| --- | --- |
+| `tanaris_lost_rigger` (capitale Alliance, rayon 4.5) | 72.7, 46.5 |
+| `tanaris_waterspring` | 61.0, 36.2 |
+| `tanaris_noonshade` | 60.0, 25.0 |
+| `tanaris_sandsorrow` | 40.6, 28.8 |
+| `tanaris_noxious_lair` | 36.2, 45.0 |
+| `tanaris_southbreak` | 62.0, 58.0 |
+| `tanaris_gaping_chasm` | 55.3, 65.8 |
+| `tanaris_eastmoon` | 46.5, 65.2 |
+| `tanaris_southmoon` | 40.6, 72.5 |
+| `tanaris_thistleshrub` (capitale Horde, rayon 4.5) | 29.8, 66.8 |
 
-Deux routes de quatre points contournent le désert Abysséen : nord Gréements -> Puisatiers -> Tristesable -> Repaire nuisible -> Cognedunes -> Chardonniers ; sud Gréements -> Brisesud -> Gouffre béant -> Estelune -> Guetteurs -> Chardonniers. La Horde suit les mêmes routes en sens inverse ; chaque capitale demande le bout des deux routes. Avant-poste : Pilier brisé (54.5, 45.5), au milieu du désert, entre les deux routes. Portraits : Gnome (Alliance) contre Gobelin (Horde). Positions non relevées en jeu : à confirmer sur place.
+Route nord : Gréements -> Puisatiers -> Noonshade -> Tristesable -> Repaire nuisible -> Chardonniers. Route sud : Gréements -> Brisesud -> Gouffre béant -> Estelune -> Sudelune -> Chardonniers. La Horde suit les mêmes routes en sens inverse. Avant-poste : dans les ruines du Pilier brisé (53.0, 45.8). Positions non relevées en jeu : à confirmer sur place.
+
+## Arathi redessinée (2.9.0)
+
+Mêmes dix identifiants, mêmes centres. La capitale de l'Alliance est le Refuge de l'Ornière (`refuge`, rayon 5) ; Stromgarde devient un point comme les autres. Route ouest : Refuge -> Stromgarde -> mur de Thoradin -> Argorok -> ferme de Dabyrie -> Trépas-d'Orgrim. Route sud : Refuge -> viaduc de Thandol -> crique de Faldir -> Witherbark -> Go'Shek -> Trépas-d'Orgrim. Avant-poste : la tour au sud-ouest de Stromgarde (18.5, 67.8). `layoutRev = 2` change la marque des captures du front et la signature de carte ; l'état sauvegardé de l'ancien front est effacé une fois.
+
+## Rives Claires (2.9.0, neuvième front)
+
+Carte 2548 (zone propre à Forever). Points placés sur le terrain du client, atteignables à pied ; rayons 3.5 et 4.5.
+
+| Objectif | Centre (%) |
+| --- | --- |
+| `riverglades_farholde` (capitale Alliance, rayon 4.5) | 64.6, 82.2 |
+| `riverglades_meadowsbrook` | 44.9, 80.6 |
+| `riverglades_twilight_shroud` | 29.0, 45.0 |
+| `riverglades_kroldok` | 47.9, 32.6 |
+| `riverglades_sunnyglade` | 48.4, 48.9 |
+| `riverglades_terral_watch` | 60.2, 63.0 |
+| `riverglades_windstead` | 79.2, 33.8 |
+| `riverglades_bolderok` | 64.5, 16.6 |
+| `riverglades_tower` | 65.0, 42.6 |
+| `riverglades_rogmar` (capitale Horde, rayon 4.5) | 59.0, 46.4 |
+
+Avant-poste : camp de bûcherons de Turner (39.8, 63.8). Aucune image de la zone dans le client : celle de la Marche de l'Ouest la remplace. Positions non relevées en jeu ; le fort d'ogres de Krol'dok est à vérifier en premier.

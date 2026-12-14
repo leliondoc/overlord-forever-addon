@@ -23,6 +23,8 @@ local function reset()
     OverlordDB.arena = nil
     AR._fold, AR.ask, AR.tried, AR.caughtUpAt, AR.answered, AR.answerBudget = nil, nil, nil, nil, nil, nil
     AR.bgAt, AR.roundBackground, AR.retryPending, AR.noPeerAt = nil, nil, nil, nil
+    AR.walkedOnce, AR.walkAt, AR.late, AR.friendTurn = nil, nil, nil, nil
+    AR.richer, AR.backAt = nil, nil
     AR:Store()
 end
 local function know(name, guild, faction)
@@ -102,6 +104,37 @@ assert(AR:AddRow(server - 5, "Alliance", "Ivy Iota", "Real Guild", "content"), "
 local ivy
 for _, row in ipairs(board().believed) do if row.capturer == "Ivy Iota" then ivy = row.guild end end
 assert(ivy == "Real Guild", "the real capture is not believed: " .. tostring(ivy))
+-- The capturer has left his guild since: a neighbour's board still brings his captures, in any order
+-- the same board; not over a capture the ranking confirms, not for more than three guilds.
+do
+    local function moved(order)
+        reset()
+        know("Mia Moved", "New Guild") know("Nat Near", "Guild Near")
+        local rows = {
+            { server - 5000, "Mia Moved", "Old Guild" }, { server - 4000, "Mia Moved", "Old Guild" },
+            { server - 4060, "Nat Near", "Guild Near" }, { server - 3000, "Mia Moved", "New Guild" },
+            { server - 4940, "Mia Moved", "Old Guild" },
+        }
+        for _, i in ipairs(order) do AR:AddRow(rows[i][1], "Alliance", rows[i][2], rows[i][3], "page") end
+        AR._fold = nil
+        local n, sum = AR:Digest()
+        return boardText(board()) .. n .. ":" .. sum, n
+    end
+    local one, n = moved({ 1, 2, 3, 4 })
+    assert(n == 3 and one == moved({ 4, 3, 2, 1 }) and one == moved({ 2, 4, 1, 3 }), "captures of before a guild change: " .. n)
+    assert(select(2, moved({ 1, 5 })) == 1, "two captures within the spacing")
+    reset()
+    know("Mia Moved", "New Guild")
+    assert(AR:AddRow(server - 5000, "Alliance", "Mia Moved", "Old Guild", "content") and AR:Digest() == 0, "believed live")
+    assert(AR:AddRow(server - 5000, "Alliance", "Mia Moved", "Old Guild", "page") and AR:Digest() == 1, "a waiting row stayed out")
+    for i = 1, 5 do AR:AddRow(server - 5000 + i * 300, "Alliance", "Mia Moved", "Guild " .. string.char(64 + i), "page") end
+    assert(AR:Digest() == 3, "a capturer of any number of guilds: " .. AR:Digest())
+    know("Mia Moved", "Old Guild")
+    AR._fold = nil; AR:Digest()
+    for _, row in pairs(OverlordDB.arena[POOL].rows) do assert(not (row.moved and row.guild == "Old Guild"), "confirmed, still marked moved") end
+    know("Mia Moved", "New Guild")
+    reset()
+end
 -- Bad rows: future, before the week, bad side, not a character name, guild needing cleaning.
 assert(not AR:AddRow(server + 120, "Alliance", "Cara Delta", "Guild Four", "own"), "a future capture was taken")
 assert(not AR:AddRow(campaign - 3 * 86400, "Alliance", "Cara Delta", "Guild Four", "own"), "last week's capture was taken")
@@ -218,6 +251,44 @@ do
     assert(dropped == 1, "a flood of arena announces from one sender went through: " .. dropped)
 end
 
+-- 2a. No kill this week, so no guild in the ranking: the all-time board, each player's own word, is
+-- enough to believe a capture passed on, bounded as the author's word; it never pushes a row out.
+reset()
+do
+    local guilds = { ["Kim Lambda"] = { "Guild Eleven", "Horde" } }
+    local savedLifetime = Overlord.Lifetime
+    Overlord.Lifetime = { Guild = function(_, name) local g = guilds[name]; if g then return g[1], g[2] end return "", nil end }
+    local function count(guild)
+        local n = 0
+        for _, row in ipairs(board().believed) do if row.guild == guild then n = n + 1 end end
+        return n
+    end
+    AR:AddRow(server - 900, "Horde", "Kim Lambda", "Guild Eleven", "content")
+    assert(count("Guild Eleven") == 1, "a capture by a player with no kill this week stays off the board")
+    assert(AR:Store().rows[(server - 900) .. "|kim lambda|guild eleven"].authorOnly, "an all-time guild counts as proof")
+    AR:AddRow(server - 800, "Horde", "Kim Lambda", "Guild Eleven", "content")
+    assert(count("Guild Eleven") == 1, "two captures inside the spacing were believed on that word")
+    AR:AddRow(server - 300, "Horde", "Kim Lambda", "Guild Twelve", "content")
+    assert(count("Guild Twelve") == 0, "a guild the all-time board does not name was believed")
+    AR:AddRow(server - 200, "Alliance", "Kim Lambda", "Guild Eleven", "content")
+    assert(count("Guild Eleven") == 1, "a capture of the other side was believed")
+    -- Known later only: the waiting row is believed then, in the order of the dates.
+    AR:AddRow(server - 5000, "Horde", "Lea Mu", "Guild Thirteen", "content")
+    AR:AddRow(server - 4900, "Horde", "Lea Mu", "Guild Thirteen", "content")
+    assert(count("Guild Thirteen") == 0)
+    guilds["Lea Mu"] = { "Guild Thirteen", "Horde" }
+    assert(count("Guild Thirteen") == 1 and AR:Store().rows[(server - 5000) .. "|lea mu|guild thirteen"].trusted,
+        "a waiting capture was not judged again once the all-time board knew him")
+    local savedMax = AR.ROWS_MAX
+    AR.ROWS_MAX = AR:Store().n
+    for _, row in pairs(AR:Store().rows) do row.trusted = true end
+    assert(not AR:AddRow(server - 2, "Horde", "Kim Lambda", "Guild Eleven", "content"),
+        "a capture believed on that word pushed another out of a full ledger")
+    AR.ROWS_MAX, Overlord.Lifetime = savedMax, savedLifetime
+end
+-- A whole week of captures, one every five minutes, fits.
+assert(AR.ROWS_MAX * AR.HOLD_SEC >= 7 * 86400 - 5 * 3600, "a week of captures does not fit in the ledger")
+
 -- 2b. An author's word alone (his guild unknown): believed once per spacing, for one guild.
 reset()
 local function believedOf(name)
@@ -253,7 +324,7 @@ do
     net.context = nil
     AR:OnReceive("AQ", ask, "Contextless Asker", "BETA")
     assert(sent == 0, "an ask without a relay context was answered")
-    net.context = { hops = 0 }
+    net.context = { hops = 0, targeted = true }
     AR:OnReceive("AQ", ask, "Direct Asker", "BETA")
     assert(sent == 1, "a direct neighbour's catch-up ask was refused")
     net.Send, net.context = savedSend, savedContext
@@ -370,11 +441,71 @@ do
     assert(AR.ask == nil and AR.tried == nil, "a round went on after an equal ledger")
     net.GetDirectPeers = peersFn
 end
+-- A page that comes after its time is read all the same; a walk cut short is no walk done.
+do
+    local savedAfter, later = C_Timer.After, {}
+    C_Timer.After = function(delay, fn) later[#later + 1] = { delay = delay, fn = fn } end
+    reset(); AR.walked = nil
+    assert(AR:CatchUp(true))
+    AR:OnAnswer(answer, "Peer One")
+    assert(AR.ask and AR.ask.page == 2)
+    later, clock = { later[#later] }, clock + AR.ASK_TIMEOUT
+    later[1].fn()
+    assert(AR.ask == nil and not AR.walkedOnce and clock - AR.caughtUpAt == AR.CATCHUP_EVERY - AR.RETRY_GAP,
+        "a walk cut at its second page waits ten minutes, or counts as done")
+    local had = OverlordDB.arena[POOL].n
+    know("Late Comer", "Guild Late")
+    AR:OnAnswer(string.format("1:%s:%d:2:2:30:1:%d,A,Late Comer,Guild Late", POOL, campaign, server - 95000), "Peer One")
+    assert(OverlordDB.arena[POOL].n == had + 1 and AR.ask == nil, "a page that came late was thrown away")
+    clock = clock + AR.RETRY_GAP
+    assert(AR:CatchUp(false, true) and not AR.roundBackground, "the cut walk is not begun again by the clock")
+    -- A background round whose first page teaches nothing while the ledgers differ reads the others,
+    -- once for that ledger, an hour apart.
+    AR.walkedOnce, AR.ask, AR.tried, AR.walked, AR.walkAt, AR.bgAt = true, nil, nil, nil, nil, nil
+    AR.caughtUpAt = clock - 2 * AR.CATCHUP_EVERY
+    assert(AR:CatchUp(false, true) and AR.roundBackground)
+    AR:OnAnswer(answer, "Peer One")
+    assert(AR.ask and AR.ask.page == 2, "an older capture missing is never asked for in the background")
+    AR:OnAnswer(string.format("1:%s:%d:2:2:%s:%s:", POOL, campaign, theirN, theirSum), "Peer One")
+    AR.caughtUpAt, AR.bgAt = clock - 2 * AR.CATCHUP_EVERY, nil
+    assert(AR:CatchUp(false, true) and AR.roundBackground)
+    AR:OnAnswer(answer, "Peer One")
+    assert(AR.ask == nil, "the same ledger is walked again at every round")
+    C_Timer.After = savedAfter
+    -- A neighbour who asks with more rows than ours is asked in turn, at the next tick, once.
+    reset(); AR.walked, AR.dull = nil, nil
+    sends, AR.walkedOnce, AR.bgAt, AR.caughtUpAt = {}, true, clock, clock
+    AR:OnAsk(string.format("1:%s:%d:4:77:1", POOL, campaign), "Rich Asker")
+    assert(AR:PullTick() and sends[#sends].kind == "AQ" and sends[#sends].target == "Rich Asker", "a neighbour holding more was not asked")
+    AR:OnAnswer(string.format("1:%s:%d:1:1:4:77:%d,A,Late Comer,Guild Late", POOL, campaign, server - 95000), "Rich Asker")
+    assert(OverlordDB.arena[POOL].n == 1 and not AR.ask)
+    clock = clock + 30
+    AR:OnAsk(string.format("1:%s:%d:4:77:1", POOL, campaign), "Rich Asker")
+    assert(not AR:PullTick(), "asked back twice within two minutes")
+    clock = clock + AR.ASK_BACK_GAP
+    AR:OnAsk(string.format("1:%s:%d:0:0:1", POOL, campaign), "Poor Asker")
+    assert(not AR.richer, "a neighbour holding less was asked back")
+    -- The friend of the other faction: every other ask.
+    reset()
+    local peersFn, savedRoutes, savedSide = net.GetDirectPeers, net.peers, Overlord.SideBoards
+    local names, hits = { "Over There" }, 0
+    for i = 1, 20 do names[#names + 1] = "Same " .. string.char(64 + i) .. "ide" end
+    net.GetDirectPeers = function() return names end
+    net.peers = { ["over there"] = { bnet = 1 }, ["same aide"] = { bnet = 2 } }
+    Overlord.SideBoards = { OtherSide = function(name) return name == "Over There" end }
+    for _ = 1, 20 do
+        AR.ask, AR.tried = nil, nil
+        assert(AR:CatchUp(true))
+        if AR.ask.peer == "Over There" then hits = hits + 1 end
+    end
+    assert(hits >= 10, "the friend of the other faction was asked " .. hits .. " times in 20")
+    net.GetDirectPeers, net.peers, Overlord.SideBoards = peersFn, savedRoutes, savedSide
+end
 -- 2.8.2: a background round (the PULL_TICK clock) reads the first page only: no page 2 asked,
 -- the round ends; a board open during it walks on.
 reset(); AR.walked = nil
 -- (Before any walk this session the background clock walks: here one ran long ago.)
-AR.caughtUpAt = clock - 2 * AR.CATCHUP_EVERY
+AR.caughtUpAt, AR.walkedOnce = clock - 2 * AR.CATCHUP_EVERY, true
 assert(AR:CatchUp(true, true) and AR.roundBackground, "no background round")
 asked = #sends
 AR:OnAnswer(answer, "Peer One")
@@ -580,7 +711,7 @@ assert(#lines == 4, "an arena change was told to a guild not concerned")
 local function read(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
 assert(read("Overlord.toc"):find("\nArena%.lua\r?\n"), "Arena.lua is not loaded")
 local relay = read("SyncRelay.lua")
-assert(relay:find("GX GD GM AC AQ AL\"", 1, true) and relay:find("GR CR AQ AL\"", 1, true),
+assert(relay:find("GX GD GM AC AQ AL BC SQ SL\"", 1, true) and relay:find("GR CR AQ AL SQ SL\"", 1, true),
     "the relay does not carry the arena kinds (AQ/AL point to point)")
 assert(read("Sync.lua"):find('msgType == "AC" or msgType == "AQ" or msgType == "AL"', 1, true), "no dispatch to the arena")
 -- The guild lane never carries the arena (it would take the captures' rank and share there).

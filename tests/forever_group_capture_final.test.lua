@@ -140,7 +140,7 @@ assert(own.owner == "Horde" and own.status ~= "in_progress" and own.capturedTime
 -- player completes first. His final is a capture like any other.
 local neutral = zoneOf("faldir")
 neutral.owner, neutral.status, neutral.capturedTime, neutral.updatedAt = nil, "locked", nil, 0
-set("stromgarde", "Alliance", T0 - 40000)
+set("refuge", "Alliance", T0 - 40000)
 advance(60)
 progress("faldir", "H", "Horde Alpha", "wA4", "Player-1-0000AAAA", 5)
 advance(100)
@@ -223,25 +223,25 @@ end
 -- used for the other faction (it would also close the real capturer's wave). The
 -- assault stays shown and its real final is then taken.
 do
-    set("refuge", "Alliance", T0 - 40000)
-    local point = zoneOf("refuge")
+    set("stromgarde", "Alliance", T0 - 40000)
+    local point = zoneOf("stromgarde")
     advance(60)
-    progress("refuge", "H", "Horde Delta", "wD4", "Player-1-0000DDDD", 5)
+    progress("stromgarde", "H", "Horde Delta", "wD4", "Player-1-0000DDDD", 5)
     local lease = point._remoteCaptureLease
     assert(point.status == "in_progress" and lease, "fixture: the Horde assault is not followed")
     advance(3)
-    finalC("refuge", "Alliance", "Mallory Forger", "wM", "Player-1-0000FFFF")
+    finalC("stromgarde", "Alliance", "Mallory Forger", "wM", "Player-1-0000FFFF")
     assert(point.status == "in_progress" and point._remoteCaptureLease == lease,
         "a final for the faction already holding the point cancelled the assault")
-    finalC("refuge", "Alliance", "Horde Delta", "wD4", "Player-1-0000DDDD")
+    finalC("stromgarde", "Alliance", "Horde Delta", "wD4", "Player-1-0000DDDD")
     assert(point.status == "in_progress" and point._remoteCaptureLease == lease,
         "the followed wave's name used for the other faction cancelled the assault")
-    finalZS("refuge", "A", "Horde Delta", "wD4", "Player-1-0000DDDD")
+    finalZS("stromgarde", "A", "Horde Delta", "wD4", "Player-1-0000DDDD")
     assert(point.status == "in_progress" and point._remoteCaptureLease == lease,
         "the same forged final as a state message cancelled the assault")
     advance(115)
     local hordeAt = wall
-    finalC("refuge", "Horde", "Horde Delta", "wD4", "Player-1-0000DDDD")
+    finalC("stromgarde", "Horde", "Horde Delta", "wD4", "Player-1-0000DDDD")
     assert(point.owner == "Horde" and point.status == "captured" and point.capturedTime == hordeAt,
         "the real capture was refused after a forged final: " .. tostring(point.owner) .. "/" .. tostring(point.status))
 end
@@ -295,10 +295,10 @@ do
     assert(point.owner == "Horde" and point.status == "captured" and point.capturedTime == takenAt,
         "fixture: the final heard before the last tick was not taken: " .. tostring(point.status))
     -- The tick first, then the final: the same capture.
-    point = assault("refuge", "Horde Victor", "wV1", "Player-1-0000F0A3")
+    point = assault("stromgarde", "Horde Victor", "wV1", "Player-1-0000F0A3")
     takenAt = wall - 1
-    progress("refuge", "H", "Horde Victor", "wV1", "Player-1-0000F0A3", 105)
-    finalC("refuge", "Horde", "Horde Zulu", "wZ1", "Player-1-0000F0A4", takenAt)
+    progress("stromgarde", "H", "Horde Victor", "wV1", "Player-1-0000F0A3", 105)
+    finalC("stromgarde", "Horde", "Horde Zulu", "wZ1", "Player-1-0000F0A4", takenAt)
     assert(point.owner == "Horde" and point.status == "captured" and point.capturedTime == takenAt
         and not point._remoteCaptureLease,
         "on another front, a final dated before the followed player's last tick was refused: "

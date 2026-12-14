@@ -1,4 +1,4 @@
--- Names for the Forever Redridge, Hillsbrad and Tanaris fronts.
+-- Names for the Forever Redridge, Hillsbrad, Tanaris and Riverglades fronts.
 local L = Overlord.L
 local locale = GetLocale() or "enUS"
 local names = {
@@ -68,44 +68,81 @@ for index, id in ipairs({ "hillsbrad_western_strand", "hillsbrad_internment_camp
     L.ZONE_NAMES[id] = h[index + 8]
 end
 L.OUTPOST_HILLSBRAD_NAME = h[8]
--- { zone, Valley of the Watchers, Lost Rigger Cove, Thistleshrub Valley, Dunemaul Compound,
---   The Noxious Lair, Sandsorrow Watch, Eastmoon Ruins, The Gaping Chasm, Southbreak Shore,
---   Waterspring Field, outpost (Broken Pillar) }
--- Place names as the game writes them: frFR from the Forever client's AreaTable, enUS, deDE
--- and esES from the Retail client (same area ids); ruRU, ptBR and zhCN not read from a client.
+-- { zone, Lost Rigger Cove, Thistleshrub Valley, Waterspring Field, Noonshade Ruins,
+--   Sandsorrow Watch, The Noxious Lair, Southbreak Shore, The Gaping Chasm, Eastmoon Ruins,
+--   Southmoon Ruins, outpost (Broken Pillar) }
+-- Place names as the Forever client writes them (its AreaTable, in every language).
 local tanarisNames = {
-    enUS = { "Tanaris", "Valley of the Watchers", "Lost Rigger Cove", "Thistleshrub Valley",
-        "Dunemaul Compound", "The Noxious Lair", "Sandsorrow Watch", "Eastmoon Ruins",
-        "The Gaping Chasm", "Southbreak Shore", "Waterspring Field", "Broken Pillar" },
-    frFR = { "Tanaris", "Vallée des guetteurs", "Crique des Gréements", "Vallée des Chardonniers",
-        "Base des Cognedunes", "Le Repaire nuisible", "Guet de Tristesable", "Ruines d'Estelune",
-        "Le Gouffre béant", "Rivage de Brisesud", "Champ des puisatiers", "Pilier brisé" },
-    esES = { "Tanaris", "Valle de los Vigías", "Cala del Aparejo Perdido", "Valle Cardizal",
-        "Base Machacaduna", "La Guarida Ponzoñosa", "Vigía Penas de Arena", "Ruinas de Lunaeste",
-        "Sima Abierta", "Tierras del Sur", "Campo del Manantial", "Pilar Partido" },
-    deDE = { "Tanaris", "Tal der Behüter", "Mast- und Schotbucht", "Disteltal",
-        "Truppenlager der Dünenbrecher", "Der Giftige Unterschlupf", "Sandmarterwache", "Ostmondruinen",
-        "Die Klaffende Schlucht", "Südbrandung", "Wasserfeld", "Zerbrochene Säule" },
-    ruRU = { "Танарис", "Долина Стражей", "Бухта Потерянной Оснастки", "Долина Чертополоха",
-        "Лагерь Дюнных Громил", "Ядовитое логово", "Застава Скорбных Песков", "Руины Восточной Луны",
-        "Зияющая расселина", "Южный берег", "Поле Родников", "Сломанная колонна" },
-    ptBR = { "Tanaris", "Vale dos Vigias", "Enseada do Cordame Perdido", "Vale do Cardo",
-        "Complexo Malhaduna", "Covil Nocivo", "Vigia Mágoa de Areia", "Ruínas da Lua Leste",
-        "Abismo Escancarado", "Costa Quebra-sul", "Campo da Nascente", "Pilar Quebrado" },
-    zhCN = { "塔纳利斯", "守望者山谷", "落帆海湾", "蓟草谷",
-        "沙槌营地", "毒性巢穴", "沙痛哨岗", "东月废墟",
-        "大裂口", "南浪海岸", "泉水平原", "断柱" },
+    enUS = { "Tanaris", "Lost Rigger Cove", "Thistleshrub Valley", "Waterspring Field",
+        "Noonshade Ruins", "Sandsorrow Watch", "The Noxious Lair", "Southbreak Shore",
+        "The Gaping Chasm", "Eastmoon Ruins", "Southmoon Ruins", "Broken Pillar" },
+    frFR = { "Tanaris", "Crique des Gréements", "Vallée des Chardonniers", "Champ des puisatiers",
+        "Ruines d'Ombre-du-Zénith", "Guet de Tristesable", "Le Repaire nuisible", "Rivage de Brisesud",
+        "Le Gouffre béant", "Ruines d'Estelune", "Ruines de Sudelune", "Pilier brisé" },
+    esES = { "Tanaris", "Cala del Aparejo Perdido", "Valle Cardizal", "Campo del Manantial",
+        "Ruinas Sombrasol", "Vigía Penas de Arena", "La Guarida Ponzoñosa", "Tierras del Sur",
+        "Sima Abierta", "Ruinas de Lunaeste", "Ruinas de Lunasur", "Pilar Partido" },
+    deDE = { "Tanaris", "Lost-Rigger-Bucht", "Disteltal", "Waterspring-Feld", "Noonshade-Ruinen",
+        "Sandsorrow-Wache", "Der Giftige Unterschlupf", "Southbreak Shore", "Die Klaffende Schlucht",
+        "Eastmoon-Ruinen", "Southmoon-Ruinen", "Zerbrochene Säule" },
+    ruRU = { "Танарис", "Бухта Сорванных Парусов", "Долина Кактусов", "Родниковое поле",
+        "Руины Полуденной Тени", "Застава Скорбных Песков", "Ядовитый улей", "Берег за Южной грядой",
+        "Зияющая бездна", "Руины Восточной Луны", "Руины Южной Луны", "Разбитая Колонна" },
+    ptBR = { "Tanaris", "Enseada do Armador Perdido", "Vale Moitagulhas", "Campo das Minas d'Água",
+        "Ruínas da Sombrassolar", "Posto Silitriste", "Covil Nóxio", "Costa Quebra-sul",
+        "Fenda Hazzali", "Ruínas de Lunaleste", "Ruínas de Lunassul", "Pilar Partido" },
+    zhCN = { "塔纳利斯", "落帆海湾", "灌木谷", "清泉平原", "热影废墟", "流沙岗哨", "腐化之巢", "塔纳利斯南海", "大裂口", "东月废墟", "南月废墟",
+        "破碎石柱" },
 }
 tanarisNames.esMX = tanarisNames.esES
 local tn = tanarisNames[locale] or tanarisNames.enUS
 L.FRONT_TANARIS_NAME = tn[1]
 L.FRONT_TANARIS_DROPDOWN = tn[1]
-for index, id in ipairs({ "tanaris_watchers", "tanaris_lost_rigger", "tanaris_thistleshrub",
-    "tanaris_dunemaul", "tanaris_noxious_lair", "tanaris_sandsorrow", "tanaris_eastmoon",
-    "tanaris_gaping_chasm", "tanaris_southbreak", "tanaris_waterspring" }) do
+for index, id in ipairs({ "tanaris_lost_rigger", "tanaris_thistleshrub", "tanaris_waterspring",
+    "tanaris_noonshade", "tanaris_sandsorrow", "tanaris_noxious_lair",
+    "tanaris_southbreak", "tanaris_gaping_chasm", "tanaris_eastmoon",
+    "tanaris_southmoon" }) do
     L.ZONE_NAMES[id] = tn[index + 1]
 end
 L.OUTPOST_TANARIS_NAME = tn[12]
+-- Riverglades: { zone, Farholde Keep, Rog'mar, Meadowsbrook, Twilight's Shroud, Krol'dok
+--   Stronghold, Sunnyglade, Terral's Watch, Windstead, Bolder'ok, the tower on the road near
+--   Rog'mar (Overlord's own name), outpost (Turner's Logging Camp) }. Client AreaTable names.
+local rivergladesNames = {
+    enUS = { "Riverglades", "Farholde Keep", "Rog'mar", "Meadowsbrook", "Twilight's Shroud",
+        "Krol'dok Stronghold", "Sunnyglade", "Terral's Watch", "Windstead", "Bolder'ok",
+        "Riverglades Tower", "Turner's Logging Camp" },
+    frFR = { "Rives Claires", "Donjon de Fort-Lointain", "Rog'mar", "Ruissepré",
+        "Suaire du Crépuscule", "Bastion Krol'dok", "Clairsoleil", "Guet de Terral", "Venteuse",
+        "Bolder'ok", "Tour des Rives Claires", "Camp de bûcherons de Turner" },
+    esES = { "Clarofluvial", "Castillo de Farholde", "Rog'mar", "Campoarroyo", "Sudario Crepuscular",
+        "Bastión Krol'dok", "Clarosol", "Avanzada de Terral", "Finca del Viento", "Bolder'ok",
+        "Torre de Clarofluvial", "Aserradero de Turner" },
+    esMX = { "Claros del Río", "Fortaleza de Farholde", "Rog'mar", "Arroyo del Prado",
+        "Sudario Crepuscular", "Bastión de Krol'dok", "Claro Soleado", "Avanzada de Terral",
+        "Hacienda Ventosa", "Pedreg'ok", "Torre de Claros del Río", "Aserradero de Turner" },
+    deDE = { "Flusslande", "Burg Farholde", "Rog'mar", "Wiesenbach", "Zwielichtschleier",
+        "Feste Krol'dok", "Sonnengrund", "Terrals Wacht", "Windhof", "Bolder'ok",
+        "Turm der Flusslande", "Turners Holzfällerlager" },
+    ruRU = { "Лесоречье", "Крепость Фархолд", "Рог'мар", "Ручьевина", "Сумеречный покров",
+        "Крепость Крол'док", "Светогладь", "Дозор Террала", "Ветроземье", "Болдер'ок",
+        "Башня Лесоречья", "Лесопилка Тернера" },
+    ptBR = { "Sendas do Rio", "Bastilha de Ermoforte", "Rog'mar", "Arroio dos Prados",
+        "Mortalha do Crepúsculo", "Fortaleza de Krol'Dok", "Solclaro", "Mirante de Terral",
+        "Posto do Vento", "Bolder'ok", "Torre das Sendas do Rio", "Madeireira dos Turner" },
+    zhCN = { "河林", "法霍德要塞", "洛格玛", "草甸溪", "暮光之帷", "克罗多克要塞", "阳光林地", "泰拉尔之望", "迎风庄园", "博尔德罗克", "河林之塔",
+        "特纳的伐木场" },
+}
+local rg = rivergladesNames[locale] or rivergladesNames.enUS
+L.FRONT_RIVERGLADES_NAME = rg[1]
+L.FRONT_RIVERGLADES_DROPDOWN = rg[1]
+for index, id in ipairs({ "riverglades_farholde", "riverglades_rogmar", "riverglades_meadowsbrook",
+    "riverglades_twilight_shroud", "riverglades_kroldok", "riverglades_sunnyglade",
+    "riverglades_terral_watch", "riverglades_windstead", "riverglades_bolderok",
+    "riverglades_tower" }) do
+    L.ZONE_NAMES[id] = rg[index + 1]
+end
+L.OUTPOST_RIVERGLADES_NAME = rg[12]
 L.FRONT_REDRIDGE_NAME = n[1]
 L.FRONT_REDRIDGE_DROPDOWN = n[1]
 L.OUTPOST_REDRIDGE_NAME = n[10]

@@ -139,11 +139,9 @@ Overlord.OutpostSites = {
         mapID = 1417,
         mapIDs = { [14] = true, [1417] = true },
         mapNameNeedles = { "arathi" },
-        -- Tour de Sage (Sage = pseudo de joueur). 1.7.1 : quitte le manoir de Northfold
-        -- (33.3, 27.8, coin nord-ouest plein de mobs du Syndicat) pour les abords est de
-        -- Stromgarde, comme sur Retail (point choisi en jeu par l'auteur), hors du cercle de
-        -- la capitale. Identifiants inchanges.
-        center = { 31.1, 60.2 },
+        -- Tour de Sage (Sage = pseudo de joueur) : a la tour du sud-ouest de Stromgarde, comme
+        -- sur Retail (position du batiment lue dans le client). Identifiants inchanges.
+        center = { 18.5, 67.8 },
         halfSize = 1.35,
     },
     loch_modan = {
@@ -230,9 +228,23 @@ Overlord.OutpostSites = {
         mapIDs = { [71] = true, [1446] = true },
         regionalMapIDs = { [12] = true, [1414] = true },
         mapNameNeedles = { "tanaris", "Танарис", "塔纳利斯" },
-        -- Pilier brisé, au milieu du désert Abysséen : entre les deux routes de capture,
-        -- sol plat et sec (terrain du client), à pied depuis Gadgetzan.
-        center = { 54.5, 45.5 },
+        -- Dans les ruines du Pilier brisé (position du batiment lue dans le client), au
+        -- milieu du désert Abysséen : entre les deux routes de capture.
+        center = { 53.0, 45.8 },
+        halfSize = 1.35,
+    },
+    riverglades = {
+        id = "riverglades_outpost",
+        siteKey = "riverglades",
+        displayNameKey = "OUTPOST_RIVERGLADES_NAME",
+        frontId = "riverglades",
+        mapID = 2548,
+        mapIDs = { [2548] = true },
+        mapNameNeedles = { "riverglades", "rives claires", "clarofluvial", "claros del río",
+            "flusslande", "Лесоречье", "sendas do rio", "河林" },
+        -- Camp de bucherons de Turner, rive ouest du fleuve : entre Farholde et Rog'mar, a
+        -- l'ecart des deux capitales et de tout point de capture.
+        center = { 39.8, 63.8 },
         halfSize = 1.35,
     },
 }

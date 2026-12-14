@@ -101,16 +101,28 @@ local anchors = {
     {"hillsbrad_durnholde", 75.8, 44.5}, -- the road up to Durnholde Keep's gate
     -- Tanaris: placed on the Classic map 1446 from the client's terrain (subzone areas,
     -- dry desert floor reached on foot from Gadgetzan); see docs/forever-capture-locations.md.
-    {"tanaris_watchers", 36.0, 74.0}, -- Valley of the Watchers, before the gate of Uldum
-    {"tanaris_thistleshrub", 29.5, 66.0}, -- Thistleshrub Valley
-    {"tanaris_dunemaul", 38.5, 57.0}, -- west edge of Dunemaul Compound
-    {"tanaris_noxious_lair", 36.5, 45.5}, -- flat sand below the Noxious Lair
-    {"tanaris_sandsorrow", 42.0, 29.5}, -- Sandsorrow Watch
-    {"tanaris_eastmoon", 46.5, 63.0}, -- Eastmoon Ruins
-    {"tanaris_gaping_chasm", 55.5, 65.5}, -- north rim of the Gaping Chasm
+    {"tanaris_thistleshrub", 29.8, 66.8}, -- Thistleshrub Valley
+    {"tanaris_noxious_lair", 36.0, 45.0}, -- between the two mouths of the hive
+    {"tanaris_sandsorrow", 40.4, 28.6}, -- huts of Sandsorrow Watch
+    {"tanaris_noonshade", 59.9, 23.5}, -- building of Noonshade Ruins
+    {"tanaris_waterspring", 61.0, 36.2}, -- Waterspring Field
+    {"tanaris_lost_rigger", 72.9, 45.9}, -- a hut of Lost Rigger Cove
     {"tanaris_southbreak", 62.0, 58.0}, -- sand above Southbreak Shore
-    {"tanaris_waterspring", 59.0, 41.0}, -- Waterspring Field
-    {"tanaris_lost_rigger", 72.7, 44.9}, -- Lost Rigger Cove, east coast
+    {"tanaris_gaping_chasm", 55.3, 65.8}, -- north rim of the Gaping Chasm
+    {"tanaris_eastmoon", 46.4, 65.4}, -- building of Eastmoon Ruins
+    {"tanaris_southmoon", 40.5, 72.5}, -- building of Southmoon Ruins
+    -- Riverglades (map 2548): buildings of the client's map and quest givers.
+    {"riverglades_farholde", 64.4, 82.0}, -- Alphonse Dumas
+    {"riverglades_farholde", 66.2, 83.2}, -- Melanie Sable
+    {"riverglades_meadowsbrook", 45.5, 82.1}, -- a barn of the ranch
+    {"riverglades_twilight_shroud", 29.2, 44.7}, -- tent of the camp
+    {"riverglades_kroldok", 48.4, 30.9}, -- ogre hut
+    {"riverglades_sunnyglade", 48.4, 48.9}, -- house of the village
+    {"riverglades_terral_watch", 59.7, 64.5}, -- the tower
+    {"riverglades_windstead", 79.6, 33.1}, -- the stable
+    {"riverglades_bolderok", 64.5, 14.9}, -- the ogre hall
+    {"riverglades_tower", 64.6, 42.5}, -- the tower
+    {"riverglades_rogmar", 59.4, 45.5}, -- Krom'rosh
 }
 local seen = {}
 for _, a in ipairs(anchors) do
@@ -167,14 +179,26 @@ for _, sample in ipairs({
     {52.4, 27.5, nil}, -- Gadgetzan
     {66.8, 21.3, nil}, -- Steamwheedle Port
     {53.5, 86.0, nil}, {55.0, 91.0, nil}, -- mountains and Land's End Beach (no way in)
-    {54.5, 45.5, nil}, -- Broken Pillar: the outpost, not a point
+    {53.0, 45.8, nil}, -- Broken Pillar: the outpost, not a point
+    {36.0, 74.0, nil}, {38.5, 57.0, nil}, -- points of the first layout (before 2.9.0)
     {38.1, 19.2, nil}, -- Zul'Farrak's entrance
     {74.5, 46.0, "tanaris_lost_rigger"}, -- inside the capital's wider circle
-    {36.0, 76.5, "tanaris_watchers"},
+    {40.6, 75.0, "tanaris_southmoon"},
 }) do
     now, x, y = now + 1, sample[1], sample[2]
     local found = Overlord.Zones:GetCurrentPlayerZone()
     assert((found and found.id) == sample[3], "Unexpected Tanaris capture at " .. x .. ", " .. y
+        .. ": " .. tostring(found and found.id))
+end
+-- Riverglades: the neutral port and the outpost hold no capture point.
+local river = Overlord.Fronts:GetFront("riverglades")
+Overlord.Fronts.activeFrontId = river.id
+Overlord.ZoneDatabase = river.zones
+currentMap = river.preferredMapID
+for _, sample in ipairs({ {78.0, 52.0, nil}, {39.8, 63.8, nil}, {66.6, 81.0, "riverglades_farholde"} }) do
+    now, x, y = now + 1, sample[1], sample[2]
+    local found = Overlord.Zones:GetCurrentPlayerZone()
+    assert((found and found.id) == sample[3], "Unexpected Riverglades capture at " .. x .. ", " .. y
         .. ": " .. tostring(found and found.id))
 end
 local count = 0
@@ -184,10 +208,10 @@ for _, front in pairs(Overlord.Fronts.Registry) do
         count = count + 1
     end
 end
-assert(count == 77) -- 2.0.3: Hillsbrad, 2 points -> 10; Tanaris: +10
+assert(count == 87) -- 2.0.3: Hillsbrad, 2 points -> 10; Tanaris: +10; 2.9.0: Riverglades, +10
 classicAvailable = false
 for _, front in pairs(Overlord.Fronts.Registry) do
     front.resolvedMapID = nil
     assert(front.mapIDs[Overlord.Fronts:GetMapID(front.id)], "Alias-only client lost its map")
 end
-print("Forever capture locations: 77 references, capture detection and preferred Vanilla maps OK")
+print("Forever capture locations: 87 references, capture detection and preferred Vanilla maps OK")

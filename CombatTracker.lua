@@ -411,8 +411,60 @@ function Overlord.Combat:SetDebugKill(enabled)
     end
 end
 
+-- 2.9.0: a /reload in the middle of a fight. The addon starts in stages, a few seconds long; the
+-- honorable kills made meanwhile were taken for older ones and never counted. The reference is the
+-- last value the session before counted from, saved as it ended (Core, PLAYER_LOGOUT), or the
+-- counter as the world comes back if that is higher: nothing already counted is counted again.
+-- Never on a login: there the counter may still be late, and what it gains would be old kills.
+-- Our killing blows likewise: what the game's total gained, plus the blows whose honorable kill had
+-- not come yet, never more than the honorable kills found again.
+Overlord.Combat.RELOAD_SEC = 180
+function Overlord.Combat:SaveReloadBaseline()
+    if not OverlordDB then return end
+    local name = Overlord.Sync and Overlord.Sync:GetPlayerFullName()
+    local total = honorableKillCounterSource == "lifetime" and previousSessionHonorableKills
+    OverlordDB.reloadKills = name and name ~= "" and total and total > 0
+        and { name = name, total = total, at = GetServerTime and GetServerTime() or time(),
+            blows = math.max(previousKillingBlows, GetKillingBlows()),
+            waiting = Overlord.KillingBlows and Overlord.KillingBlows.Waiting and Overlord.KillingBlows:Waiting() or 0 } or nil
+end
+
+function Overlord.Combat:NoteReloadBaseline()
+    self._reloadBaseline = nil
+    local saved = OverlordDB and OverlordDB.reloadKills
+    local total = type(saved) == "table" and tonumber(saved.total)
+    local age = total and (GetServerTime and GetServerTime() or time()) - (tonumber(saved.at) or 0)
+    if not total or total <= 0 or age < 0 or age > self.RELOAD_SEC then return end
+    local current, source = GetSessionHonorableKills()
+    if source ~= "lifetime" then return end
+    self._reloadBaseline = { name = saved.name, total = math.max(total, current or 0),
+        blows = tonumber(saved.blows) or 0, waiting = tonumber(saved.waiting) or 0 }
+end
+
 function Overlord.Combat:Initialize()
+    local noted = self._reloadBaseline
+    self._reloadBaseline = nil
+    local atReload = noted and Overlord.Sync and noted.name == Overlord.Sync:GetPlayerFullName() and noted.total or nil
     RefreshPvpKillBaselines()
+    local missed = atReload and honorableKillCounterSource == "lifetime" and previousSessionHonorableKills
+        and previousSessionHonorableKills - atReload or 0
+    -- (The counter comes back late: what it had reached before the /reload stays the reference.)
+    if missed < 0 then previousSessionHonorableKills = atReload end
+    -- (More than a few seconds can hold: not a reading of this fight, left out.)
+    if missed > 0 and missed <= 40 and not Overlord.InstanceSuspended and not (IsInInstance and IsInInstance()) then
+        previousSessionHonorableKills = atReload
+        -- (Counted once every stage has started, by the same rules as any group of kills.)
+        -- (A blow seen since this start is paired by itself: only the total of now is compared.)
+        local gained = noted.blows > 0 and math.max(0, previousKillingBlows - noted.blows) or 0
+        local blows = math.min(missed, gained + noted.waiting)
+        C_Timer.After(5, function()
+            if Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then return end
+            Overlord.Combat:OnPVPKillsChanged("player")
+            if blows > 0 and Overlord.KillingBlows and Overlord.KillingBlows.CreditOwn then
+                Overlord.KillingBlows:CreditOwn(blows)
+            end
+        end)
+    end
     combatFrame:SetScript("OnEvent", function(_, event, ...)
         -- SuspendForInstance pose ce flag avant les callbacks modules pendant le
         -- login. Bloquer aussi un event deja en file dans cette courte fenetre.

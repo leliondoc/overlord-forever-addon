@@ -65,6 +65,21 @@ sync:OnReceiveFactionCall("A:arathi_refuge:arathi:4", "Other Herald-Realm")
 assert(#warnings == 1, "A duplicate or a second call during the faction cooldown was shown")
 assert(sync:GetFactionCallCooldownRemaining() > 4 * 3600 - 5, "Receiving a call did not start the faction cooldown")
 
+-- 4b. 2.9.0: the payload says the caller answers, and the chat line then ends with the links.
+assert(sync:BuildFactionCallPayload():find(":j$"), "the faction horn does not say its caller answers")
+do
+    local line, place
+    local print0 = Overlord.PrintNotification
+    Overlord.PrintNotification = function(_, text) line = text end
+    Overlord.CallAnswer = { HornLinks = function(_, kind, _, at) place = kind .. ":" .. at.zoneId .. ":" .. at.frontId return " LINKS" end }
+    OverlordDB.factionCallSharedAt = {}
+    sync:OnReceiveFactionCall("A:elwynn_goldshire:elwynn:9:j", "Third Herald-Realm")
+    assert(#warnings == 2 and not warnings[2]:find("LINKS", 1, true), "the raid warning carries links")
+    assert(line:find("LINKS$") and place == "f:elwynn_goldshire:elwynn", "the chat line lost its links")
+    table.remove(warnings)
+    Overlord.CallAnswer, Overlord.PrintNotification = nil, print0
+end
+
 -- 5. A call carrying the other faction's code is ignored.
 OverlordDB.factionCallSharedAt = {}
 sync:OnReceiveFactionCall("H:elwynn_goldshire:elwynn:5", "Enemy Herald-Realm")

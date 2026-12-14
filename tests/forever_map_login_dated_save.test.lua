@@ -33,7 +33,7 @@ end
 local function save()
     OverlordDB.zones = {}
     for _, zone in ipairs(zones) do
-        OverlordDB.zones[zone.id] = { owner = zone.owner, status = zone.status,
+        OverlordDB.zones[zone.id] = { layout = Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zone.id) or nil, owner = zone.owner, status = zone.status,
             capturedTime = zone.capturedTime, updatedAt = zone.updatedAt,
             killsCurrent = 0, holdTimeElapsed = 0 }
     end

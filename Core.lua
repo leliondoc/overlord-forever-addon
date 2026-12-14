@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.8.6"
+Overlord.Version = "2.9.0"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -2110,6 +2110,9 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.GroupFinder and Overlord.GroupFinder.OnInstanceResume then
         pcall(Overlord.GroupFinder.OnInstanceResume, Overlord.GroupFinder)
     end
+    if Overlord.CallAnswer and Overlord.CallAnswer.OnInstanceResume then
+        pcall(Overlord.CallAnswer.OnInstanceResume, Overlord.CallAnswer)
+    end
     if Overlord.RanksUI and Overlord.RanksUI.OnInstanceResume then
         pcall(Overlord.RanksUI.OnInstanceResume, Overlord.RanksUI)
     end
@@ -2124,6 +2127,10 @@ local function CompleteResumeFromInstance(reason)
     end
     if Overlord.Arena and Overlord.Arena.OnInstanceResume then
         pcall(Overlord.Arena.OnInstanceResume, Overlord.Arena)
+    end
+    for _, name in ipairs({ "SideBoards", "CityBosses" }) do
+        local module = Overlord[name]
+        if module and module.OnInstanceResume then pcall(module.OnInstanceResume, module) end
     end
     if Overlord.Shard and Overlord.Shard.SetPulseEvents then pcall(Overlord.Shard.SetPulseEvents, Overlord.Shard, true) end
     if Overlord.GeneralNameplate and Overlord.GeneralNameplate.SetNameplateEvents then
@@ -2296,6 +2303,10 @@ function Overlord:SuspendForInstance()
         if self.Arena and self.Arena.OnInstanceSuspend then
             pcall(self.Arena.OnInstanceSuspend, self.Arena)
         end
+        for _, name in ipairs({ "SideBoards", "CityBosses" }) do
+            local module = self[name]
+            if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
+        end
         return false
     end
     -- Invalide le callback Flush differe d'une sortie precedente avant toute
@@ -2330,6 +2341,10 @@ function Overlord:SuspendForInstance()
     if self.GroupFinder and self.GroupFinder.OnInstanceSuspend then
         pcall(self.GroupFinder.OnInstanceSuspend, self.GroupFinder)
     end
+    -- Answers to the horns: nothing read nor sent, requests waiting forgotten.
+    if self.CallAnswer and self.CallAnswer.OnInstanceSuspend then
+        pcall(self.CallAnswer.OnInstanceSuspend, self.CallAnswer)
+    end
     -- Overlord Rank: the character sheet tab goes away, nothing is credited.
     if self.RanksUI and self.RanksUI.OnInstanceSuspend then
         pcall(self.RanksUI.OnInstanceSuspend, self.RanksUI)
@@ -2345,6 +2360,10 @@ function Overlord:SuspendForInstance()
     -- Gurubashi Arena: its clock and its catch-up stop.
     if self.Arena and self.Arena.OnInstanceSuspend then
         pcall(self.Arena.OnInstanceSuspend, self.Arena)
+    end
+    for _, name in ipairs({ "SideBoards", "CityBosses" }) do
+        local module = self[name]
+        if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
     -- 2.6.0: the shard pulse and the General's nameplate badges leave the event stream.
     if self.Shard and self.Shard.SetPulseEvents then pcall(self.Shard.SetPulseEvents, self.Shard, false) end
@@ -2386,6 +2405,7 @@ function Overlord:SuspendForInstance()
     -- Like the ranking window (it kept its keyboard and AchievementFrame refresh in the instance).
     if self.HallOfFameUI and self.HallOfFameUI.IsShown and self.HallOfFameUI:IsShown() then self.HallOfFameUI:Hide() end
     if self.GroupFinderUI and self.GroupFinderUI.IsShown and self.GroupFinderUI:IsShown() then self.GroupFinderUI:Hide() end
+    if self.LifetimeUI then self.LifetimeUI:Hide() end
     if self.Sync then self.Sync:Suspend() end
     if self.Combat then self.Combat:Suspend() end
 end
@@ -2485,6 +2505,7 @@ function Overlord:CheckSessionRuleset()
         local ok, count = pcall(self.Leaderboard.PurgeCampaignJournal, self.Leaderboard)
         self:NoteCampaignPurge(ok and count or 0, ok and "pause" or "pause-error")
     end
+    if self.Lifetime and self.Lifetime.Disown then pcall(self.Lifetime.Disown, self.Lifetime) end
     print("|cFF00FF00[Overlord]|r " .. ((L and L.RULESET_MISMATCH_RELOAD)
         or "Overlord is paused for this session: your realm's rules were not known yet when it loaded. Type /reload to play in the right campaign."))
     return true
@@ -4101,6 +4122,7 @@ end
 local RULESET_WORLD_KEYS = {
     "zones", "frontVictories", "frontTruceResetEpoch",
     "outposts", "outpostTenants", "outpostCaptureCounts",
+    "frontLayouts",
 }
 -- Legacy single-victory fields still written and read as a fallback.
 local RULESET_WORLD_SCALARS = { "lastVictoryTimestamp", "lastVictoryFaction", "lastVictoryFrontId" }
@@ -4513,8 +4535,50 @@ local function ApplySavedZoneState(zone, savedData, opts)
     RepairCapturedStatusMismatch(zone)
 end
 
+-- 2.9.0: a front redrawn on the same point ids (Fronts layoutRev: other capitals, other
+-- routes) starts its week again: a point the enemy held on the former map would come back
+-- as one of our capitals taken. Once per redraw; the map of the updated clients then fills it.
+-- Points that left a front (an id no front knows any more) go too. Each saved point says the
+-- redraw it was saved on (row.layout): an older version opened in between writes rows without it,
+-- and those go as well, with the front's victory.
+function Overlord:FrontLayoutOf(zoneId)
+    local front = self.Fronts and self.Fronts.GetZone and select(2, self.Fronts:GetZone(zoneId))
+    return type(front) == "table" and tonumber(front.layoutRev) or nil
+end
+
+function Overlord:ForgetRedrawnFronts()
+    if not OverlordDB or type(OverlordDB.zones) ~= "table" or not self.Fronts then return end
+    local known = type(OverlordDB.frontLayouts) == "table" and OverlordDB.frontLayouts or {}
+    OverlordDB.frontLayouts = known
+    OverlordDB.frontLayoutAt = nil
+    for frontId, front in pairs(self.Fronts.Registry or {}) do
+        local rev = tonumber(front.layoutRev)
+        local stale = rev and tonumber(known[frontId]) ~= rev
+        for _, zone in ipairs(rev and not stale and front.zones or {}) do
+            local row = OverlordDB.zones[zone.id]
+            if type(row) == "table" and tonumber(row.layout) ~= rev then stale = true end
+        end
+        if stale then
+            known[frontId] = rev
+            -- (The victory journal keeps the former map's victories, for the domination bonus and the
+            -- six hours between two victories: one rule on every client, whenever each updated.)
+            for _, zone in ipairs(front.zones or {}) do OverlordDB.zones[zone.id] = nil end
+            for _, key in ipairs({ "frontVictories", "frontTruceResetEpoch" }) do
+                if type(OverlordDB[key]) == "table" then OverlordDB[key][frontId] = nil end
+            end
+            if OverlordDB.lastVictoryFrontId == frontId then
+                OverlordDB.lastVictoryTimestamp, OverlordDB.lastVictoryFaction, OverlordDB.lastVictoryFrontId = nil, nil, nil
+            end
+        end
+    end
+    for zoneId in pairs(OverlordDB.zones) do
+        if not self.Fronts:GetZone(zoneId) then OverlordDB.zones[zoneId] = nil end
+    end
+end
+
 -- Restaure l'état des zones depuis SavedVariables
 function Overlord:RestoreZoneState()
+    self:ForgetRedrawnFronts()
     local loginSyncUnconfirmed = captureSyncGate.active and captureSyncGate.reason == "login"
     if OverlordDB and OverlordDB.zones then
         -- Migration : corrige les updatedAt gonfles par l'ancien bug de ResetAll()/ResetZone()
@@ -4787,6 +4851,7 @@ function Overlord:SaveState()
         else
             for key in pairs(row) do row[key] = nil end
         end
+        row.layout = self:FrontLayoutOf(zone.id)
         row.status = persisted.status
         row.killsCurrent = persisted.killsCurrent
         row.allyKillsCurrent = persisted.allyKillsCurrent
@@ -5905,6 +5970,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         -- de ce qui suit ne peut l'empecher, et toute ligne ecrite ensuite reste nommee.
         persist(Overlord.Leaderboard, "MaterializePlayerInfoForLogout")
         persist(Overlord.General, "PersistSession")
+        persist(Overlord.Combat, "SaveReloadBaseline")
         -- Position du panel : derniere ecriture avant fermeture des SavedVariables
         persist(Overlord.UI, "PersistPanelPosition")
         -- Sauvegarde faction + timestamp pour detecter changement Horde<->Alliance et donnees obsoletes
@@ -5986,6 +6052,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
             end
         end
         if event == "PLAYER_ENTERING_WORLD" then
+            -- (isReloadingUi: the kills made while the addon starts count, Combat:NoteReloadBaseline.)
+            if select(2, ...) == true and not inInstance and Overlord.Combat and Overlord.Combat.NoteReloadBaseline then
+                Overlord.Combat:NoteReloadBaseline()
+            end
             Overlord:FinalizeCaptureReleaseAfterWorldEntry(inInstance)
             Overlord:CheckSessionRuleset()
         end

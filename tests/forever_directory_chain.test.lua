@@ -477,6 +477,18 @@ do
     assert(not dir:TakeArenaSpare(1), "the arena whispered again right after a refusal")
     advance(dir.ARENA_REFUSAL_HOLD)
     assert(dir:TakeArenaSpare(1), "the arena stayed silent past its refusal hold")
+    -- 2.9.0: the game counts each prefix apart: a horn answer it refuses (code 3) stops no kill.
+    do
+        local savedInfo = C_ChatInfo
+        C_ChatInfo = { SendAddonMessage = function() return 3 end }
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        assert(not s:SendAddonChecked("R:f", "WHISPER", "Contact Aa", "OverlordHC") and dir.chain.tokens == dir.CHAIN_BURST,
+            "another prefix's refusal emptied the chain's bucket")
+        assert(not s:SendAddonChecked("x", "WHISPER", "Contact Aa") and dir.chain.tokens == 0,
+            "our own prefix refused and the chain goes on")
+        C_ChatInfo = savedInfo
+    end
+    dir.chain.tokens, dir.chain.at, dir.chain.arenaSpare = dir.CHAIN_BURST, clock, dir.ARENA_SPARE_MAX
     dir:NoteWhisperRefused(false)
     assert(dir.chain.tokens == 0 and dir.chain.arenaSpare == 0, "a kill's refusal left a bucket to spend")
     dir.chain.arenaHold = 0

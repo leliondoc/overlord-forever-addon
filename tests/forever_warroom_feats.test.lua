@@ -60,7 +60,7 @@ assert(#toasts == 1 and toasts[1].points == 10, "nemesis_1 should fire RankToast
 assert(#printed == 1, "nemesis_1 should print unlock notice")
 
 -- Fronts (8 distinct -> fronts_3, fronts_6, fronts_8)
-for _, fid in ipairs({ "arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris" }) do
+for _, fid in ipairs({ "arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades" }) do
     PF:RecordFrontCapture(fid)
 end
 -- Duplicate front capture does not re-unlock
@@ -432,6 +432,7 @@ local tipLines = {}
 GameTooltip = {
     SetOwner = noop, Show = noop, Hide = noop,
     AddLine = function(_, text) tipLines[#tipLines + 1] = text end,
+    AddDoubleLine = function(_, text) tipLines[#tipLines + 1] = text end,
 }
 local mapOpened, waypoints, groupsShown = {}, 0, {}
 function OpenWorldMap(id) mapOpened[#mapOpened + 1] = id end
@@ -442,7 +443,19 @@ Overlord.GroupFinderUI = {
     Show = function() groupsShown[#groupsShown + 1] = "show" end,
     SetFormTarget = function(_, kindArg, target) groupsShown[#groupsShown + 1] = kindArg .. ":" .. tostring(target) end,
 }
-Overlord.UI = { SetClassIcon = noop }
+-- The window is drawn with the ranking's own pieces: the real ones.
+GameTooltip_Hide = noop
+function Frame:GetStringWidth() return 10 end
+function Frame:GetFont() return "font", 12, "" end
+function CreateColor(r, g, b, a) return { r, g, b, a } end
+do
+    local board = Overlord.Leaderboard
+    Overlord.Leaderboard = { CAPTURE_RANK_LIMIT = 500 }
+    assert(loadfile("SideLocales.lua"))()
+    assert(loadfile("UIShared.lua"))()
+    assert(loadfile("LeaderboardUI.lua"))()
+    Overlord.Leaderboard = board
+end
 -- A paint error is raised, never swallowed.
 function geterrorhandler() return function(e) error(e, 0) end end
 
@@ -453,7 +466,8 @@ local known = {
     RAID_CLASS_COLORS = true, C_Timer = true, GameTooltip = true, OpenWorldMap = true, GetTime = true,
     time = true, GetLocale = true, IsInInstance = true, IsInGuild = true, GetGuildInfo = true,
     C_Texture = true, Fancy24Font = true, C_Map = true, UiMapPoint = true, C_SuperTrack = true,
-    FACTION_ALLIANCE = true, FACTION_HORDE = true, geterrorhandler = true,
+    FACTION_ALLIANCE = true, FACTION_HORDE = true, geterrorhandler = true, CreateColor = true,
+    GetGameTime = true, GameFontNormal = true, CLASS_ICON_TCOORDS = true,
     math = true, string = true, table = true, pairs = true, ipairs = true, type = true, tostring = true,
     tonumber = true, pcall = true, next = true, select = true, unpack = true, error = true,
 }
@@ -463,6 +477,17 @@ setmetatable(_G, { __index = function(_, name)
     return nil
 end })
 
+-- City leaders slain (CityBosses.lua): a tab of their own.
+do
+    local LIST = {}
+    for i = 1, 8 do LIST[i] = { id = i, side = i <= 4 and "Alliance" or "Horde" } end
+    local thrall = { { guild = "Iron Vanguard", faction = "Alliance", ts = time() - 100 }, { guild = "Blood Oath", faction = "Alliance", ts = time() - 900 } }
+    local ranking, falls = {}, { { boss = 5, guild = "Iron Vanguard", faction = "Alliance", ts = time() - 7200 } }
+    for i = 1, 20 do ranking[i] = { guild = i == 1 and "Iron Vanguard" or "Guild " .. i, faction = i % 2 == 1 and "Alliance" or "Horde", kills = 21 - i } end
+    Overlord.CityBosses = { LIST = LIST, Name = function(_, id) return "Leader " .. id end,
+        Fold = function() return { byBoss = { [5] = thrall }, ranking = ranking, list = falls } end }
+    Overlord.SideBoards = { ServerNow = function() return time() end, Opened = noop }
+end
 WR._loadAt = now - WR.QUIET_SEC - 1
 victoryAllowedFrom.arathi = time() + 3600
 WR:Show("warroom")
@@ -476,20 +501,55 @@ local function rowsShown(list)
 end
 local pane = f.warPane
 assert(rowsShown(pane.threats.rows) == 2 and not pane.threats.empty.shown, "two threats painted")
-assert(pane.threats.rows[1].rightFS.text == "90%", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].rightFS.text))
-assert(rowsShown(pane.vicRows) == 2, "one victory row per front")
-assert(pane.vicRows[1].line2.text:find("1h00", 1, true), "the next win in 1h00: " .. tostring(pane.vicRows[1].line2.text))
-pane.vicRows[1].scripts.OnEnter(pane.vicRows[1])
+assert(pane.threats.rows[1].cells[2].text == "90%", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].cells[2].text))
+local vic = pane.victories.rows
+assert(rowsShown(vic) == 2, "one victory row per front")
+tipLines = {}
+vic[1].scripts.OnEnter(vic[1])
+assert(table.concat(tipLines, "\n"):find("1h00", 1, true), "the next win in 1h00: " .. table.concat(tipLines, " / "))
 pane.threats.rows[1].scripts.OnEnter(pane.threats.rows[1])
 assert(#tipLines > 4, "tooltips filled")
 pane.threats.rows[1].scripts.OnClick(pane.threats.rows[1], "LeftButton")
 assert(waypoints == 1, "a click on a site sets its waypoint")
 pane.threats.rows[2].scripts.OnClick(pane.threats.rows[2], "RightButton")
 assert(groupsShown[1] == "show" and groupsShown[2] == "z:mine", "a right-click opens PvP Groups on that point")
-pane.vicRows[2].scripts.OnClick(pane.vicRows[2], "LeftButton")
+vic[2].scripts.OnClick(vic[2], "LeftButton")
 assert(mapOpened[#mapOpened] == 1424, "a click on a front shows it on the map")
 for _, t in ipairs(tickers) do t.fn() end
 assert(#frames == built, "a refresh makes no frame")
+-- City leaders: the eight cells, every guild reached with the wheel, the last to fall.
+f.tabBosses = f.tabBosses or error("no City leaders tab")
+WR:SelectTab("leaders")
+do
+    local bp = f.bossPane
+    assert(bp.shown and not pane.shown and not f.guildPane.shown, "one tab at a time")
+    local slain, safe = bp.leaders.Horde.rows[1], bp.leaders.Alliance.rows[1]
+    assert(slain.cells[1].text == "Leader 5 (2)" and slain.cells[2].text == "Iron Vanguard" and slain.cells[3].text == "0h01"
+        and safe.cells[1].text == "Leader 1" and safe.cells[2].text == Overlord.L.CITYBOSS_STANDING and safe.cells[3].text == "",
+        "a leader's row is wrong")
+    local rank = bp.ranking
+    assert(rowsShown(rank.rows) == 11 and rank.rows[1].cells[1].text == 1 and rank.rows[1].cells[2].text == "Iron Vanguard"
+        and rank.rows[1].cells[3].text == 20 and not rank.empty.shown, "the guilds that slew leaders are not ranked")
+    assert(rank.rows[1].glow.shown and not rank.rows[5].glow.shown, "our guild is not marked")
+    assert(rank.down.shown and not rank.up.shown, "nothing says that the list goes on")
+    for _ = 1, 6 do rank.panel.scripts.OnMouseWheel(rank.panel, -1) end
+    assert(rank.up.shown and not rank.down.shown, "the end of the list is not told")
+    assert(rank.rows[11].cells[2].text == "Guild 20" and rank.rows[11].cells[1].text == 20 and rowsShown(rank.rows) == 11,
+        "the wheel does not reach the last guild")
+    assert(not rank.rows[1].glow.shown, "a reused row keeps our guild's mark")
+    for _ = 1, 9 do rank.panel.scripts.OnMouseWheel(rank.panel, 1) end
+    assert(rank.rows[1].cells[2].text == "Iron Vanguard", "the wheel does not come back to the top")
+    local falls = bp.falls
+    assert(rowsShown(falls.rows) == 1 and falls.rows[1].cells[1].text == "2h00" and falls.rows[1].cells[2].text == "Leader 5"
+        and falls.rows[1].cells[3].text == "Iron Vanguard", "the last to fall are wrong")
+    slain.scripts.OnEnter(slain)
+    safe.scripts.OnEnter(safe)
+    bp.ranking.title.scripts.OnEnter(bp.ranking.title)
+    for _, t in ipairs(tickers) do t.fn() end
+    assert(#frames == built, "the leaders tab makes frames as it is painted")
+end
+WR:SelectTab("warroom")
+assert(pane.shown and not f.bossPane.shown, "back to the War Room")
 
 -- Watch menu: a click on a row watches or unwatches the site, the counter follows.
 f.watchMenu.shown = false
@@ -505,20 +565,22 @@ WR:SelectTab("myguild")
 assert(not f.watchMenu.shown, "a tab change closes the menu")
 local gp = f.guildPane
 assert(gp.shown and not pane.shown, "My Guild shown")
-assert(gp.titleFS.text == "<Iron Vanguard>" and gp.lines[2].text:find("Premi", 1, true), "first in the rating")
+assert(gp.titleFS.text == "Iron Vanguard" and gp.lines[2].text:find("Premi", 1, true), "first in the rating")
 assert(gp.lines[3].text:find("Low Guild", 1, true), "the guild below and what it needs")
-assert(rowsShown(gp.memRows) == 2 and rowsShown(gp.vsRows) == 2 and not gp.vsEmpty.shown,
-    "members and rivals: " .. rowsShown(gp.memRows) .. " " .. rowsShown(gp.vsRows) .. " " .. tostring(gp.vsEmpty.shown))
-assert(gp.hourBars[22].all.shown and gp.hourBars[22].lost.shown and not gp.hourBars[1].all.shown,
-    "busy hours: 21:00 only")
-gp.hourBars[22].slot.scripts.OnEnter(gp.hourBars[22].slot)
+assert(rowsShown(gp.members.rows) == 2 and rowsShown(gp.versus.rows) == 2 and not gp.versus.empty.shown,
+    "members and rivals: " .. rowsShown(gp.members.rows) .. " " .. rowsShown(gp.versus.rows))
+assert(gp.members.rows[1].cells[2].text == "Troma Hero" and gp.members.rows[1].cells[4].text == "56%", "the first member")
+assert(rowsShown(gp.holdings.rows) == 3 and rowsShown(gp.hours.rows) == 1, "holdings, and the only busy hour")
+local busy = gp.hours.rows[1]
+assert(busy.cells[1].text == "21:00 - 22:00" and busy.cells[2].text == 6 and busy.cells[3].text == 2, "busy hours: 21:00 only")
+busy.scripts.OnEnter(busy)
 assert(tipLines[#tipLines]:find("21", 1, true), "the hour's tooltip")
 -- No guild: a plain line, nothing stale.
 local savedGuild = Overlord.Outpost.GetLocalPlayerGuild
 Overlord.Outpost.GetLocalPlayerGuild = function() return "" end
 IsInGuild = function() return false end
 WR:RefreshUI()
-assert(gp.lines[1].text == WR.T("WR_NO_GUILD") and rowsShown(gp.memRows) == 0 and rowsShown(gp.vsRows) == 0,
+assert(gp.lines[1].text == WR.T("WR_NO_GUILD") and rowsShown(gp.members.rows) == 0 and rowsShown(gp.versus.rows) == 0,
     "no guild: no stale rows")
 Overlord.Outpost.GetLocalPlayerGuild = savedGuild
 WR:Hide()

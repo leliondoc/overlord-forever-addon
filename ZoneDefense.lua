@@ -180,6 +180,11 @@ function Defense:TickDefender(zone)
         return false
     end
     local payload = table.concat({ zone.id, remote.waveId, remote.originName, count, layerNow() or 0 }, ":")
+    -- (2.9.0: on a front redrawn on the same point ids, its mark: an older version's point of that
+    -- name stands elsewhere, and its defenders are not on ours.)
+    if Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zone.id) then
+        payload = payload .. ":" .. tostring(sync:GetFrontMark(zone.id))
+    end
     row.heardAt = now
     sync:BroadcastToRelay("ZD", payload)
     self.stats.said = self.stats.said + 1
@@ -322,7 +327,7 @@ function Defense:AlertMuted(zone, capturerName)
 end
 
 -- ---------------------------------------------------------------------------
--- A report heard ("ZD"): zone:wave:capturer:count:layer
+-- A report heard ("ZD"): zone:wave:capturer:count:layer, then the front's mark on a redrawn front
 -- ---------------------------------------------------------------------------
 
 -- channel: "BETA" for a copy the relay delivers, dated by its packet (Sync:WordSaidAt): a copy
@@ -330,7 +335,7 @@ end
 -- TTL (the defenders it names may be gone).
 function Defense:OnReport(payload, sender, channel)
     if not self.HOLDS_CAPTURES or Overlord.InstanceSuspended or type(payload) ~= "string" then return false end
-    local zoneId, wave, capturer, rawCount = strsplit(":", payload)
+    local zoneId, wave, capturer, rawCount, _, mark = strsplit(":", payload)
     local count = tonumber(rawCount)
     if not zoneId or not saneWave(wave) or not capturer or capturer == "" or #capturer > 60
         or not count or count < 1 or count ~= math.floor(count) then return false end
@@ -338,6 +343,7 @@ function Defense:OnReport(payload, sender, channel)
     local zone = zoneOf(zoneId)
     if not zone or not holdsOn(zone) then return false end
     local sync, mine, now = Overlord.Sync, Overlord.PlayerFaction, GetTime()
+    if Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zoneId) and mark ~= sync:GetFrontMark(zoneId) then return false end
     local saidAt = math.min(now, sync and sync.WordSaidAt and tonumber(sync:WordSaidAt(channel)) or now)
     if now - saidAt > self.TTL then
         self.stats.stale = (self.stats.stale or 0) + 1

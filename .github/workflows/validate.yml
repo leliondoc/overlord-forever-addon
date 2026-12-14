@@ -150,6 +150,7 @@ jobs:
           lua5.1 tests/forever_zone_partial_merge.test.lua
           lua5.1 tests/forever_capital_kept.test.lua
           lua5.1 tests/forever_guide_locales.test.lua
+          lua5.1 tests/forever_held_back_takeover.test.lua
           lua5.1 tests/forever_hall_of_fame_beta.test.lua
           lua5.1 tests/forever_hall_of_fame_sidebar.test.lua
           lua5.1 tests/forever_relay_za_lost_batch.test.lua
@@ -186,6 +187,12 @@ jobs:
           lua5.1 tests/forever_capture_locations.test.lua
           lua5.1 tests/forever_front_registry.test.lua
           lua5.1 tests/forever_tanaris_front.test.lua
+          lua5.1 tests/forever_riverglades_front.test.lua
+          lua5.1 tests/forever_city_bosses.test.lua
+          lua5.1 tests/forever_lifetime_board.test.lua
+          lua5.1 tests/forever_lifetime_window.test.lua
+          lua5.1 tests/forever_call_answer.test.lua
+          lua5.1 tests/forever_redrawn_front.test.lua
           lua5.1 tests/forever_prereq_mismatch_rounds.test.lua
           lua5.1 tests/forever_za_page_headroom.test.lua
           lua5.1 tests/forever_attackable_points.test.lua

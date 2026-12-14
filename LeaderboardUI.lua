@@ -848,7 +848,7 @@ end
 -- rien a l'affichage.
 Overlord.LeaderboardUI.TABLE_TITLE_H = 22
 -- Keeps and outposts: one row per site, 8 rows tall (the 8 keeps fit, the outposts scroll);
--- the Gurubashi Arena board fills the rest of the column under them.
+-- the Gurubashi Arena and the city leaders fill the rest of the columns under them.
 Overlord.LeaderboardUI.SITES_ROWS = 8
 function Overlord.LeaderboardUI.SitesBlockHeight()
     return LB_HEADER_H + LB_GAP_HEADER + Overlord.LeaderboardUI.SITES_ROWS * GUILD_ROW_HEIGHT + 8
@@ -1030,14 +1030,14 @@ function SitesWeek.Colored(text, faction)
     return string.format("|cFF%02X%02X%02X%s|r", c[1] * 255, c[2] * 255, c[3] * 255, text)
 end
 
--- onClick / iconPath: the arena board's button (default: this view's).
-function SitesWeek.ToggleButton(parent, tipTitle, tipBody, onClick, iconPath)
+-- onClick: the boards under the keeps and outposts (default: this view's).
+function SitesWeek.ToggleButton(parent, tipTitle, tipBody, onClick)
     local btn = CreateFrame("Button", nil, parent)
     btn:SetSize(20, 20)
     btn:SetPoint("RIGHT", parent, "RIGHT", -8, 0)
     local icon = btn:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints()
-    icon:SetTexture(iconPath or SitesWeek.ICON)
+    icon:SetTexture(SitesWeek.ICON)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     btn:SetScript("OnClick", onClick or function() Overlord.LeaderboardUI:ToggleSitesWeek() end)
@@ -1255,11 +1255,12 @@ function Overlord.LeaderboardUI:CreateSitesWeekToggle(P)
     if not lbFrame then return end
     lbFrame._sitesPalette = P
     SitesWeek.ToggleButton(lbFrame.outpostHeaderBand, L.SITES_WEEK_TIP_TITLE, L.SITES_WEEK_TIP_BODY)
-    -- Gurubashi Arena board (Arena.lua): always shown under the keeps and outposts (placed by
+    -- Gurubashi Arena and city leaders boards: always shown under the keeps and outposts (placed by
     -- LayoutLeaderboardSections); a bounded catch-up when the window opens.
     self:CreateArenaView(P)
     lbFrame:HookScript("OnShow", function()
         if Overlord.Arena and Overlord.Arena.CatchUp then pcall(Overlord.Arena.CatchUp, Overlord.Arena, false) end
+        if Overlord.SideBoards then pcall(Overlord.SideBoards.Opened, Overlord.SideBoards, "B") end
     end)
     lbFrame:HookScript("OnHide", function()
         if lbFrame.sitesWeek and lbFrame.sitesWeek:IsShown() then Overlord.LeaderboardUI:ToggleSitesWeek() end
@@ -1334,11 +1335,12 @@ function Overlord.LeaderboardUI:RefreshSitesWeek()
     SitesWeek.Paint(view.rivalries, view.rivalries.fill)
 end
 
--- ---------- Arene de Gurubashi (Arena.lua) ----------
--- Toujours affichee sous les forts et les avant-postes : a gauche les guildes par prises de la
--- semaine, a droite les dernieres prises (qui l'a prise a qui), le detenteur dans le titre.
--- Donnees : le registre local de l'arene, rien d'envoye a l'ouverture sinon un rattrapage
--- borne (Arena:CatchUp, au plus un toutes les 10 min).
+-- ---------- Arene de Gurubashi (Arena.lua) et chefs de capitale (CityBosses.lua) ----------
+-- Toujours affiches sous les forts et les avant-postes. A gauche l'arene, son detenteur dans le
+-- titre : les guildes par prises de la semaine, puis (parchemin) les dernieres prises, qui l'a
+-- prise a qui. A droite les chefs tues : les guildes par chefs tues, puis (parchemin) les derniers
+-- tombes et leur vainqueur. Donnees : les registres locaux, rien d'envoye a l'ouverture sinon deux
+-- rattrapages bornes (Arena:CatchUp, SideBoards:Opened).
 -- Room above its column band: its title strip (10 px above the band, TABLE_TITLE_H tall), air.
 SitesWeek.ARENA_GAP = 40
 
@@ -1373,32 +1375,103 @@ function SitesWeek.FillArenaRecent(cells, r)
     end
 end
 
+-- The city leaders slain (CityBosses.lua), read from the same fold as the War Room's tab.
+function SitesWeek.FillBossGuild(cells, g, index)
+    SitesWeek.FillArenaGuild(cells, g, index)
+    cells[3]:SetText(g.kills)
+end
+
+function SitesWeek.FillBossFall(cells, kill)
+    cells[1]:SetText(SitesWeek.ArenaAgo(kill.ts))
+    cells[2]:SetText(Overlord.CityBosses:Name(kill.boss))
+    cells[3]:SetText(SitesWeek.Colored(TruncateTextToWidth(kill.guild, 146, "GameFontNormal"), kill.faction))
+end
+
+-- One column of the block: a title, and two pages that the parchment of their band swaps.
+-- tip(GameTooltip): the lines of the title. pages: { columns, empty, fill, other (what the
+-- parchment shows next) }.
+function SitesWeek.Column(view, P, point, title, tip, pages)
+    local column = CreateFrame("Frame", nil, view)
+    column:SetPoint(point, view, point, 0, 0)
+    column:SetPoint("BOTTOM", view, "BOTTOM", 0, 0)
+    column:SetWidth(LB_GUILD_KEEP_W)
+    column.title = Overlord.LeaderboardUI.AddTableTitle(column, title, P)
+    column.title:EnableMouse(true)
+    column.title:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        tip(GameTooltip)
+        GameTooltip:Show()
+    end)
+    column.title:SetScript("OnLeave", GameTooltip_Hide)
+    column.pages, column.page = {}, 1
+    for i, page in ipairs(pages) do
+        local frame = CreateFrame("Frame", nil, column)
+        frame:SetAllPoints(column)
+        frame:SetShown(i == 1)
+        local half = SitesWeek.Half(frame, P, "TOPLEFT", page.columns, page.empty)
+        half.frame, half.fill = frame, page.fill
+        half.toggle = SitesWeek.ToggleButton(half.header, page.other, nil, function()
+            GameTooltip_Hide()
+            column.page = 3 - i
+            for n, other in ipairs(column.pages) do other.frame:SetShown(n == column.page) end
+            SitesWeek.PaintColumn(column)
+        end)
+        column.pages[i] = half
+    end
+    return column
+end
+
+-- (The hidden page keeps its list: it is painted when the parchment shows it.)
+function SitesWeek.PaintColumn(column)
+    local half = column.pages[column.page]
+    SitesWeek.Paint(half, half.fill)
+end
+
 function Overlord.LeaderboardUI:CreateArenaView(P)
     if not lbFrame or lbFrame.arenaView then return lbFrame and lbFrame.arenaView end
     local view = CreateFrame("Frame", nil, lbFrame)
     view:SetSize(LB_GUILD_KEEP_W + LB_COL_GAP + LB_OUTPOST_W, 200)
     lbFrame.arenaView = view
-    view.title = Overlord.LeaderboardUI.AddTableTitle(view, L.ARENA_TIP_TITLE or "Gurubashi Arena", P)
-    -- The rules on the title: no button of its own any more.
-    view.title:EnableMouse(true)
-    view.title:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine(L.ARENA_TIP_TITLE or "Gurubashi Arena", 1, 0.82, 0)
-        if L.ARENA_TIP_BODY then GameTooltip:AddLine(L.ARENA_TIP_BODY, 1, 1, 1, true) end
-        GameTooltip:Show()
-    end)
-    view.title:SetScript("OnLeave", GameTooltip_Hide)
-    view.guilds = SitesWeek.Half(view, P, "TOPLEFT", {
-        { x = -149, w = 26, text = "#" },
-        { x = -20, w = 200, text = L.ARENA_COL_GUILDS or "Guilds this week", justify = "LEFT" },
-        { x = 109, w = 58, text = L.LB_COL_CAPTURES or "Captures" },
-    }, L.ARENA_EMPTY or "Nobody has taken the arena this week.")
-    view.recent = SitesWeek.Half(view, P, "TOPRIGHT", {
-        { x = -118, w = 86, text = L.ARENA_COL_WHEN or "When" },
-        { x = 40, w = 208, text = L.ARENA_COL_TAKEN or "Taken by (from)", justify = "LEFT" },
-    }, "")
-    view.guilds.fill = SitesWeek.FillArenaGuild
-    view.recent.fill = SitesWeek.FillArenaRecent
+    local latest = L.LB_PAGE_LATEST or "Latest captures"
+    local guilds = L.ARENA_COL_GUILDS or "Guilds this week"
+    -- Columns are centred on a row of 328 px (centre at 164); the parchment sits at 308..328.
+    view.arena = SitesWeek.Column(view, P, "TOPLEFT", L.ARENA_TIP_TITLE or "Gurubashi Arena", function(tip)
+        tip:AddLine(L.ARENA_TIP_TITLE or "Gurubashi Arena", 1, 0.82, 0)
+        local holder = Overlord.Arena and Overlord.Arena.GetBoard and Overlord.Arena:GetBoard().holder
+        if holder then
+            tip:AddLine(string.format(L.ARENA_HELD_BY or "%s: held by %s for %s", L.ARENA_TIP_TITLE or "Gurubashi Arena",
+                SitesWeek.Colored(holder.guild, holder.faction), SitesWeek.ArenaAgo(holder.ts)), 1, 1, 1, true)
+        end
+        if L.ARENA_TIP_BODY then tip:AddLine(L.ARENA_TIP_BODY, 1, 1, 1, true) end
+    end, {
+        { other = latest, fill = SitesWeek.FillArenaGuild, empty = L.ARENA_EMPTY or "Nobody has taken the arena this week.", columns = {
+            { x = -149, w = 26, text = "#" },
+            { x = -26, w = 204, text = guilds, justify = "LEFT" },
+            { x = 98, w = 70, text = L.LB_COL_CAPTURES or "Captures" },
+        } },
+        { other = guilds, fill = SitesWeek.FillArenaRecent, empty = L.ARENA_EMPTY or "Nobody has taken the arena this week.", columns = {
+            { x = -118, w = 86, text = L.ARENA_COL_WHEN or "When" },
+            { x = 36, w = 208, text = L.ARENA_COL_TAKEN or "Taken by (from)", justify = "LEFT" },
+        } },
+    })
+    if Overlord.CityBosses then
+        local none = L.CITYBOSS_RANK_EMPTY or "No guild yet this week"
+        view.leaders = SitesWeek.Column(view, P, "TOPRIGHT", L.CITYBOSS_TAB or "City Leaders", function(tip)
+            tip:AddLine(L.CITYBOSS_TITLE or "City leaders slain this week", 1, 0.82, 0)
+            if L.CITYBOSS_TIP then tip:AddLine(L.CITYBOSS_TIP, 1, 1, 1, true) end
+        end, {
+            { other = L.CITYBOSS_RECENT or "Last to fall", fill = SitesWeek.FillBossGuild, empty = none, columns = {
+                { x = -149, w = 26, text = "#" },
+                { x = -26, w = 204, text = guilds, justify = "LEFT" },
+                { x = 98, w = 70, text = L.CITYBOSS_COL_KILLS or "Leaders" },
+            } },
+            { other = guilds, fill = SitesWeek.FillBossFall, empty = none, columns = {
+                { x = -122, w = 76, text = L.ARENA_COL_WHEN or "When" },
+                { x = -32, w = 96, text = L.CITYBOSS_COL_LEADER or "Leader", justify = "LEFT" },
+                { x = 92, w = 148, text = L.CITYBOSS_COL_BY or "Slain by", justify = "LEFT" },
+            } },
+        })
+    end
     return view
 end
 
@@ -1414,23 +1487,25 @@ end
 
 function Overlord.LeaderboardUI:RefreshArena()
     local view = lbFrame and lbFrame.arenaView
+    if not view or not view:IsVisible() then return end
+    -- (The folds keep their tables while nothing changed: Paint skips an unchanged list.)
     local arena = Overlord.Arena
-    if not view or not view:IsVisible() or not arena or not arena.GetBoard then return end
-    local board = arena:GetBoard()
-    local holder = board.holder
-    local title = L.ARENA_TIP_TITLE or "Gurubashi Arena"
-    if holder then
-        title = string.format(L.ARENA_HELD_BY or "%s: held by %s for %s", title,
-            SitesWeek.Colored(holder.guild, holder.faction), SitesWeek.ArenaAgo(holder.ts))
-    else
-        title = title .. " - |cFFB3B3B3" .. (L.ARENA_UNCLAIMED or "Unclaimed") .. "|r"
+    if arena and arena.GetBoard then
+        local board = arena:GetBoard()
+        local holder = board.holder
+        local title = (L.ARENA_TIP_TITLE or "Gurubashi Arena") .. " - "
+        -- (The holder in the title, cut to what the column leaves; whole, and since when, on hover.)
+        view.arena.title.title:SetText(title .. (holder
+            and SitesWeek.Colored(TruncateTextToWidth(holder.guild, 110, "GameFontNormal"), holder.faction)
+            or "|cFFB3B3B3" .. (L.ARENA_UNCLAIMED or "Unclaimed") .. "|r"))
+        view.arena.pages[1].list, view.arena.pages[2].list = board.guilds, board.recent
+        SitesWeek.PaintColumn(view.arena)
     end
-    view.title.title:SetText(title)
-    view.guilds.list = board.guilds
-    view.recent.list = board.recent
-    -- (The fold keeps its tables while nothing changed: Paint skips an unchanged list.)
-    SitesWeek.Paint(view.guilds, view.guilds.fill)
-    SitesWeek.Paint(view.recent, view.recent.fill)
+    if view.leaders then
+        local fold = Overlord.CityBosses:Fold()
+        view.leaders.pages[1].list, view.leaders.pages[2].list = fold.ranking, fold.list
+        SitesWeek.PaintColumn(view.leaders)
+    end
 end
 
 function Overlord.LeaderboardUI:CreateFrame()
@@ -2248,6 +2323,10 @@ function Overlord.LeaderboardUI.OnGuildRowEnter(row)
         GameTooltip:AddLine(string.format(L.LB_GUILD_TIP_TOTAL or "%d HK", total), 0.8, 0.8, 0.8)
     end
     GuildRating.AddBreakdown(row._olGuildRating)
+    local slain = Overlord.CityBosses and Overlord.CityBosses:GuildCount(entry.guild, entry.faction) or 0
+    if slain > 0 then
+        GameTooltip:AddLine(string.format(L.CITYBOSS_GUILD_TIP or "City leaders slain this week: %d", slain), 1, 0.82, 0)
+    end
     GameTooltip:AddLine(L.LB_GUILD_TIP_CLICK or "Click: all its members", 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
@@ -4440,6 +4519,19 @@ function Overlord.LeaderboardUI:RefreshIfVisible()
         ui:RequestRefresh()
     end)
 end
+
+-- What the all-time window (LifetimeUI.lua) takes from this one, to look and scroll the same.
+Overlord.LeaderboardUI.Kit = {
+    Palette = GetPalette, Crest = LbCrestMarkup, SubPanel = CreateOfficialSubPanel,
+    Backdrop = ApplyOfficialFrameBackdrop, HeaderColor = ApplyOfficialHeaderColor, KillColumns = GetKillLayoutSegments,
+    Indicators = CreateScrollIndicators, Rail = AttachCleanScrollRail, ShowIndicators = UpdateLeaderboardScrollIndicator,
+    Extent = SetLeaderboardScrollExtent, Window = GetVirtualRowWindow, PrepareRow = PrepareVirtualRow,
+    HideUnused = HideUnusedVirtualRows, RingRow = LbPerf.RingRow, Glow = ApplyLbRowGlow, Secondary = SetSecondaryTextColor,
+    RaceIcon = SetRaceIcon, ClassIcon = SetClassIcon, ClassColor = GetClassColor, Truncate = TruncateTextToWidth,
+    MEDALS = MEDAL_COLORS, CRESTS = LB_CREST, SIDES = SitesWeek.RGB, KEYART = LB_KEYART,
+    MAIN_W = LB_MAIN_W, GUILD_W = LB_GUILD_KILLS_W, COL_GAP = LB_COL_GAP, PAD = LB_FRAME_PAD, HEADER_H = LB_HEADER_H,
+    KILL_ROW_H = KILL_ROW_HEIGHT, GUILD_ROW_H = GUILD_ROW_HEIGHT, BOOST = LB_SIZE_BOOST,
+}
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}

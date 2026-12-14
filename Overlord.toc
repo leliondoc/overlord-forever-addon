@@ -9,7 +9,7 @@
 ## Notes-ruRU: Захват зон на фронтах открытого мира (WoW Forever): синхронизация, карта, рейтинг.
 ## Notes-ptBR: Captura de zonas nas frentes do mundo aberto (WoW Forever): sincronização, mapa e classificação.
 ## Notes-zhCN: WoW Forever 开放世界战线的区域占领：同步、地图与排行榜。
-## Version: 2.8.6
+## Version: 2.9.0
 ## SavedVariables: OverlordDB
 ## SavedVariablesPerCharacter: OverlordCharDB
 ## IconTexture: Interface\AddOns\Overlord\Textures\overlord_minimap
@@ -25,6 +25,7 @@ ForeverLocaleFixes.lua
 FrontLocales.lua
 GroupFinderLocales.lua
 RankLocales.lua
+SideLocales.lua
 Core.lua
 RealmPools.lua
 UIShared.lua
@@ -70,6 +71,7 @@ Nemesis.lua
 CaptorSpot.lua
 GroupFinder.lua
 GroupFinderUI.lua
+CallAnswer.lua
 Ranks.lua
 PersonalFeats.lua
 RankProof.lua
@@ -80,8 +82,12 @@ Button.lua
 Popups.lua
 CornerWidget.lua
 Arena.lua
+SideBoards.lua
+CityBosses.lua
+LifetimeBoard.lua
 LeaderboardSearch.lua
 LeaderboardUI.lua
+LifetimeUI.lua
 WarRoom.lua
 SettingsPanel.lua
 LayerJumper.lua

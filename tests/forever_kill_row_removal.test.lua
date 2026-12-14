@@ -105,6 +105,32 @@ assert(lb.kills[burst] == nil, "Existing removed score was not purged on upgrade
 lb:SetPlayerKills(burst, 1088, true)
 assert(lb.kills[burst] == nil, "An old peer relayed the removed score back")
 
+-- 2026-12-14 : a total of another week, set aside for the week of 2026-12-09 alone. The saved
+-- copies leave at login by name, without a new cleanup of the whole ranking; from the reset on the
+-- player counts again.
+OverlordDB.campaignId = 20261209
+local moved = "Makaren Pro"
+assert(sync:IsDeniedKillContributor(moved) and not sync:IsDeniedKillContributor("Makaren Prime"),
+    "This week's row is not set aside, or the removal leaked to another character")
+lb.kills[moved], lb.kills["Makaren Prime"] = 3900, 7
+OverlordDB.leaderboardsByPool.global.kills[moved] = 3900
+OverlordDB.leaderboardSnapshot.kills[moved] = 3900
+OverlordDB.leaderboardScoreSanitizeVersion = 10
+assert(lb:EnsureLegacyScoreSanitized() == true, "A client already cleaned walks the whole ranking again")
+assert(lb:DropCampaignRemovedRows() and not lb:DropCampaignRemovedRows(), "The row is dropped once")
+assert(lb.kills[moved] == nil and OverlordDB.leaderboardsByPool.global.kills[moved] == nil
+    and OverlordDB.leaderboardSnapshot.kills[moved] == nil, "A saved copy of the row stayed")
+assert(lb.kills["Makaren Prime"] == 7, "Another character left with the row")
+lb.kills["Makaren Prime"] = nil
+lb:SetPlayerKills(moved, 3900, true)
+assert(lb.kills[moved] == nil, "A neighbour brought the row back")
+OverlordDB.campaignId = 20261216
+assert(not sync:IsDeniedKillContributor(moved), "The player is still set aside after the reset")
+lb:SetPlayerKills(moved, 12, true)
+assert(lb.kills[moved] == 12 and not lb:DropCampaignRemovedRows() and lb.kills[moved] == 12,
+    "The player's new week does not count")
+lb.kills[moved] = nil
+
 -- 2026-10-09 : the row removed on 2026-09-22 was injected again in a later campaign.
 -- It is refused on every campaign now, and clients already cleaned at version 8 purge
 -- their saved copy (and its guild) once more.

@@ -803,6 +803,7 @@ function Overlord.UI:ApplyUiScale()
     if Overlord.GroupFinderUI and Overlord.GroupFinderUI.ApplyFrameScale then
         Overlord.GroupFinderUI:ApplyFrameScale(sc)
     end
+    if Overlord.LifetimeUI then Overlord.LifetimeUI:ApplyFrameScale(sc) end
 end
 
 function Overlord.UI:UpdateUiScaleSlider()
@@ -1578,11 +1579,22 @@ function Overlord.UI:CreateZoneListSection(parent)
     end)
     zoneListFrame.lbBtn = lbBtn
 
-    -- 2.2.1: the Overlord website, a link to copy (same window as Discord and Contact), in
-    -- place of the "Your rank" button (the rank stays on its character sheet tab).
+    -- 2.9.0: the all-time ranking, a window of its own (LifetimeUI.lua), next to the weekly one.
+    local lifetimeBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
+        L.LIFETIME_BUTTON or "All-time Ranking", Overlord.PlayerFaction == "Horde"
+            and "Interface\\Icons\\Achievement_PVP_H_15" or "Interface\\Icons\\Achievement_PVP_A_15")
+    lifetimeBtn:SetPoint("TOPRIGHT", actionsCard, "TOPRIGHT", -4, gridTop)
+    AttachGridButtonTooltip(lifetimeBtn, L.LIFETIME_TITLE or "All-time honorable kills")
+    lifetimeBtn:SetScript("OnClick", function()
+        if Overlord.LifetimeUI then Overlord.LifetimeUI:Toggle() end
+    end)
+    zoneListFrame.lifetimeBtn = lifetimeBtn
+
+    -- The Overlord website, a link to copy (same window as Discord and Contact). 2.9.0: row 4,
+    -- left, in place of the Layers OL button (that window opens from the code at the top left).
     local websiteBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
         L.WEBSITE_BUTTON or "Website", "Interface\\AddOns\\Overlord\\Textures\\overlord_minimap")
-    websiteBtn:SetPoint("TOPRIGHT", actionsCard, "TOPRIGHT", -4, gridTop)
+    websiteBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))
     AttachGridButtonTooltip(websiteBtn, L.WEBSITE_BUTTON_TOOLTIP or L.WEBSITE_BUTTON or "Website")
     websiteBtn:SetScript("OnClick", function()
         Overlord.UI:ShowWebsitePopup()
@@ -1670,23 +1682,6 @@ function Overlord.UI:CreateZoneListSection(parent)
     zoneListFrame.groupsBtn = groupsBtn
     Overlord.UI.groupFinderBtn = groupsBtn
 
-    -- Layers OL (row 4, left): the window that explains the codes Overlord gives to layers, the
-    -- same one as a click on the code at the top left of the panel (2.7.0; the Layers window of
-    -- 2.5.0, and its way to another layer, are gone).
-    local layersBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
-        L.LJ_TITLE or "Layers",
-        Overlord.PlayerFaction == "Horde" and "Interface\\Icons\\Spell_Arcane_PortalOrgrimmar"
-            or "Interface\\Icons\\Spell_Arcane_PortalStormwind")
-    layersBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))
-    AttachGridButtonTooltip(layersBtn, L.LJ_CLICK_HINT or L.LJ_TITLE or "Layers")
-    layersBtn:SetScript("OnClick", function()
-        local jumper = Overlord.LayerJumper
-        if jumper and jumper.Toggle then jumper:Toggle() end
-    end)
-    zoneListFrame.layersBtn = layersBtn
-    if self.SetWC3ButtonUnavailable and not Overlord.LayerJumper then
-        self.SetWC3ButtonUnavailable(layersBtn, foreverUnavailable)
-    end
     if self.SetWC3ButtonUnavailable then
         if not Overlord.HallOfFameUI then
             self.SetWC3ButtonUnavailable(hofBtn, foreverUnavailable)
@@ -2666,7 +2661,7 @@ function Overlord.UI:RefreshActionGridActiveState()
     nextState.tutorial = Overlord.Popups and Overlord.Popups.IsQuickGuideShown and Overlord.Popups:IsQuickGuideShown() or false
     nextState.website = discordPopupFrame and discordPopupFrame:IsShown() and linkPopupKind == "website" or false
     nextState.discord = discordPopupFrame and discordPopupFrame:IsShown() and linkPopupKind == "discord" or false
-    nextState.layers = Overlord.LayerJumper and Overlord.LayerJumper.IsShown and Overlord.LayerJumper:IsShown() or false
+    nextState.lifetime = Overlord.LifetimeUI and Overlord.LifetimeUI:IsShown() or false
     nextState.front = self._frontPickerPopup and self._frontPickerPopup:IsShown() or false
     nextState.settings = Overlord.SettingsPanel and Overlord.SettingsPanel.IsOpen and Overlord.SettingsPanel:IsOpen() or false
     local prev = self._actionGridOpenState
@@ -2715,7 +2710,7 @@ function Overlord.UI:RefreshActionGridActiveState()
     panelOpen(zoneListFrame.tutorialBtn, nextState.tutorial)
     panelOpen(zoneListFrame.websiteBtn, nextState.website)
     panelOpen(zoneListFrame.discordBtn, nextState.discord)
-    panelOpen(zoneListFrame.layersBtn, nextState.layers)
+    panelOpen(zoneListFrame.lifetimeBtn, nextState.lifetime)
     panelOpen(self.frontPickerBtn, nextState.front)
     panelOpen(zoneListFrame.settingsBtn, nextState.settings)
     if Overlord.Button and Overlord.Button.RefreshGeneralButton then
@@ -2754,12 +2749,6 @@ function Overlord.UI:RefreshActionGridLabels()
         and discordBtn.label._olLabelText ~= L.DISCORD_BUTTON then
         discordBtn.label._olLabelText = L.DISCORD_BUTTON
         discordBtn.label:SetText(L.DISCORD_BUTTON)
-    end
-    local layersBtn = zoneListFrame.layersBtn
-    if layersBtn and layersBtn.label and L.LJ_TITLE
-        and layersBtn.label._olLabelText ~= L.LJ_TITLE then
-        layersBtn.label._olLabelText = L.LJ_TITLE
-        layersBtn.label:SetText(L.LJ_TITLE)
     end
 end
 

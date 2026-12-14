@@ -33,8 +33,8 @@ for _, file in ipairs({ "Outpost.lua", "GuildKeepSites.lua" }) do
     for key in readAll(file):gmatch('displayNameKey%s*=%s*"([%w_]+)"') do siteKeys[#siteKeys + 1] = key end
 end
 -- 2.0.5: 11 outposts (one per front, plus four open-world sites) and 5 keeps; Tanaris's
--- outpost makes 12.
-assert(#siteKeys == 17, "expected 17 site name keys, found " .. #siteKeys)
+-- outpost makes 12, Riverglades's 13.
+assert(#siteKeys == 18, "expected 18 site name keys, found " .. #siteKeys)
 
 for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "zhCN", "zhTW" }) do
     Overlord = { L = {} }
@@ -116,7 +116,7 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
             for i = 1, #a do assert(zone.prereqZones[i] == a[i], frontId .. ": " .. zone.id .. " map prereqs differ") end
         end
     end
-    assert(fronts == 8, "eight fronts expected, got " .. fronts)
+    assert(fronts == 9, "nine fronts expected, got " .. fronts)
     local hillsbrad = Overlord.Fronts.Registry.hillsbrad
     assert(#hillsbrad.zones == 10, "Hillsbrad is a 10-point front")
     -- Each name on its own point (a shifted index in FrontLocales would still give
@@ -130,13 +130,21 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
             assert(L.ZONE_NAMES[id] == name, id .. " is named " .. tostring(L.ZONE_NAMES[id]))
         end
         assert(L.OUTPOST_HILLSBRAD_NAME == "Lordaeron Watch", "outpost named " .. tostring(L.OUTPOST_HILLSBRAD_NAME))
-        for id, name in pairs({ tanaris_watchers = "Valley of the Watchers", tanaris_lost_rigger = "Lost Rigger Cove",
-            tanaris_thistleshrub = "Thistleshrub Valley", tanaris_dunemaul = "Dunemaul Compound",
+        for id, name in pairs({ tanaris_southmoon = "Southmoon Ruins", tanaris_lost_rigger = "Lost Rigger Cove",
+            tanaris_thistleshrub = "Thistleshrub Valley", tanaris_noonshade = "Noonshade Ruins",
             tanaris_noxious_lair = "The Noxious Lair", tanaris_sandsorrow = "Sandsorrow Watch",
             tanaris_eastmoon = "Eastmoon Ruins", tanaris_gaping_chasm = "The Gaping Chasm",
             tanaris_southbreak = "Southbreak Shore", tanaris_waterspring = "Waterspring Field" }) do
             assert(L.ZONE_NAMES[id] == name, id .. " is named " .. tostring(L.ZONE_NAMES[id]))
         end
+        for id, name in pairs({ riverglades_farholde = "Farholde Keep", riverglades_rogmar = "Rog'mar",
+            riverglades_meadowsbrook = "Meadowsbrook", riverglades_twilight_shroud = "Twilight's Shroud",
+            riverglades_kroldok = "Krol'dok Stronghold", riverglades_sunnyglade = "Sunnyglade",
+            riverglades_terral_watch = "Terral's Watch", riverglades_windstead = "Windstead",
+            riverglades_bolderok = "Bolder'ok", riverglades_tower = "Riverglades Tower" }) do
+            assert(L.ZONE_NAMES[id] == name, id .. " is named " .. tostring(L.ZONE_NAMES[id]))
+        end
+        assert(L.OUTPOST_RIVERGLADES_NAME == "Turner's Logging Camp", "outpost named " .. tostring(L.OUTPOST_RIVERGLADES_NAME))
         assert(L.OUTPOST_TANARIS_NAME == "Broken Pillar", "outpost named " .. tostring(L.OUTPOST_TANARIS_NAME))
     elseif loc == "frFR" then
         assert(L.ZONE_NAMES.tanaris_lost_rigger == "Crique des Gréements" and L.ZONE_NAMES.tanaris_thistleshrub
@@ -150,4 +158,4 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
     end
     assert(L.OUTPOST_HILLSBRAD_NAME and L.OUTPOST_HILLSBRAD_NAME ~= "", loc .. ": no Hillsbrad outpost name")
 end
-print("Forever front registry: structure, panel order and names of 8 fronts and every site in 9 languages OK")
+print("Forever front registry: structure, panel order and names of 9 fronts and every site in 9 languages OK")

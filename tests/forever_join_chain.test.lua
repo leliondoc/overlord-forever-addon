@@ -566,4 +566,83 @@ ticker.run()
 pump(3)   -- (2.2.2: one channel operation per CHANNEL_OP_GAP, whatever sequence it belongs to)
 assert(not held[5] and held[6] == channel and held[1] == "LocalDefense", "the stray pad stayed, or more was left")
 
+-- 2.8.7: General given back its /1 (report 2026-12-08). A character shifted once (General saved
+-- at /2, /1 free for good): ours lands on /1 at every login. Right after that join, ours and
+-- General swap, General keeps its colour, and nothing else of the player's moves.
+do
+    local swaps, colours = {}, {}
+    local plainName = GetChannelName
+    GetChannelName = function(which)
+        if type(which) == "number" then
+            if held[which] then return which, held[which] end
+            return 0
+        end
+        return plainName(which)
+    end
+    C_ChatInfo = C_ChatInfo or {}
+    local realSwap, realDescribe = C_ChatInfo.SwapChatChannelsByChannelIndex, C_ChatInfo.GetChannelInfoFromIdentifier
+    C_ChatInfo.SwapChatChannelsByChannelIndex = function(a, b)
+        swaps[#swaps + 1] = { a, b }
+        held[a], held[b] = held[b], held[a]
+    end
+    C_ChatInfo.GetChannelInfoFromIdentifier = function(nm)
+        if type(nm) ~= "string" then return nil end
+        return { name = nm, zoneChannelID = nm:find("^General") and 1 or (nm:find("^Trade") and 2 or 0) }
+    end
+    local realColours, realChange = ChatTypeInfo, ChangeChatColor
+    ChatTypeInfo = {}
+    for n = 1, 20 do ChatTypeInfo["CHANNEL" .. n] = { r = n / 100, g = 0.5, b = 0.25 } end
+    ChangeChatColor = function(kind, r, g, b) colours[#colours + 1] = { kind = kind, r = r, g = g, b = b } end
+    local function fresh() swaps, colours = {}, {} end
+
+    -- The shifted character: General /2, Trade /3, LocalDefense /4, /1 free.
+    fresh()
+    OverlordDB.channelHoles = nil
+    at = seat({ [2] = "General - Elwynn Forest", [4] = "LocalDefense" }, { [3] = "Trade" }, 20)
+    assert(#swaps == 1 and swaps[1][1] == 1 and swaps[1][2] == 2, "ours on /1 ahead of General did not swap with it")
+    assert(held[1] == "General - Elwynn Forest" and GetChannelName(channel) == 2 and held[4] == "LocalDefense" and kept[3],
+        "General is not back on /1, or another channel moved")
+    assert(#colours == 2 and colours[1].kind == "CHANNEL1" and colours[1].r == 0.02
+        and colours[2].kind == "CHANNEL2" and colours[2].r == 0.01, "General did not keep its colour")
+    -- (The free /1 is not remembered as the player's own: the list changed after our join.)
+    pump(60)
+    assert(not (OverlordDB.channelHoles and OverlordDB.channelHoles[myName] == "2,3,4"),
+        "the free /1 was remembered after General got it back")
+    -- The next login: General saved on /1, ours lands after it, nothing swaps.
+    fresh()
+    at = seat({ [1] = "General - Elwynn Forest", [4] = "LocalDefense" }, { [3] = "Trade" }, 20)
+    assert(at == 2 and #swaps == 0 and #colours == 0, "a character already repaired was swapped again: /" .. at)
+    -- Ours on /1 but /2 is not General (the player left General): nothing moves.
+    fresh()
+    at = seat({ [2] = "Trade - City", [3] = "LocalDefense" }, nil, 20)
+    assert(at == 1 and #swaps == 0 and held[2] == "Trade - City", "a channel other than General was swapped")
+    -- Ours anywhere but /1: nothing moves.
+    fresh()
+    at = seat({ [1] = "LocalDefense", [3] = "General - Elwynn Forest" }, nil, 20)
+    assert(at == 2 and #swaps == 0, "ours off /1 swapped a channel")
+    fresh()
+    at = seat({ [1] = "LocalDefense", [2] = "General - Elwynn Forest" }, nil, 20)
+    assert(at == 3 and #swaps == 0 and held[1] == "LocalDefense", "ours on /3 swapped the player's /1 and /2")
+    -- A protected name is never read, and an instance swaps nothing.
+    fresh()
+    canaccessvalue = function(v) return v ~= "General - Elwynn Forest" end
+    at = seat({ [2] = "General - Elwynn Forest" }, nil, 20)
+    canaccessvalue = nil
+    assert(at == 1 and #swaps == 0, "a protected channel name was read")
+    model({ [1] = channel, [2] = "General - Elwynn Forest" })
+    fresh()
+    Overlord.InstanceSuspended = true
+    local savedInside = IsInInstance
+    IsInInstance = function() return true, "pvp" end
+    assert(sync:GiveBackGeneralSeat(1) == false and #swaps == 0, "a swap was made inside an instance")
+    IsInInstance = savedInside
+    Overlord.InstanceSuspended = false
+    -- No swap API on the client: nothing, and no error.
+    C_ChatInfo.SwapChatChannelsByChannelIndex = nil
+    assert(sync:GiveBackGeneralSeat(1) == false, "a client without the swap API swapped")
+    C_ChatInfo.SwapChatChannelsByChannelIndex, C_ChatInfo.GetChannelInfoFromIdentifier = realSwap, realDescribe
+    ChatTypeInfo, ChangeChatColor = realColours, realChange
+    GetChannelName = plainName
+end
+
 print("forever_join_chain: ok")

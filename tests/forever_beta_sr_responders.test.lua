@@ -60,10 +60,24 @@ sync:OnSyncRequest("Horde Joiner", payload, "BETA")
 assert(responded(), "An updated neighbour was refused next to an outdated one")
 release()
 Overlord.Relay.IsOutdatedMapPeer = nil
-sync:OnSyncRequest("Seven Joiner", "H:2.6.0:0:::T", "BETA")
-assert(responded(), "A 2.6.0 client was refused")
+-- 2.9.0: a version whose maps we refuse still gets the keeps' and outposts' history.
+do
+    local asked, respond = {}, sync.RespondOutpostHistory
+    sync.RespondOutpostHistory = function(_, name) asked[#asked + 1] = name end
+    sync:OnSyncRequest("Last Joiner", "H:2.8.6:0:::H", "WHISPER")
+    sync:OnSyncRequest("Old Joiner", "H:1.6.3:0:::H", "WHISPER")
+    sync:OnSyncRequest("Last Joiner", "H:2.8.6:0:::T", "BETA")
+    assert(#asked == 1 and asked[1] == "Last Joiner" and not responded(), "history of a 2.8.6 neighbour: " .. #asked)
+    sync.RespondOutpostHistory = respond
+end
+sync:OnSyncRequest("Nine Joiner", "H:2.9.0:0:::T", "BETA")
+assert(responded(), "A 2.9.0 client was refused")
 release()
--- 2.6.0: Tanaris, 10 more zone ids: a request stating 2.5.5 holds another map layout.
+-- 2.9.0: Arathi and Tanaris redrawn, Riverglades: a request stating 2.8.6 holds another map layout.
+sync:OnSyncRequest("Eight Old", "H:2.8.6:0:::T", "BETA")
+assert(not responded(), "A 2.8.6 request was answered under the 2.9.0 floor")
+release()
+-- (2.6.0: Tanaris, 10 more zone ids.)
 sync:OnSyncRequest("Five Old", "H:2.5.5:0:::T", "BETA")
 assert(not responded(), "A 2.5.5 request was answered under the 2.6.0 floor")
 release()

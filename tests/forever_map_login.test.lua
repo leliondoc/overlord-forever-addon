@@ -35,7 +35,7 @@ local function assertGlobalMap()
             end
         end
     end
-    assert(capitals == 16, "Global snapshot omitted a front's capitals")
+    assert(capitals == 18, "Global snapshot omitted a front's capitals")
     return pages
 end
 assertGlobalMap()

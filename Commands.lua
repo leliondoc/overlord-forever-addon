@@ -438,11 +438,13 @@ local PERF_MODULES = {
     -- 2.3.0: the whisper mesh and the guild lane carry the data while the channel is refused.
     "ChannelDirectory", "GuildLane",
     -- 2.5.1: the Layers window and the action bar shortcut.
-    "LayerJumper",
+    "LayerJumper", "LifetimeUI", "CallAnswer",
     -- 2.7.0: the banner on the nameplate of an enemy capturer in sight.
     "CaptorSpot",
     -- 2.8.0: Arena, ZoneDefense, MapWorldEmblems, CornerWidget, KillingBlows; 2.8.1: WarRoom, PersonalFeats.
     "Arena", "ZoneDefense", "MapWorldEmblems", "CornerWidget", "KillingBlows", "WarRoom", "PersonalFeats",
+    -- 2.9.0: city leaders slain, all-time honorable kills and the catch-up they share.
+    "CityBosses", "Lifetime", "SideBoards",
 }
 local PERF_SPIKE_MS = 50
 local perfState = nil
@@ -885,6 +887,7 @@ local function ShowHelp()
     Overlord:PrintNotification(L.HELP_GUIDE)
     if L.HELP_GUILD_KILLS then Overlord:PrintNotification(L.HELP_GUILD_KILLS) end
     if L.HELP_GROUPS then Overlord:PrintNotification(L.HELP_GROUPS) end
+    if L.HELP_CALLS then Overlord:PrintNotification(L.HELP_CALLS) end
     if L.HELP_WARROOM then Overlord:PrintNotification(L.HELP_WARROOM) end
     Overlord:PrintNotification(L.HELP_FOOTER)
 end
@@ -1134,6 +1137,9 @@ local function CommandHandler(msg)
 
     elseif cmd == "groups" or cmd == "group" then
         if Overlord.GroupFinder then Overlord.GroupFinder:HandleCommand(args) end
+
+    elseif cmd == "horn" or cmd == "coming" or cmd == "join" then
+        if Overlord.CallAnswer then Overlord.CallAnswer:OnKey(cmd) end
 
     elseif cmd == "war" or cmd == "warroom" then
         if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("warroom") end

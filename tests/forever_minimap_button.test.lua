@@ -14,6 +14,7 @@ function methods:SetParent(parent) self.parent = parent end
 function methods:SetPoint(...) self.point = { ... } end
 function methods:GetPoint() return unpack(self.point or {}) end
 function methods:ClearAllPoints() self.point = nil end
+function methods:RegisterForDrag(...) self.drag = { ... } end
 function methods:SetScript(event, fn) self.scripts[event] = fn end
 function methods:HookScript(event, fn) self.hooks[event] = fn end
 function methods:CreateTexture() return frame(self) end
@@ -51,6 +52,22 @@ function GetMinimapShape() return "SQUARE" end
 markers:SetMinimapButtonPos(math.pi / 4)
 position(115, 55)
 assert(markers:CreateMinimapButton() == button)
+-- 2.9.0: the left click held moves it, round the cursor's side of the minimap, and it is kept.
+do
+    assert(button.drag[1] == "LeftButton" and button.drag[2] == "RightButton", "the left click does not drag")
+    local shape, tip = GetMinimapShape, GameTooltip
+    GetMinimapShape = nil
+    GameTooltip = { Hide = function() end }
+    Minimap.GetCenter = function() return 100, 100 end
+    Minimap.GetEffectiveScale = function() return 1 end
+    GetCursorPosition = function() return 100, 400 end
+    button.scripts.OnDragStart(button)
+    button.scripts.OnUpdate(button)
+    position(0, 55)
+    button.scripts.OnDragStop(button)
+    assert(not button.scripts.OnUpdate and math.abs(OverlordDB.minimapAngle - math.pi / 2) < 0.001, "the place is not kept")
+    GetMinimapShape, GameTooltip = shape, tip
+end
 
 -- A collector owns the anchor, even when it leaves the original parent intact.
 local bag = frame()

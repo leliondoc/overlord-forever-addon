@@ -528,7 +528,10 @@ Overlord.Sync.TRUCELESS_VERSION = "2.0.2"
 -- together with what moves "~y" (the zone ids, or Relay MAP_LAYOUT_SALT).
 -- 2.0.8: the launch floor (Relay MAP_LAYOUT_SALT, front marks required on C and ZS).
 -- 2.6.0: Tanaris, the eighth front (10 more zone ids in "~y").
-Overlord.Sync.MAP_LAYOUT_VERSION = "2.6.0"
+-- 2.9.0: Riverglades, the ninth front; Arathi (layoutRev 2) and Tanaris redrawn.
+Overlord.Sync.MAP_LAYOUT_VERSION = "2.9.0"
+-- The oldest version whose keep and outpost history request (SR "H") is answered.
+Overlord.Sync.HISTORY_MIN_VERSION = "2.6.0"
 function Overlord.Sync:IsOutdatedMapPeer(name, version)
     -- The version a request states decides alone (2.0.3: unless the requester's own
     -- presence says another map layout): a player who has just updated is still known
@@ -868,6 +871,8 @@ function Overlord.Sync:JoinChannel(attempt, generation)
         if id and id > 0 then
             FinishJoinAttempt()
             if Overlord.Sync.NoteJoinChainEnd then Overlord.Sync:NoteJoinChainEnd(true) end
+            -- 2.8.7: landed on /1 ahead of the game's General: General gets its /1 back (SyncAux).
+            pcall(Overlord.Sync.GiveBackGeneralSeat, Overlord.Sync, id)
             -- (2.0.2: after the truce's retirement, one neighbour heard as updated instead
             -- of a broadcast, see SendLoginMapPeerRequest.)
             if not Overlord.Sync:SendLoginMapPeerRequest() then Overlord.Sync:SendSyncRequest() end
@@ -2454,9 +2459,9 @@ function Overlord.Sync:SendAddonChecked(msg, chatType, target, prefix)
         row.refused = row.refused + 1
         row.lastCode, row.lastCodeAt = result, GetTime()
         -- 2.2.0: a whisper refused (the server's throttle): the chain waits for its tokens to refill.
-        -- Only zero the main OverlordF chain on main-prefix refusals or an explicit Blizzard throttle (code 3).
-        local directory = chatType == "WHISPER"
-            and (not prefix or prefix == PREFIX or result == 3)
+        -- (The server counts each prefix apart: a horn answer or a group sign-up refused says
+        -- nothing of the chain's, which would stop carrying kills for nothing.)
+        local directory = chatType == "WHISPER" and (not prefix or prefix == PREFIX)
             and Overlord.ChannelDirectory
         -- 2.8.2: an arena whisper refused stops the arena alone (SyncDirectory NoteWhisperRefused).
         if directory and directory.NoteWhisperRefused then
@@ -2538,7 +2543,7 @@ Overlord.Sync.CHANNEL_KILL_INTERVAL = 30
 -- 2.8.2: the Gurubashi Arena (AC, AQ, AL) neither: the channel's and the group's one message a
 -- second belongs to the kills (SyncRelay ARENA).
 Overlord.Sync.CHANNEL_OFF_KINDS = { GK = true, GC = true, GA = true, GH = true, G7 = true, LO = true, LOC = true, LK = true, LC = true, LR = true, ZA = true,
-    AC = true, AQ = true, AL = true }
+    AC = true, AQ = true, AL = true, BC = true, SQ = true, SL = true }
 
 function Overlord.Sync:TakeChannelToken(critical)
     local now = GetTime()
@@ -3396,6 +3401,14 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
         end
     elseif msgType == "FC" then
         self:OnReceiveFactionCall(payload or "", sender)
+    elseif msgType == "BC" then
+        if Overlord.CityBosses then
+            ok, err = pcall(Overlord.CityBosses.OnReceive, Overlord.CityBosses, msgType, payload or "", sender, channel)
+        end
+    elseif msgType == "SQ" or msgType == "SL" then
+        if Overlord.SideBoards then
+            ok, err = pcall(Overlord.SideBoards.OnReceive, Overlord.SideBoards, msgType, payload or "", sender, channel)
+        end
     elseif msgType == "AC" or msgType == "AQ" or msgType == "AL" then
         if Overlord.Arena then
             ok, err = pcall(Overlord.Arena.OnReceive, Overlord.Arena, msgType, payload or "", sender, channel)
@@ -3604,6 +3617,7 @@ local function PersistSyncedZoneState(zone)
     local persisted = Overlord.CaptureLease and Overlord.CaptureLease.GetPersistableView
         and Overlord.CaptureLease:GetPersistableView(zone) or zone
     OverlordDB.zones[zone.id] = {
+        layout = Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zone.id) or nil,
         status = persisted.status,
         killsCurrent = persisted.killsCurrent,
         allyKillsCurrent = persisted.allyKillsCurrent,
@@ -4163,8 +4177,8 @@ local function AppendShardTagToPlayerName(nameHint, shardHint, enemy)
     local shardMod = Overlord.Shard
     if not sid then return nameHint end
     -- 2.7.0 (Layers OL): the mark is shown by its code ("Name, layer #OL37"); a mark without a
-    -- number shows nothing. One proven on our layer says so. Plain text: nothing to click, no
-    -- way to another layer is offered.
+    -- number shows nothing. One proven on our layer says so. Plain text: nothing to click here
+    -- ("Join", on a horn or an allied assault, is the game's ordinary group invitation: CallAnswer).
     local code = shardMod and shardMod.DisplayCode and shardMod:DisplayCode(sid) or nil
     if not code then return nameHint end
     local ours = shardMod.IsOurLayer and shardMod:IsOurLayer(sid)
@@ -6655,8 +6669,12 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
         senderEvidencePage = math.floor(senderEvidencePage)
     end
     CheckRemoteVersion(senderVersion)
+    -- 2.9.0: the keeps' and outposts' history has nothing to do with the fronts' layout: a version
+    -- whose maps we no longer exchange still gets it.
+    local historyAsked = senderRequestMode == "H" and directSR and type(senderVersion) == "string"
+        and senderVersion:match("^%d+%.%d+%.%d+$") and CompareVersions(senderVersion, self.HISTORY_MIN_VERSION) >= 0
     -- 1.8.2: a client from before 1.7.0 is not answered (map, keeps, history).
-    if self:IsOutdatedMapPeer(replyToOverride or sender, senderVersion) then
+    if not historyAsked and self:IsOutdatedMapPeer(replyToOverride or sender, senderVersion) then
         NoteOutdated("outdatedRequests")
         return
     end

@@ -8,10 +8,12 @@ local sync = addon.Sync
 local net = { peers = {}, stats = { sent = 0, received = 0, dropped = 0 } }
 addon.Relay = net
 local allowed = {}
-for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GW GE GP GX GD GM AC AQ AL"):gmatch("%S+") do
+for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GW GE GP GX GD GM AC AQ AL BC SQ SL"):gmatch("%S+") do
     allowed[kind] = true
 end
 -- AC/AQ/AL: the Gurubashi Arena (Arena.lua), a capture broadcast and its point-to-point catch-up.
+-- BC/SQ/SL (2.9.0): city leaders slain (CityBosses.lua), and the catch-up it shares with the
+-- all-time board (SideBoards.lua). Everything said of the arena below holds for them (ARENA.kinds).
 -- ZD (2.4.0: defenders a capturer cannot see, ZoneDefense.lua) is read and passed on only while
 -- ZoneDefense.HOLDS_CAPTURES is on: off, it means nothing, and nobody's relay pays for it. A relay
 -- before 2.4.0 neither reads nor passes it on.
@@ -271,7 +273,10 @@ end
 -- /ov network), never the relay's: a refusal by design does not turn the network light yellow.
 -- The arena's catch-up fills the gaps.
 -- (One table: the main chunk is at Lua 5.1's 200 locals.)
-local ARENA = { kinds = { AC = true, AQ = true, AL = true }, admitBelow = 8, queueMax = 4,
+local ARENA = { kinds = { AC = true, AQ = true, AL = true, BC = true, SQ = true, SL = true }, admitBelow = 8, queueMax = 4,
+    -- (2.9.0: among themselves: the arena, then the city leaders, then the boards' catch-up, whose long
+    -- pages hold two places at most and give one up to the others.)
+    side = { SQ = true, SL = true }, sideMax = 2,
     bytes = 500, byteCap = 500, byteRate = 150 }
 local function isArena(p) return p ~= nil and ARENA.kinds[p.kind] == true end
 -- An arena copy lost on any path: its own counter, never the relay's (see above).
@@ -320,6 +325,16 @@ end
 -- a flood of made-up captures never pushes the other tables' routine keys out.
 ARENA.routed, ARENA.routedOrder, ARENA.ROUTED_SEC = {}, {}, 360
 local function notArena(p) return not isArena(p) end
+function ARENA.isFirst(p) return isArena(p) and not ARENA.side[p.kind] and p.kind ~= "BC" end
+function ARENA.isLeader(p) return p.kind == "BC" end
+function ARENA.sideCount()
+    local count = 0
+    for i = bulkLane.head, #bulkLane.items do
+        local item = bulkLane.items[i]
+        if item and ARENA.side[item.p.kind] then count = count + 1 end
+    end
+    return count
+end
 local function queuedArenaCount()
     local count = 0
     for i = bulkLane.head, #bulkLane.items do
@@ -508,16 +523,20 @@ end
 -- An arena packet (see isArena), started or not, whose next copy is not leaving right now:
 -- given up before anything else.
 local function waitingArenaIndex()
+    local first
     for i = bulkLane.head, #bulkLane.items do
         local item = bulkLane.items[i]
         local task = item and item.tasks[item.index]
-        if item and isArena(item.p) and not (task and task.sending) then return i end
+        if item and isArena(item.p) and not (task and task.sending) then
+            if ARENA.side[item.p.kind] then return i end
+            first = first or i
+        end
     end
-    return nil
+    return first
 end
-local function dropWaitingArena()
+local function dropWaitingArena(sideOnly)
     local i = waitingArenaIndex()
-    if not i then return false end
+    if not i or (sideOnly and not ARENA.side[bulkLane.items[i].p.kind]) then return false end
     local item = table.remove(bulkLane.items, i)
     dedup.abandon(item.tasks, item.index)
     ARENA.uncover(item)
@@ -880,6 +899,12 @@ function net.LocalMapLayout()
             for i = 1, #text do h = (h * 33 + text:byte(i)) % 2147483647 end
             hash, count = (hash + h) % 2147483647, count + 1
         end
+        -- (2.9.0: a front redrawn on the same point ids, Fronts layoutRev.)
+        if type(front) == "table" and front.layoutRev then
+            local text, h = tostring(front.id) .. "#" .. front.layoutRev, 5381
+            for i = 1, #text do h = (h * 33 + text:byte(i)) % 2147483647 end
+            hash = (hash + h) % 2147483647
+        end
     end
     if count == 0 then return "0000" end -- registry not loaded yet: not cached
     if net.MAP_LAYOUT_SALT then
@@ -1094,7 +1119,7 @@ net.HashFrac = hashFrac
 -- channel/group/same-faction copies. Transport only, never acceptance.
 local CROSS_FULL_BRIDGES, CROSS_TARGET, CROSS_MIN_SHARE = 8, 4, 0.02
 local CROSS_ELECTED_KINDS = { NH = true, SH = true, ZS = true, OP = true, GW = true,
-    FK = true, MN = true, MS = true, GP = true, ZD = true, AC = true }
+    FK = true, MN = true, MS = true, GP = true, ZD = true, AC = true, BC = true }
 -- (2.8.2: AC, the arena's captures, now that the member-list chain carries them to a whole side.)
 local sameFactionBridges, sameFactionBridgesOrder = {}, {}
 local bridgeCountCache = { at = -1000, value = 0 }
@@ -1520,7 +1545,7 @@ end
 -- quarter of relay bytes (2026-10-01). The owner still sends its own copies to its
 -- channel, group and Battle.net friends.
 local CATCHUP_KINDS = {}
-for kind in ("SR ZA HR HA HB LK LC LR LO LOC GY CA GR CR AQ AL"):gmatch("%S+") do CATCHUP_KINDS[kind] = true end
+for kind in ("SR ZA HR HA HB LK LC LR LO LOC GY CA GR CR AQ AL SQ SL"):gmatch("%S+") do CATCHUP_KINDS[kind] = true end
 local function isPointToPointCatchup(kind, target)
     return CATCHUP_KINDS[kind] == true and target ~= nil and target ~= "*"
 end
@@ -2490,8 +2515,13 @@ function net:Queue(p, immediate)
         self.stats.zaBatchSkipped = (self.stats.zaBatchSkipped or 0) + 1
         return rejectAdmission(p)
     end
-    if isArena(p) and (queuedCount() >= ARENA.admitBelow or queuedArenaCount() >= ARENA.queueMax) then
-        return rejectAdmission(p)
+    if isArena(p) then
+        local side = ARENA.side[p.kind]
+        -- (The pages of the side boards waiting here never close the door to a capture.)
+        if queuedCount() - (side and 0 or ARENA.sideCount()) >= ARENA.admitBelow or (side and ARENA.sideCount() >= ARENA.sideMax)
+            or (queuedArenaCount() >= ARENA.queueMax and (side or not dropWaitingArena(true))) then
+            return rejectAdmission(p)
+        end
     end
     local urgent = isUrgent(p)
     local catchup = isCatchup(p)
@@ -2847,7 +2877,9 @@ pump = function()
     -- They never delay a ready request, ranking row, map page or live state.
     -- The arena only when nothing else waits at all (see isArena).
     if not index and queuedCount() == queuedArenaCount() then
-        index = net._readyIndex(bulkLane, isArena, channelReady, now, criticalReady)
+        index = net._readyIndex(bulkLane, ARENA.isFirst, channelReady, now, criticalReady)
+            or net._readyIndex(bulkLane, ARENA.isLeader, channelReady, now, criticalReady)
+            or net._readyIndex(bulkLane, isArena, channelReady, now, criticalReady)
         if index then lane = bulkLane end
     end
     if not index then
@@ -2944,6 +2976,8 @@ pump = function()
             local retryLane = lane
             if isArena(item.p) then
                 ARENA.lost(item.p, "arenaDropped")
+                -- (A page of the side boards goes to one player: a piece short, the rest is no use.)
+                if ARENA.side[item.p.kind] then item.index = #item.tasks + 1 end
             elseif task.retries <= 3 and ARENA.room(retryLane, item.p) then
                 retryLane.items[#retryLane.items + 1] = {
                     p = item.p, tasks = { task }, index = 1, protected = item.protected, queuedAt = item.queuedAt,
@@ -3516,10 +3550,10 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
             end
         end
         local routineBook, routineOrder, routineMax = routineForwarded, routineForwardedOrder, 250
-        if not routineKey and p.kind == "AC" and p.target == "*" then
+        if not routineKey and (p.kind == "AC" or p.kind == "BC") and p.target == "*" then
             local ts, capturer = p.payload:match("^1:[^:]*:(%d+):[^:]*:([^:]*):")
             if ts then
-                routineKey, routineWindow = "AC|" .. ts .. "|" .. capturer:lower(), ARENA.ROUTED_SEC
+                routineKey, routineWindow = p.kind .. "|" .. ts .. "|" .. capturer:lower(), ARENA.ROUTED_SEC
                 routineBook, routineOrder, routineMax = ARENA.routed, ARENA.routedOrder, 64
                 p.arenaRouted = routineKey
             end

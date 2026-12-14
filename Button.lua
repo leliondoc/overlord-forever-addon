@@ -529,6 +529,14 @@ local function CreateCallHorn(f, kind)
     horn:SetPoint("CENTER", 0, -1)
     horn:RegisterForClicks("LeftButtonUp")
     horn._olCallHorn = true
+    -- 2.9.0: the guild horn can be dragged to an action bar. The prompt covers the screen: it
+    -- closes so that the macro on the cursor can be dropped.
+    if kind == "guild" then
+        horn:RegisterForDrag("LeftButton")
+        horn:SetScript("OnDragStart", function()
+            if Overlord.ActionShortcut and Overlord.ActionShortcut:PickupHorn() then HideCallPrompt() end
+        end)
+    end
     local icon = horn:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints()
     icon:SetTexture(spec.icon)
@@ -571,6 +579,9 @@ local function CreateCallHorn(f, kind)
             GameTooltip:AddLine(L[spec.blockedTip] or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         else
             GameTooltip:AddLine(L[spec.shared] or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+        end
+        if kind == "guild" then
+            GameTooltip:AddLine(L.CALL_DRAG_TIP or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         end
         GameTooltip:Show()
     end)

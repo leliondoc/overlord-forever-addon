@@ -1628,12 +1628,15 @@ local function TryPrintOutpostAssaultAlert(siteKey, stBefore, stAfter)
     local attacker = Overlord:GuildChatTag(assaultGuild, assaultFac)
     local holder = defendedGuild ~= "" and Overlord:GuildChatTag(defendedGuild, holderFac) or nil
     if pf and assaultFac == pf then
+        -- 2.9.0: "Join" asks the player taking it for a place in his group (CallAnswer.lua).
+        local join = Overlord.CallAnswer and Overlord.CallAnswer:SiteLink(siteKey,
+            NormalizeOpCapturerName(stAfter.opRelayCapturerName or stAfter.opOfficialCapturerName)) or ""
         if holder and L.OUTPOST_ALLY_ASSAULT_VS then
             Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.OUTPOST_ALLY_ASSAULT_VS,
-                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey))
+                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey) .. join)
         elseif L.OUTPOST_ALLY_ASSAULT then
             Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.OUTPOST_ALLY_ASSAULT,
-                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey))
+                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey) .. join)
         end
     else
         if holder and L.OUTPOST_ENEMY_ASSAULT_VS then

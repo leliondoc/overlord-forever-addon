@@ -3958,7 +3958,9 @@ function Overlord.MapMarkers:CreateMinimapButton()
     local angle = (OverlordDB and OverlordDB.minimapAngle) or math.rad(200)
     self:SetMinimapButtonPos(angle)
 
-    minimapButton:RegisterForDrag("RightButton")
+    -- 2.9.0: held left click moves it, as the other addons' buttons do (the right one still does).
+    -- The game sends no click for a press that became a drag: the panel stays as it was.
+    minimapButton:RegisterForDrag("LeftButton", "RightButton")
     minimapButton:RegisterForClicks("LeftButtonUp")
 
     minimapButton:SetScript("OnClick", function(_, button)
@@ -3979,6 +3981,7 @@ function Overlord.MapMarkers:CreateMinimapButton()
         if OverlordDB then OverlordDB.minimapAngle = a end
     end
     minimapButton:SetScript("OnDragStart", function(btn)
+        GameTooltip:Hide()
         btn:SetScript("OnUpdate", OnDragUpdate)
     end)
     minimapButton:SetScript("OnDragStop", function(btn)
@@ -5590,6 +5593,19 @@ function Overlord.MapMarkers:SetUserWaypointForOutpostSite(site, opts)
         if not opts.silent then Overlord:PrintNotification(L.ZONE_WAYPOINT_FAIL) end
         return false
     end
+    if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+        pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+    end
+    return true
+end
+
+-- A waypoint at a position of any map (percents): where a guild horn was sounded. Silent.
+function Overlord.MapMarkers:SetUserWaypointAt(mapID, x, y)
+    if not mapID or not x or not y or not MapAllowsUserWaypoint(mapID) then return false end
+    local made, point = pcall(function()
+        return UiMapPoint.CreateFromVector2D(mapID, CreateVector2D(x / 100, y / 100))
+    end)
+    if not made or not point or not pcall(C_Map.SetUserWaypoint, point) then return false end
     if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
         pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
     end

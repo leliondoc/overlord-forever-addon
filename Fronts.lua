@@ -32,29 +32,29 @@ local function Zone(id, opts)
 end
 
 local ARATHI_ALLIANCE_PREREQS = {
-    stromgarde = {},
-    faldir = {"stromgarde"},
+    refuge = {},
+    stromgarde = {"refuge"},
+    newstead = {"stromgarde"},
+    argorok = {"newstead"},
+    dabyrie = {"argorok"},
+    hammerfell = {"dabyrie", "goshek"},
+    highperch = {"refuge"},
+    faldir = {"highperch"},
     witherbark = {"faldir"},
     goshek = {"witherbark"},
-    dabyrie = {"goshek"},
-    refuge = {"argorok"},
-    highperch = {"stromgarde"},
-    newstead = {"refuge"},
-    hammerfell = {"dabyrie", "newstead"},
-    argorok = {"highperch"},
 }
 
 local ARATHI_HORDE_PREREQS = {
     hammerfell = {},
-    dabyrie    = {"hammerfell"},
-    goshek     = {"dabyrie"},
+    dabyrie = {"hammerfell"},
+    argorok = {"dabyrie"},
+    newstead = {"argorok"},
+    stromgarde = {"newstead"},
+    refuge = {"stromgarde", "highperch"},
+    goshek = {"hammerfell"},
     witherbark = {"goshek"},
-    faldir     = {"witherbark"},
-    newstead   = {"hammerfell"},
-    refuge     = {"newstead"},
-    argorok    = {"refuge"},
-    highperch  = {"argorok"},
-    stromgarde = {"faldir", "highperch"},
+    faldir = {"witherbark"},
+    highperch = {"faldir"},
 }
 
 local LOCH_ALLIANCE_PREREQS = {
@@ -195,6 +195,10 @@ end
 Overlord.Fronts.Registry = {
     arathi = {
         id = "arathi",
+        -- 2.9.0: capitals and routes redrawn on the same point ids. layoutRev moves this front's
+        -- live mark (Sync:GetFrontMark) and the map layout "~y" (Relay LocalMapLayout), and
+        -- drops once what was saved of the former map (Core ForgetRedrawnFronts).
+        layoutRev = 2,
         preferredMapID = 1417,
         mapName = L.FRONT_ARATHI_NAME or "Arathi Highlands",
         dropdownLabel = L.FRONT_ARATHI_DROPDOWN or "Arathi",
@@ -203,27 +207,31 @@ Overlord.Fronts.Registry = {
         excludedMapIDs = Overlord.FRONT_EXCLUDED_BATTLEGROUND_MAP_IDS or { [3358] = true, [10440] = true },
         mapNameNeedles = {"arathi"},
         excludedNameNeedles = {"basin", "bassin", "becken", "cuenca"},
-        allianceCapitalId = "stromgarde",
+        allianceCapitalId = "refuge",
         hordeCapitalId = "hammerfell",
+        -- The Alliance holds Refuge Pointe, in the middle of the map; Stromgarde is a point
+        -- like the others (a player's idea, the Retail layout). Two routes of four points.
+        -- West: Stromgarde, Thoradin's Wall, the Circle of West Binding, Dabyrie's farm.
+        -- South: Thandol Span, Faldir's Cove, Witherbark, Go'Shek's farm.
         zones = {
-            Zone("stromgarde", { center = {25.38, 58.36}, radius = 5, status = "captured", isCapital = true }),
-            Zone("faldir", { center = {32.28, 81.38}, prereqZones = {"stromgarde"} }),
+            Zone("refuge", { center = {45.83, 47.56}, radius = 5, status = "captured", isCapital = true }),
+            Zone("stromgarde", { center = {25.38, 58.36}, prereqZones = {"refuge"} }),
+            Zone("newstead", { center = {21.2, 34.0}, radius = 3, prereqZones = {"stromgarde"} }),
+            Zone("argorok", { center = {27.43, 31.39}, prereqZones = {"newstead"} }),
+            Zone("dabyrie", { center = {54.18, 38.09}, radius = 3, prereqZones = {"argorok"} }),
+            Zone("highperch", { center = {44.0, 79.4}, radius = 3, prereqZones = {"refuge"} }),
+            Zone("faldir", { center = {32.28, 81.38}, prereqZones = {"highperch"} }),
             Zone("witherbark", { center = {62.0, 74.0}, prereqZones = {"faldir"} }),
             Zone("goshek", { center = {61.88, 57.33}, radius = 3, prereqZones = {"witherbark"} }),
-            Zone("dabyrie", { center = {54.18, 38.09}, radius = 3, prereqZones = {"goshek"} }),
-            Zone("refuge", { center = {45.83, 47.56}, prereqZones = {"argorok"} }),
-            Zone("highperch", { center = {44.0, 79.4}, radius = 3, prereqZones = {"stromgarde"} }),
-            Zone("newstead", { center = {21.2, 34.0}, radius = 3, prereqZones = {"refuge"} }),
-            Zone("hammerfell", { center = {74.18, 33.96}, radius = 5, prereqZones = {"dabyrie", "newstead"}, isCapital = true }),
-            Zone("argorok", { center = {27.43, 31.39}, prereqZones = {"highperch"} }),
+            Zone("hammerfell", { center = {74.18, 33.96}, radius = 5, prereqZones = {"dabyrie", "goshek"}, isCapital = true }),
         },
         prereqs = {
             Alliance = ARATHI_ALLIANCE_PREREQS,
             Horde = ARATHI_HORDE_PREREQS,
         },
         displayOrder = {
-            Alliance = {"stromgarde", "faldir", "highperch", "witherbark", "argorok", "goshek", "refuge", "dabyrie", "newstead", "hammerfell"},
-            Horde = {"hammerfell", "dabyrie", "newstead", "goshek", "refuge", "witherbark", "argorok", "faldir", "highperch", "stromgarde"},
+            Alliance = {"refuge", "stromgarde", "highperch", "newstead", "faldir", "argorok", "witherbark", "dabyrie", "goshek", "hammerfell"},
+            Horde = {"hammerfell", "dabyrie", "goshek", "argorok", "witherbark", "newstead", "faldir", "stromgarde", "highperch", "refuge"},
         },
     },
     loch_modan = {
@@ -563,6 +571,8 @@ Overlord.Fronts.Registry = {
     },
     tanaris = {
         id = "tanaris",
+        -- 2.9.0: two points replaced, routes redrawn: its week starts again once, like Arathi's.
+        layoutRev = 2,
         preferredMapID = 1446,
         mapName = L.FRONT_TANARIS_NAME or "Tanaris",
         dropdownLabel = L.FRONT_TANARIS_DROPDOWN or "Tanaris",
@@ -574,79 +584,158 @@ Overlord.Fronts.Registry = {
             Alliance = "GNOME_MALE", Horde = "GOBLIN_MALE",
             faceInward = true, hordeMirror = false,
         },
-        -- Placed on the Classic map (1446) from the client's terrain: every circle lies
-        -- wholly in Tanaris; the mountains and the southern beach (Land's End) are out of
-        -- reach and hold nothing. Capitals chosen by the author: the Alliance holds Lost
-        -- Rigger Cove on the east coast (the circle takes in the cove's water), the Horde
-        -- the stone circle of Thistleshrub Valley in the west. Two routes of four points
-        -- around the Abyssal Sands (Broken Pillar, in the middle, holds the outpost). North:
-        -- Waterspring Field, Sandsorrow Watch, the Noxious Lair, Dunemaul Compound. South:
-        -- Southbreak Shore, the Gaping Chasm (rim), Eastmoon Ruins, Valley of the Watchers
-        -- (before the gate of Uldum). The points between the capitals stand on dry desert
-        -- floor reached on foot from Gadgetzan. Tanaris is the widest front map (6,900 yards
-        -- across): radii 3.5 and 4.5 keep the circles at Ashenvale's size on the ground.
+        -- Placed on the Classic map (1446) from the client's own data: terrain (no circle
+        -- leaves Tanaris, none on the mountains or the southern beach, both out of reach)
+        -- and buildings (each circle holds the ruin, camp or hive it is named after).
+        -- Capitals chosen by the author: the Alliance holds Lost Rigger Cove on the east
+        -- coast, the Horde Thistleshrub Valley in the west. Two routes of four points around
+        -- the Abyssal Sands, whose middle (the ruins of Broken Pillar) is the outpost. North:
+        -- Waterspring Field, Noonshade Ruins, Sandsorrow Watch, the Noxious Lair. South:
+        -- Southbreak Shore, the Gaping Chasm (rim), Eastmoon Ruins, Southmoon Ruins.
+        -- Tanaris is the widest front map (6,900 yards across): radii 3.5 and 4.5 keep the
+        -- circles at Ashenvale's size on the ground.
         zones = {
-            Zone("tanaris_lost_rigger", { center = {72.7, 44.9}, radius = 4.5,
+            Zone("tanaris_lost_rigger", { center = {72.7, 46.5}, radius = 4.5,
                 status = "captured", isCapital = true }),
-            Zone("tanaris_waterspring", { center = {59.0, 41.0}, radius = 3.5, prereqZones = {"tanaris_lost_rigger"} }),
-            Zone("tanaris_sandsorrow", { center = {42.0, 29.5}, radius = 3.5, prereqZones = {"tanaris_waterspring"} }),
-            Zone("tanaris_noxious_lair", { center = {36.5, 45.5}, radius = 3.5, prereqZones = {"tanaris_sandsorrow"} }),
-            Zone("tanaris_dunemaul", { center = {38.5, 57.0}, radius = 3.5, prereqZones = {"tanaris_noxious_lair"} }),
+            Zone("tanaris_waterspring", { center = {61.0, 36.2}, radius = 3.5, prereqZones = {"tanaris_lost_rigger"} }),
+            Zone("tanaris_noonshade", { center = {60.0, 25.0}, radius = 3.5, prereqZones = {"tanaris_waterspring"} }),
+            Zone("tanaris_sandsorrow", { center = {40.6, 28.8}, radius = 3.5, prereqZones = {"tanaris_noonshade"} }),
+            Zone("tanaris_noxious_lair", { center = {36.2, 45.0}, radius = 3.5, prereqZones = {"tanaris_sandsorrow"} }),
             Zone("tanaris_southbreak", { center = {62.0, 58.0}, radius = 3.5, prereqZones = {"tanaris_lost_rigger"} }),
-            Zone("tanaris_gaping_chasm", { center = {55.5, 65.5}, radius = 3.5, prereqZones = {"tanaris_southbreak"} }),
-            Zone("tanaris_eastmoon", { center = {46.5, 63.0}, radius = 3.5, prereqZones = {"tanaris_gaping_chasm"} }),
-            Zone("tanaris_watchers", { center = {36.0, 74.0}, radius = 3.5, prereqZones = {"tanaris_eastmoon"} }),
-            Zone("tanaris_thistleshrub", { center = {29.5, 66.0}, radius = 4.5,
-                prereqZones = {"tanaris_dunemaul", "tanaris_watchers"}, isCapital = true }),
+            Zone("tanaris_gaping_chasm", { center = {55.3, 65.8}, radius = 3.5, prereqZones = {"tanaris_southbreak"} }),
+            Zone("tanaris_eastmoon", { center = {46.5, 65.2}, radius = 3.5, prereqZones = {"tanaris_gaping_chasm"} }),
+            Zone("tanaris_southmoon", { center = {40.6, 72.5}, radius = 3.5, prereqZones = {"tanaris_eastmoon"} }),
+            Zone("tanaris_thistleshrub", { center = {29.8, 66.8}, radius = 4.5,
+                prereqZones = {"tanaris_noxious_lair", "tanaris_southmoon"}, isCapital = true }),
         },
         prereqs = {
             Alliance = {
                 tanaris_lost_rigger = {},
                 tanaris_waterspring = {"tanaris_lost_rigger"},
-                tanaris_sandsorrow = {"tanaris_waterspring"},
+                tanaris_noonshade = {"tanaris_waterspring"},
+                tanaris_sandsorrow = {"tanaris_noonshade"},
                 tanaris_noxious_lair = {"tanaris_sandsorrow"},
-                tanaris_dunemaul = {"tanaris_noxious_lair"},
+                tanaris_thistleshrub = {"tanaris_noxious_lair", "tanaris_southmoon"},
                 tanaris_southbreak = {"tanaris_lost_rigger"},
                 tanaris_gaping_chasm = {"tanaris_southbreak"},
                 tanaris_eastmoon = {"tanaris_gaping_chasm"},
-                tanaris_watchers = {"tanaris_eastmoon"},
-                tanaris_thistleshrub = {"tanaris_dunemaul", "tanaris_watchers"},
+                tanaris_southmoon = {"tanaris_eastmoon"},
             },
             Horde = {
                 tanaris_thistleshrub = {},
-                tanaris_dunemaul = {"tanaris_thistleshrub"},
-                tanaris_noxious_lair = {"tanaris_dunemaul"},
+                tanaris_noxious_lair = {"tanaris_thistleshrub"},
                 tanaris_sandsorrow = {"tanaris_noxious_lair"},
-                tanaris_waterspring = {"tanaris_sandsorrow"},
-                tanaris_watchers = {"tanaris_thistleshrub"},
-                tanaris_eastmoon = {"tanaris_watchers"},
+                tanaris_noonshade = {"tanaris_sandsorrow"},
+                tanaris_waterspring = {"tanaris_noonshade"},
+                tanaris_lost_rigger = {"tanaris_waterspring", "tanaris_southbreak"},
+                tanaris_southmoon = {"tanaris_thistleshrub"},
+                tanaris_eastmoon = {"tanaris_southmoon"},
                 tanaris_gaping_chasm = {"tanaris_eastmoon"},
                 tanaris_southbreak = {"tanaris_gaping_chasm"},
-                tanaris_lost_rigger = {"tanaris_waterspring", "tanaris_southbreak"},
             },
         },
         displayOrder = {
             Alliance = {
                 "tanaris_lost_rigger",
                 "tanaris_waterspring", "tanaris_southbreak",
-                "tanaris_sandsorrow", "tanaris_gaping_chasm",
-                "tanaris_noxious_lair", "tanaris_eastmoon",
-                "tanaris_dunemaul", "tanaris_watchers",
+                "tanaris_noonshade", "tanaris_gaping_chasm",
+                "tanaris_sandsorrow", "tanaris_eastmoon",
+                "tanaris_noxious_lair", "tanaris_southmoon",
                 "tanaris_thistleshrub",
             },
             Horde = {
                 "tanaris_thistleshrub",
-                "tanaris_dunemaul", "tanaris_watchers",
-                "tanaris_noxious_lair", "tanaris_eastmoon",
-                "tanaris_sandsorrow", "tanaris_gaping_chasm",
+                "tanaris_noxious_lair", "tanaris_southmoon",
+                "tanaris_sandsorrow", "tanaris_eastmoon",
+                "tanaris_noonshade", "tanaris_gaping_chasm",
                 "tanaris_waterspring", "tanaris_southbreak",
                 "tanaris_lost_rigger",
             },
         },
     },
+    riverglades = {
+        id = "riverglades",
+        preferredMapID = 2548,
+        mapName = L.FRONT_RIVERGLADES_NAME or "Riverglades",
+        dropdownLabel = L.FRONT_RIVERGLADES_DROPDOWN or "Riverglades",
+        -- (A Forever zone: no older map id to alias.)
+        mapIDs = { [2548] = true },
+        mapNameNeedles = { "riverglades", "rives claires", "clarofluvial", "claros del río",
+            "flusslande", "Лесоречье", "sendas do rio", "河林" },
+        allianceCapitalId = "riverglades_farholde",
+        hordeCapitalId = "riverglades_rogmar",
+        panelHeads = {
+            Alliance = "HUMAN_FEMALE", Horde = "ORC_FEMALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- Placed from a player's proposal and the client's own data (terrain and buildings
+        -- of map 2548, 4,850 x 3,233 yards). Each faction holds its own town: Farholde Keep
+        -- in the south-east, Rog'mar in the middle. Powderfuse Port stays neutral. Two routes
+        -- of four points. West: Meadowsbrook, Twilight's Shroud, the edge of Krol'dok
+        -- Stronghold (its flat ground), Sunnyglade. East: Terral's Watch, Windstead,
+        -- Bolder'ok, the tower on the road north-east of Rog'mar.
+        zones = {
+            Zone("riverglades_farholde", { center = {64.6, 82.2}, radius = 4.5,
+                status = "captured", isCapital = true }),
+            Zone("riverglades_meadowsbrook", { center = {44.9, 80.6}, radius = 3.5, prereqZones = {"riverglades_farholde"} }),
+            Zone("riverglades_twilight_shroud", { center = {29.0, 45.0}, radius = 3.5, prereqZones = {"riverglades_meadowsbrook"} }),
+            Zone("riverglades_kroldok", { center = {47.9, 32.6}, radius = 3.5, prereqZones = {"riverglades_twilight_shroud"} }),
+            Zone("riverglades_sunnyglade", { center = {48.4, 48.9}, radius = 3.5, prereqZones = {"riverglades_kroldok"} }),
+            Zone("riverglades_terral_watch", { center = {60.2, 63.0}, radius = 3.5, prereqZones = {"riverglades_farholde"} }),
+            Zone("riverglades_windstead", { center = {79.2, 33.8}, radius = 3.5, prereqZones = {"riverglades_terral_watch"} }),
+            Zone("riverglades_bolderok", { center = {64.5, 16.6}, radius = 3.5, prereqZones = {"riverglades_windstead"} }),
+            Zone("riverglades_tower", { center = {65.0, 42.6}, radius = 3.5, prereqZones = {"riverglades_bolderok"} }),
+            Zone("riverglades_rogmar", { center = {59.0, 46.4}, radius = 4.5,
+                prereqZones = {"riverglades_sunnyglade", "riverglades_tower"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                riverglades_farholde = {},
+                riverglades_meadowsbrook = {"riverglades_farholde"},
+                riverglades_twilight_shroud = {"riverglades_meadowsbrook"},
+                riverglades_kroldok = {"riverglades_twilight_shroud"},
+                riverglades_sunnyglade = {"riverglades_kroldok"},
+                riverglades_rogmar = {"riverglades_sunnyglade", "riverglades_tower"},
+                riverglades_terral_watch = {"riverglades_farholde"},
+                riverglades_windstead = {"riverglades_terral_watch"},
+                riverglades_bolderok = {"riverglades_windstead"},
+                riverglades_tower = {"riverglades_bolderok"},
+            },
+            Horde = {
+                riverglades_rogmar = {},
+                riverglades_sunnyglade = {"riverglades_rogmar"},
+                riverglades_kroldok = {"riverglades_sunnyglade"},
+                riverglades_twilight_shroud = {"riverglades_kroldok"},
+                riverglades_meadowsbrook = {"riverglades_twilight_shroud"},
+                riverglades_farholde = {"riverglades_meadowsbrook", "riverglades_terral_watch"},
+                riverglades_tower = {"riverglades_rogmar"},
+                riverglades_bolderok = {"riverglades_tower"},
+                riverglades_windstead = {"riverglades_bolderok"},
+                riverglades_terral_watch = {"riverglades_windstead"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "riverglades_farholde",
+                "riverglades_meadowsbrook", "riverglades_terral_watch",
+                "riverglades_twilight_shroud", "riverglades_windstead",
+                "riverglades_kroldok", "riverglades_bolderok",
+                "riverglades_sunnyglade", "riverglades_tower",
+                "riverglades_rogmar",
+            },
+            Horde = {
+                "riverglades_rogmar",
+                "riverglades_sunnyglade", "riverglades_tower",
+                "riverglades_kroldok", "riverglades_bolderok",
+                "riverglades_twilight_shroud", "riverglades_windstead",
+                "riverglades_meadowsbrook", "riverglades_terral_watch",
+                "riverglades_farholde",
+            },
+        },
+    },
 }
 
-Overlord.Fronts.Order = {"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris"}
+Overlord.Fronts.Order = {"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades"}
 if not Overlord.Fronts.activeFrontId then
     Overlord.Fronts.activeFrontId = "arathi"
 end
@@ -950,6 +1039,8 @@ local FEATURED_FRONT_ART = {
     redridge = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-RedridgeMountains.blp",
     hillsbrad = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-HillsbradFoothills.blp",
     tanaris = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-Tanaris.blp",
+    -- (The client has no WarBoard picture of this Forever zone: Westfall's farmland.)
+    riverglades = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-Westfall.blp",
 }
 
 -- Outside a war front: the player's homeland, same WarBoard art as the fronts.
@@ -998,6 +1089,7 @@ local FEATURED_FRONT_NAME_KEYS = {
     redridge = "FRONT_REDRIDGE_NAME",
     hillsbrad = "FRONT_HILLSBRAD_NAME",
     tanaris = "FRONT_TANARIS_NAME",
+    riverglades = "FRONT_RIVERGLADES_NAME",
 }
 
 local featuredFrontCacheDayKey = nil

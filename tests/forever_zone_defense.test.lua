@@ -208,6 +208,14 @@ do
     assert(select(3, Defense._Peek()).back.heardAt == firstSaid, "a late copy dated the last report from its arrival")
     Overlord.Sync.WordSaidAt = nil
     assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate"), "a report of a group mate was not heard")
+    -- 2.9.0: on a redrawn front the report carries the front's mark, and one without ours is another map's.
+    Overlord.FrontLayoutOf = function() return 2 end
+    local markOf = Overlord.Sync.GetFrontMark
+    Overlord.Sync.GetFrontMark = function() return "wxyz" end
+    assert(not Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate")
+        and not Defense:OnReport("back:wdef2:Hugo Sky:4:7:abcd", "Ally Mate"), "a report about the former map was taken")
+    assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7:wxyz", "Ally Mate"), "a report about our map was refused")
+    Overlord.FrontLayoutOf, Overlord.Sync.GetFrontMark = nil, markOf
     mono = firstSaid + Defense.GAP + 1
     assert(not Defense:TickDefender(back) and #sent == 1, "we spoke although a group mate just did")
     mono = firstSaid + 20 + Defense.GAP + 0.1

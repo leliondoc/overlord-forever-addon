@@ -277,6 +277,91 @@ do
     Overlord.KillingBlows = realKB
     Overlord.Combat:Initialize()
 end
+-- 2.9.0: a /reload in a fight: the kills made while the addon starts are counted once, from the
+-- counter read at the reload. Not on a login, not with a counter at 0, not in an instance.
+do
+    local lifetime = 900
+    GetPVPLifetimeStats = function() return lifetime end
+    honorableKills = 60 -- (today's)
+    local function start(noted, gained, instance)
+        advance(60)
+        local before = score()
+        OverlordDB.reloadKills = nil
+        if noted then
+            OverlordDB.reloadKills = { name = playerName, total = 900, at = GetServerTime() }
+            lifetime = noted
+            Overlord.Combat:NoteReloadBaseline()
+        end
+        lifetime = 900 + gained
+        local realIn = IsInInstance
+        if instance then IsInInstance = function() return true, "pvp" end end
+        Overlord.Combat:Initialize()
+        advance(10)
+        IsInInstance = realIn
+        local got = score() - before
+        lifetime = lifetime + 1
+        if not instance then Overlord.Combat:OnPVPKillsChanged("player") end
+        return got, score() - before
+    end
+    local got, after = start(900, 3)
+    assert(got == 3 and after == 4, "kills made during a /reload: " .. got .. ", then " .. after)
+    got, after = start(nil, 3)
+    assert(got == 0 and after == 1, "a login credited older kills: " .. got .. ", " .. after)
+    got, after = start(0, 3)
+    assert(got == 3 and after == 4, "a counter not loaded at the reload: " .. got .. ", " .. after)
+    got, after = start(890, 3)
+    assert(got == 3 and after == 4, "a late counter at the reload credited kills already counted: " .. got .. ", " .. after)
+    got, after = start(902, 3)
+    assert(got == 1 and after == 2, "kills of before the reload, that session did not count: " .. got .. ", " .. after)
+    got, after = start(900, -5)
+    assert(got == 0 and after == 0, "a counter coming back late was taken for new kills: " .. got .. ", " .. after)
+    got = start(900, 3, true)
+    assert(got == 0, "a /reload inside an instance credited its kills: " .. got)
+    -- A kill told by the game before our own look: the whole gain, once.
+    lifetime = 900
+    Overlord.Combat:Initialize()
+    Overlord.Combat:SaveReloadBaseline()
+    assert(OverlordDB.reloadKills.total == 900 and OverlordDB.reloadKills.name == playerName)
+    Overlord.Combat:NoteReloadBaseline()
+    lifetime = 902
+    Overlord.Combat:Initialize()
+    local before = score()
+    lifetime = 903
+    Overlord.Combat:OnPVPKillsChanged("player")
+    advance(10)
+    assert(score() - before == 3, "the kills of a /reload were counted twice or lost: " .. (score() - before))
+    -- Another character's save, an old one: nothing.
+    for _, saved in ipairs({ { name = "Other Player", total = 900, at = GetServerTime() },
+        { name = playerName, total = 900, at = GetServerTime() - 900 } }) do
+        OverlordDB.reloadKills, lifetime = saved, 900
+        Overlord.Combat:NoteReloadBaseline()
+        lifetime, before = 905, score()
+        Overlord.Combat:Initialize()
+        advance(10)
+        assert(score() == before, "a save that is not this reload's credited kills")
+    end
+    -- Our killing blows of the meantime: the game's total, and the blow still waiting for its
+    -- honorable kill, within the honorable kills found again.
+    local realKB, credited, waiting = Overlord.KillingBlows, 0, 0
+    Overlord.KillingBlows = { NoteOwnHonorable = function() end, NoteOwnBlow = function() end, ResetPairing = function() end,
+        Waiting = function() return waiting end, CreditOwn = function(_, n) credited = credited + n end }
+    local savedBlows = killingBlows
+    for _, case in ipairs({ { 2, 0, 3, 2 }, { 0, 1, 3, 1 }, { 2, 1, 2, 2 }, { 2, 0, 0, 0 }, { 0, 0, 3, 0 } }) do
+        killingBlows, lifetime, credited, waiting = 2133, 900, 0, case[2]
+        Overlord.Combat:Initialize()
+        Overlord.Combat:SaveReloadBaseline()
+        assert(OverlordDB.reloadKills.blows == 2133)
+        Overlord.Combat:NoteReloadBaseline()
+        killingBlows, lifetime = 2133 + case[1], 900 + case[3]
+        Overlord.Combat:Initialize()
+        advance(10)
+        assert(credited == case[4], "killing blows of a /reload: " .. credited .. " for " .. case[4])
+    end
+    Overlord.KillingBlows, killingBlows = realKB, savedBlows
+    OverlordDB.reloadKills = nil
+    GetPVPLifetimeStats = nil
+    Overlord.Combat:Initialize()
+end
 -- 2.5.3: a hidden attacker is ours when the total killing blows (achievement 1487, read with
 -- GetAchievementCriteriaInfo) moved: the kill reaches the killing blow pairing.
 do
