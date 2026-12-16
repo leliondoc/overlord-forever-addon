@@ -883,4 +883,286 @@ do
     combat:CreditHonorableKills(1)
     assert(KB:Get(A.name) == had + 1, "a live honorable kill did not pair with our blow")
 end
+
+-- 9) 2.9.1: turns cut by their time go round the whole stream. A turn rarely sees the end of the
+--    stream LB (thousands of rows that differ almost everywhere, 60 s); each one compared the same
+--    first buckets again (the wide rounds asked them in index order) and the others never came:
+--    a #1 at 1 killing blow on other clients, 182 on his own. Here every bucket differs, a turn
+--    has room for a few of them, and the kills' pull after it never reaches LB (a busy evening).
+do
+    local turns = B.Overlord.Sync._killingBlowTurns
+    local bstats = B.Overlord.Sync._leaderboardPageStats
+    local bwide = B.Overlord.Sync._leaderboardWide
+    local walkers, buckets = {}, {}
+    local function hashOf(value)
+        local h = 0
+        for j = 1, #value do h = (h * 31 + value:byte(j)) % 2147483647 end
+        return h
+    end
+    for i = 1, 320 do
+        local name = "Walk " .. string.char(65 + math.floor((i - 1) / 26) % 26) .. string.char(97 + (i - 1) % 26)
+            .. string.char(97 + math.floor((i - 1) / 676) % 26)
+        walkers[i] = name
+        for _, e in ipairs({ A, B }) do
+            e.Overlord.Leaderboard.playerInfo[name] = info()
+            e.Overlord.Leaderboard:SetPlayerKills(name, 500, true)
+        end
+        -- (A holds the count, B an older one: every bucket of B's stream differs from A's.)
+        KB:Data().counts[A.Overlord.Leaderboard:GetNetworkRowKey(name)] = 10
+        BK:Data().counts[B.Overlord.Leaderboard:GetNetworkRowKey(name)] = 5
+        buckets[hashOf(B.Overlord.Leaderboard:GetNetworkRowKey(name)) % 64 + 1] = true
+    end
+    local differing = 0
+    for _ in pairs(buckets) do differing = differing + 1 end
+    assert(differing >= 60, "fixture: buckets covered " .. differing)
+    for _, e in ipairs({ A, B }) do
+        e.Overlord.Leaderboard:MarkMetaDirty()
+        local blows = e.Overlord.KillingBlows
+        blows.revision, blows.served = blows.revision + 1, nil
+    end
+    -- Reached: a row of B taken from A since (its count is no longer B's own older one, 5).
+    local function current()
+        local reached, buckets = 0, {}
+        for _, name in ipairs(walkers) do
+            local b = hashOf(B.Overlord.Leaderboard:GetNetworkRowKey(name)) % 64 + 1
+            if BK:Get(name) > 5 then reached = reached + 1 elseif buckets[b] == nil then buckets[b] = true end
+        end
+        local behind = 0
+        for _ in pairs(buckets) do behind = behind + 1 end
+        return reached, behind
+    end
+    local start = B.Overlord.Sync.StartPagedLeaderboardCatchup
+    local savedSec, savedBudget = turns.SEC, bwide.fpBudget
+    -- (One bucket per list, a turn of a few lists: the room of a real turn on a real stream.)
+    turns.SEC, bwide.fpBudget = 12, 1
+    local turnsBefore, cutBefore = bstats.kbTurns or 0, bstats.kbTurnsCut or 0
+    for round = 1, 40 do
+        advance(turns.GAP + 1)
+        -- The killing blows go on moving between two turns, in every bucket (half of the players
+        -- here): the buckets a turn compared differ again at the next one.
+        for i, name in ipairs(walkers) do
+            if (i + round) % 2 == 0 then
+                local key = A.Overlord.Leaderboard:GetNetworkRowKey(name)
+                KB:Data().counts[key] = KB:Data().counts[key] + 1
+            end
+        end
+        KB.revision, KB.served = KB.revision + 1, nil
+        hello()
+        local calls = 0
+        B.Overlord.Sync.StartPagedLeaderboardCatchup = function(self, ...)
+            calls = calls + 1
+            if calls == 1 then return start(self, ...) end
+            return false, "local"
+        end
+        local done
+        assert(B.Overlord.Sync:StartCompletePagedLeaderboardCatchup(A.name, function(ok) done = ok end))
+        for _ = 1, 60 do advance(5); if done ~= nil then break end end
+        B.Overlord.Sync.StartPagedLeaderboardCatchup = start
+        if current() == #walkers then break end
+    end
+    turns.SEC, bwide.fpBudget = savedSec, savedBudget
+    local reached, behind = current()
+    local turnsMade, cutMade = (bstats.kbTurns or 0) - turnsBefore, (bstats.kbTurnsCut or 0) - cutBefore
+    assert(turnsMade >= 3 and cutMade >= 2, "fixture: turns " .. turnsMade .. ", cut " .. cutMade)
+    assert(reached == #walkers, string.format("turns cut by their time left killing blows behind: %d of %d players "
+        .. "never compared (%d buckets of %d) after %d turns, %d cut", #walkers - reached, #walkers, behind, differing,
+        turnsMade, cutMade))
+end
+-- 10) 2.9.1 (audit of 2026-12-16): nothing lost, nothing spent for nothing. Every fix here sends
+--     the same requests and the same bytes; they decide where and when the killing blows are compared.
+do
+    local turns = B.Overlord.Sync._killingBlowTurns
+    local bstats = B.Overlord.Sync._leaderboardPageStats
+    local bwide = B.Overlord.Sync._leaderboardWide
+    local blb = B.Overlord.Leaderboard
+    local function parts() return B.Overlord.MemoryParts["SyncLeaderboardPages.lua"]() end
+    local function hashOf(value)
+        local h = 0
+        for j = 1, #value do h = (h * 31 + value:byte(j)) % 2147483647 end
+        return h
+    end
+    local function bucketOf(name) return hashOf(blb:GetNetworkRowKey(name)) % 64 + 1 end
+    -- (The players of section 9: every bucket of the stream holds some.)
+    local walkers = {}
+    for i = 1, 320 do
+        walkers[i] = "Walk " .. string.char(65 + math.floor((i - 1) / 26) % 26) .. string.char(97 + (i - 1) % 26)
+            .. string.char(97 + math.floor((i - 1) / 676) % 26)
+    end
+    local function rise()
+        for _, name in ipairs(walkers) do
+            local key = A.Overlord.Leaderboard:GetNetworkRowKey(name)
+            KB:Data().counts[key] = KB:Data().counts[key] + 1
+        end
+        KB.revision, KB.served = KB.revision + 1, nil
+    end
+    local function behind()
+        local n, buckets = 0, {}
+        for _, name in ipairs(walkers) do
+            if BK:Get(name) < KB:Get(name) then n, buckets[bucketOf(name)] = n + 1, true end
+        end
+        return n, buckets
+    end
+    -- One turn of the killing blows alone (the kills' pull after it cannot start: a busy evening).
+    local start = B.Overlord.Sync.StartPagedLeaderboardCatchup
+    local function turn(wait)
+        local calls = 0
+        B.Overlord.Sync.StartPagedLeaderboardCatchup = function(self, ...)
+            calls = calls + 1
+            if calls == 1 then return start(self, ...) end
+            return false, "local"
+        end
+        local done
+        local before = bstats.kbTurns or 0
+        assert(B.Overlord.Sync:StartCompletePagedLeaderboardCatchup(A.name, function(ok) done = ok end))
+        for _ = 1, 200 do advance(wait or 1); if done ~= nil then break end end
+        B.Overlord.Sync.StartPagedLeaderboardCatchup = start
+        assert((bstats.kbTurns or 0) == before + 1, "fixture: the pull was not a turn of the killing blows")
+        return done
+    end
+    local function due()
+        advance(1801)
+        hello()
+    end
+    -- B's whispers to A pass through this, for the cases below (delay or silence).
+    local send = B.C_ChatInfo.SendAddonMessage
+    local function whispers(rule)
+        B.C_ChatInfo.SendAddonMessage = function(prefix, message, transport, target)
+            local delay = rule and target == A.name and rule(message)
+            if delay == false then return end
+            if delay then later(delay, function() send(prefix, message, transport, target) end) return end
+            return send(prefix, message, transport, target)
+        end
+    end
+
+    -- 10a) What our sources were told is of the week told: a new week tells them again from
+    --      nothing (a top player online across the reset kept quiet until he passed last week's figure).
+    do
+        local bfeed = B.Overlord.Sync._leaderboardFeed
+        local lowerA = A.name:lower()
+        advance(bfeed.KB_UP_SEC + bfeed.CAPTURE_UP_GAP + 10)
+        hello()
+        local key = blb:GetNetworkRowKey(B.name)
+        local held = KB:Get(B.name)
+        assert((blb.kills[B.name] or 0) > held, "fixture: no room under our own kills")
+        BK:Data().counts[key] = held + 1
+        BK.revision, BK.served = BK.revision + 1, nil
+        bfeed.sources[lowerA] = now
+        bfeed.kbReads = bfeed.kbReads or {}
+        bfeed.kbReads[lowerA] = true
+        -- (Told last week a figure above this week's: the reset is the only thing between.)
+        bfeed.ownCaptureUp()
+        advance(70)
+        bfeed.kbTold = bfeed.kbTold or {}
+        bfeed.kbTold[lowerA] = held + 500
+        bfeed.toldEpoch = -1
+        BK:Data().counts[key] = held + 2
+        BK.revision, BK.served = BK.revision + 1, nil
+        advance(bfeed.KB_UP_SEC + bfeed.CAPTURE_UP_GAP + 10)
+        bfeed.sources[lowerA] = now
+        bfeed.ownCaptureUp()
+        advance(70)
+        assert(KB:Get(B.name) == held + 2, "a count told last week held back this week's: " .. KB:Get(B.name) .. " of " .. (held + 2))
+    end
+
+    -- 10b) A turn with an enemy friend compares its own faction's rows only: the killing blows of
+    --      the other faction are not done (the walk of the buckets keeps its place), the turn is
+    --      counted apart, not as cut, and keeps its window (no more time for them than in 2.9.0).
+    do
+        due()
+        rise()
+        local faction, peers = B.Overlord.Sync.GetBetaPeerFaction, B.Overlord.Relay.GetDirectPeers
+        local function enemyFriend()
+            B.Overlord.Sync.GetBetaPeerFaction = function(_, name) return name == A.name and "Horde" or "Alliance" end
+            B.Overlord.Relay.GetDirectPeers = function() return { A.name, "Ally Friend" } end
+        end
+        enemyFriend()
+        local filtered, cut = bstats.kbTurnsFiltered or 0, bstats.kbTurnsCut or 0
+        turns.walk.from = 7
+        turn()
+        B.Overlord.Sync.GetBetaPeerFaction, B.Overlord.Relay.GetDirectPeers = faction, peers
+        assert(behind() > 0, "fixture: the filtered turn brought the rows of the other faction")
+        assert((bstats.kbTurnsFiltered or 0) == filtered + 1 and (bstats.kbTurnsCut or 0) == cut,
+            "a turn of one faction was not counted as such")
+        assert(turns.walk.from == 7, "a turn of one faction ended the walk of the other's buckets: " .. tostring(turns.walk.from))
+        assert(parts().kbSweepAt ~= nil, "a turn of one faction gave the killing blows more time than 2.9.0")
+        -- The same when that faction's rows differ (the turn compares them to their end).
+        local horde = "Horde Rider"
+        for _, e in ipairs({ A, B }) do
+            local row = info()
+            row.faction, row.race = "Horde", "Orc"
+            e.Overlord.Leaderboard.playerInfo[horde] = row
+            e.Overlord.Leaderboard:SetPlayerKills(horde, 400, true)
+            e.Overlord.Leaderboard:MarkMetaDirty()
+        end
+        KB:Data().counts[A.Overlord.Leaderboard:GetNetworkRowKey(horde)] = 30
+        KB.revision, KB.served = KB.revision + 1, nil
+        due()
+        enemyFriend()
+        turn()
+        B.Overlord.Sync.GetBetaPeerFaction, B.Overlord.Relay.GetDirectPeers = faction, peers
+        assert(BK:Get(horde) == 30, "fixture: the filtered turn did not compare the friend's faction: " .. BK:Get(horde))
+        assert((bstats.kbTurnsFiltered or 0) == filtered + 2 and (bstats.kbTurnsCut or 0) == cut,
+            "a turn of one faction compared to its end was not counted as such")
+        assert(parts().kbSweepAt ~= nil, "a turn of one faction gave the killing blows more time than 2.9.0")
+    end
+
+    -- 10d) A neighbour whose fingerprints never came (silent, gone): counted and shown in
+    --      /ov network. Its slot is spent as in 2.9.0 (given back, the next pull was a turn again
+    --      instead of the kills').
+    do
+        due()
+        local turnAt = turns.at
+        local unanswered = bstats.kbTurnsUnanswered or 0
+        whispers(function() return false end)
+        assert(turn(10) == false, "fixture: a silent neighbour's turn succeeded")
+        whispers(nil)
+        assert(turns.at ~= turnAt, "a turn a silent neighbour never answered was given back")
+        assert((bstats.kbTurnsUnanswered or 0) == unanswered + 1, "an unanswered turn was not counted")
+        assert(B.Overlord.Sync:GetPagedLeaderboardDiagnostics():find("turns one faction=%d+ unanswered=" .. (unanswered + 1)),
+            "/ov network does not show the turns left unanswered")
+        -- (A silent neighbour is left alone a while: not the next cases'.)
+        advance(700)
+        hello()
+    end
+
+    -- 10f) A turn cut while the rows of a list came: the buckets whose rows all came are compared,
+    --      the next turn starts at the first one still behind (it started at the list's first bucket).
+    do
+        due()
+        rise()
+        local savedSec, savedBudget = turns.SEC, bwide.fpBudget
+        turns.SEC, bwide.fpBudget = 8, 60
+        turns.walk.from = 1
+        local cutPhase
+        local finishWalk = turns.walk.stop
+        turns.walk.stop = function(state) cutPhase = state.phase return finishWalk(state) end
+        turn()
+        turns.walk.stop = finishWalk
+        turns.SEC, bwide.fpBudget = savedSec, savedBudget
+        local n, buckets = behind()
+        assert(n > 0 and n < #walkers and cutPhase == "N", "fixture: the turn compared " .. (#walkers - n) .. " of " .. #walkers .. ", cut in " .. tostring(cutPhase))
+        local from = turns.walk.from
+        assert(from and buckets[from], "the next turn starts at bucket " .. tostring(from) .. ", whose rows all came")
+    end
+
+    -- 10g) A bucket we hold nothing of comes after the lists: the next turn does not start there
+    --      while the walk moved (it would start there every time and ask the same lists again).
+    do
+        local empty = bucketOf(walkers[1])
+        for key in pairs(BK:Data().counts) do
+            if hashOf(key) % 64 + 1 == empty then BK:Data().counts[key] = nil end
+        end
+        BK.revision, BK.served = BK.revision + 1, nil
+        due()
+        rise()
+        local savedSec, savedBudget = turns.SEC, bwide.fpBudget
+        turns.SEC, bwide.fpBudget = 8, 60
+        turns.walk.from = empty
+        turn()
+        turns.SEC, bwide.fpBudget = savedSec, savedBudget
+        local n, buckets = behind()
+        assert(n < #walkers and buckets[empty], "fixture: the turn compared nothing, or the empty bucket")
+        assert(turns.walk.from ~= empty, "the next turn starts again at a bucket left for after the lists")
+    end
+end
 print("forever_killing_blows: OK")

@@ -2418,6 +2418,11 @@ local function CreateDiscordPopupFrame()
 end
 
 function Overlord.UI:ShowDiscordPopup()
+    -- 2.9.1 : coupe en instance comme le reste (la ligne « Contacter l'auteur » des options y menait).
+    if Overlord.InstanceSuspended then
+        Overlord:PrintNotification("|cFF00FF00[Overlord]|r " .. (L.DISABLED_IN_INSTANCE or ""))
+        return
+    end
     local url = GetDiscordInviteUrl()
     if url == "" then return end
     if not discordPopupFrame then
@@ -3399,10 +3404,6 @@ end
 -- statistiques genait les joueurs encore en combat sur le front. Sans musique ni son
 -- depuis la 2.0.4.
 local lastVictoryAlertFaction, lastVictoryAlertAt = nil, 0
-local VICTORY_ALERT_COLORS = {
-    Horde = { r = 1.0, g = 0.35, b = 0.20 },
-    Alliance = { r = 0.427, g = 0.702, b = 0.949 },
-}
 
 function Overlord.UI:ShowVictoryScreen(factionName)
     if Overlord.InstanceSuspended or not factionName then return end
@@ -3415,15 +3416,9 @@ function Overlord.UI:ShowVictoryScreen(factionName)
         and Overlord.Sync:FormatTotalVictoryMessage(factionName, front and front.id)
         or string.format(L.TOTAL_VICTORY_MSG, factionName)
     text = text:match("^%s*(.-)%s*$")
-    local color = VICTORY_ALERT_COLORS[factionName == L.VICTORY_FACTION_HORDE and "Horde" or "Alliance"]
-    local shown = false
-    if RaidNotice_AddMessage and RaidWarningFrame then
-        shown = pcall(RaidNotice_AddMessage, RaidWarningFrame, text, color)
-    end
-    if not shown then
-        -- Repli : meme alerte rouge que les autres avertissements Overlord, sans son.
-        if Overlord.PrintRaidWarning then Overlord:PrintRaidWarning(text, true) end
-    end
+    -- 2.9.1 : meme ligne rouge que les autres alertes, sans son ; jamais le cadre d'avertissement
+    -- de raid de Blizzard (voir Overlord:PrintRaidWarning).
+    if Overlord.PrintRaidWarning then Overlord:PrintRaidWarning(text, true) end
     -- 2.0.4 : plus de musique de fin de bataille ni de son d'alerte (la faction perdante
     -- l'entendait aussi). La ligne rouge suffit.
 end
@@ -3658,4 +3653,4 @@ end
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["UI.lua"] = function() return { mainFrame = mainFrame, mainFrameShell = mainFrameShell, zoneListFrame = zoneListFrame, activeZoneFrame = activeZoneFrame, lastPanelLayoutKey = lastPanelLayoutKey, lastForcesOffZone = lastForcesOffZone, lastForcesDisplayKey = lastForcesDisplayKey, lastHeaderBandHeight = lastHeaderBandHeight, lastDominationPaintKey = lastDominationPaintKey, C_ALLIANCE = C_ALLIANCE, C_HORDE = C_HORDE, C = C, PANEL_LINK = PANEL_LINK, SCROLL_IND_UP = SCROLL_IND_UP, SCROLL_IND_DOWN = SCROLL_IND_DOWN, ZONE_LINE_ICON = ZONE_LINE_ICON, ZONE_LINE_NORMAL_H = ZONE_LINE_NORMAL_H, ZONE_LINE_ROW_GAP = ZONE_LINE_ROW_GAP, ZONES_PANEL_W = ZONES_PANEL_W, ZONES_COL_PAD = ZONES_COL_PAD, ZONES_COL_GAP = ZONES_COL_GAP, ZONE_LINE_NAME_GAP = ZONE_LINE_NAME_GAP, ZONE_LINE_STATUS_GAP = ZONE_LINE_STATUS_GAP, ZONES_CONTENT_TOP = ZONES_CONTENT_TOP, ZONES_TRUCE_CONTENT_TOP = ZONES_TRUCE_CONTENT_TOP, FRONT_PICKER_PAD_LEFT = FRONT_PICKER_PAD_LEFT, FRONT_PICKER_PAD_RIGHT = FRONT_PICKER_PAD_RIGHT, FRONT_PICKER_CHEVRON = FRONT_PICKER_CHEVRON, FRONT_PICKER_TEXT_GAP = FRONT_PICKER_TEXT_GAP, FRONT_PICKER_MIN_W = FRONT_PICKER_MIN_W, FRONT_PICKER_SINGLE_H = FRONT_PICKER_SINGLE_H, FRONT_PICKER_TEXT_MIN_W = FRONT_PICKER_TEXT_MIN_W, FRONT_ART_DISPLAY_ASPECT = FRONT_ART_DISPLAY_ASPECT, userMovedPanel = userMovedPanel, UI_SCALE_MIN = UI_SCALE_MIN, UI_SCALE_MAX = UI_SCALE_MAX, worldMapPanelRetryFrame = worldMapPanelRetryFrame, worldMapPanelFrameHooked = worldMapPanelFrameHooked, worldMapMaximizeHooked = worldMapMaximizeHooked, worldMapMinimizeHooked = worldMapMinimizeHooked, lastMainFrameHeight = lastMainFrameHeight, lastForcesAnchorMode = lastForcesAnchorMode, lastFrontEmblemKey = lastFrontEmblemKey, lastActiveZoneStatusKey = lastActiveZoneStatusKey, lastActiveZoneTimerAt = lastActiveZoneTimerAt, ACTIVE_ZONE_TIMER_INTERVAL = ACTIVE_ZONE_TIMER_INTERVAL, cachedRefreshActiveZone = cachedRefreshActiveZone, cachedRefreshActiveZoneAt = cachedRefreshActiveZoneAt, REFRESH_ACTIVE_ZONE_LOOKUP_SEC = REFRESH_ACTIVE_ZONE_LOOKUP_SEC, lastShardScanFromUiAt = lastShardScanFromUiAt } end
-Overlord.MemoryParts["UI.lua#2"] = function() return { SHARD_UI_SCAN_INTERVAL = SHARD_UI_SCAN_INTERVAL, lastActiveZoneTagText = lastActiveZoneTagText, lastActiveZoneFrameHeight = lastActiveZoneFrameHeight, lastActiveZoneIdle = lastActiveZoneIdle, discordPopupFrame = discordPopupFrame, linkPopupKind = linkPopupKind, lastPanelStateKey = lastPanelStateKey, lastShardBadgeID = lastShardBadgeID,lastZoneListRefreshAt = lastZoneListRefreshAt, ZONE_LIST_REFRESH_INTERVAL = ZONE_LIST_REFRESH_INTERVAL, ZONE_LIST_SYNC_INTERVAL = ZONE_LIST_SYNC_INTERVAL, lastZoneListSyncRefreshAt = lastZoneListSyncRefreshAt, zoneListRefreshForced = zoneListRefreshForced, uiRefreshPending = uiRefreshPending, uiRefreshLastAt = uiRefreshLastAt, UI_REFRESH_MIN_INTERVAL = UI_REFRESH_MIN_INTERVAL, actionGridRefreshPending = actionGridRefreshPending, lastIndicatorInvalidateAt = lastIndicatorInvalidateAt, INDICATOR_INVALIDATE_INTERVAL = INDICATOR_INVALIDATE_INTERVAL, mapOverlayRefreshPending = mapOverlayRefreshPending, mapOverlayRefreshLastAt = mapOverlayRefreshLastAt, MAP_OVERLAY_REFRESH_MIN_INTERVAL = MAP_OVERLAY_REFRESH_MIN_INTERVAL, DOMINATION_GLIDE_SPEED = DOMINATION_GLIDE_SPEED, FORCES_SCAN_INTERVAL = FORCES_SCAN_INTERVAL, lastForcesDisplayScan = lastForcesDisplayScan, cachedDisplayEnemyCount = cachedDisplayEnemyCount, lastForcesButtonRefreshCount = lastForcesButtonRefreshCount, lastVictoryAlertFaction = lastVictoryAlertFaction, lastVictoryAlertAt = lastVictoryAlertAt, VICTORY_ALERT_COLORS = VICTORY_ALERT_COLORS, spectatorRefreshTicker = spectatorRefreshTicker, spectatorSyncTicker = spectatorSyncTicker, SPECTATOR_TIMER_INTERVAL = SPECTATOR_TIMER_INTERVAL, SPECTATOR_FULL_REFRESH_INTERVAL = SPECTATOR_FULL_REFRESH_INTERVAL, spectatorLastFullRefresh = spectatorLastFullRefresh, spectatorLastTimerTick = spectatorLastTimerTick, hiddenByCombat = hiddenByCombat, combatFrame = combatFrame } end
+Overlord.MemoryParts["UI.lua#2"] = function() return { SHARD_UI_SCAN_INTERVAL = SHARD_UI_SCAN_INTERVAL, lastActiveZoneTagText = lastActiveZoneTagText, lastActiveZoneFrameHeight = lastActiveZoneFrameHeight, lastActiveZoneIdle = lastActiveZoneIdle, discordPopupFrame = discordPopupFrame, linkPopupKind = linkPopupKind, lastPanelStateKey = lastPanelStateKey, lastShardBadgeID = lastShardBadgeID,lastZoneListRefreshAt = lastZoneListRefreshAt, ZONE_LIST_REFRESH_INTERVAL = ZONE_LIST_REFRESH_INTERVAL, ZONE_LIST_SYNC_INTERVAL = ZONE_LIST_SYNC_INTERVAL, lastZoneListSyncRefreshAt = lastZoneListSyncRefreshAt, zoneListRefreshForced = zoneListRefreshForced, uiRefreshPending = uiRefreshPending, uiRefreshLastAt = uiRefreshLastAt, UI_REFRESH_MIN_INTERVAL = UI_REFRESH_MIN_INTERVAL, actionGridRefreshPending = actionGridRefreshPending, lastIndicatorInvalidateAt = lastIndicatorInvalidateAt, INDICATOR_INVALIDATE_INTERVAL = INDICATOR_INVALIDATE_INTERVAL, mapOverlayRefreshPending = mapOverlayRefreshPending, mapOverlayRefreshLastAt = mapOverlayRefreshLastAt, MAP_OVERLAY_REFRESH_MIN_INTERVAL = MAP_OVERLAY_REFRESH_MIN_INTERVAL, DOMINATION_GLIDE_SPEED = DOMINATION_GLIDE_SPEED, FORCES_SCAN_INTERVAL = FORCES_SCAN_INTERVAL, lastForcesDisplayScan = lastForcesDisplayScan, cachedDisplayEnemyCount = cachedDisplayEnemyCount, lastForcesButtonRefreshCount = lastForcesButtonRefreshCount, lastVictoryAlertFaction = lastVictoryAlertFaction, lastVictoryAlertAt = lastVictoryAlertAt, spectatorRefreshTicker = spectatorRefreshTicker, spectatorSyncTicker = spectatorSyncTicker, SPECTATOR_TIMER_INTERVAL = SPECTATOR_TIMER_INTERVAL, SPECTATOR_FULL_REFRESH_INTERVAL = SPECTATOR_FULL_REFRESH_INTERVAL, spectatorLastFullRefresh = spectatorLastFullRefresh, spectatorLastTimerTick = spectatorLastTimerTick, hiddenByCombat = hiddenByCombat, combatFrame = combatFrame } end

@@ -453,6 +453,12 @@ do
     Overlord:ResumeFromInstance()
     assert(Overlord.InstanceSuspended == false and Overlord._resumeAwaitsRuleset == nil,
         "A right PvP session was stopped 30 s for a Normal reading at the exit")
+    -- 2.9.1: a module failing in its own suspension no longer leaves the session running inside.
+    local realZC = Overlord.ZoneControl
+    Overlord.ZoneControl = { OnInstanceSuspend = function() error("boom") end }
+    Overlord:SuspendForInstance()
+    Overlord.ZoneControl = realZC
+    assert(Overlord.InstanceSuspended == true, "An error in ZoneControl's suspension cancelled the whole suspension")
     C_Timer, IsInInstance, GetInstanceInfo = realTimer, realInInstance, realInstanceInfo
     Overlord._deferredModuleInitDone = realInit
     for name, fn in pairs(stubbed) do Overlord[name].Resume, Overlord[name].Suspend = fn[1], fn[2] end

@@ -900,6 +900,9 @@ end
 local sendControl
 local function finish(state, success, unsupportedPeer)
     if pull ~= state then return end
+    -- 2.9.1: where the next comparison of the killing blows starts (kbTurn.walk).
+    -- (A whole stream that matched at once never listed its buckets: the next walk starts anywhere.)
+    if state.walkDone then kbTurn.walk.stop(state) elseif state.kbDone then kbTurn.walk.from = nil end
     -- 2.0: a pull whose request left and never got an answer of any kind compared
     -- nothing, so its stream is not kept: the next pull starts again at the kills (one
     -- request and one reply when they are equal). A checkpoint left at the captures or
@@ -917,14 +920,25 @@ local function finish(state, success, unsupportedPeer)
     -- end of the stream (cut by its time, a busy or silent peer) is due again kbTurn.GAP later.
     if state.kbOnly then
         state.stream = "LK"
-        if not state.kbDone then
+        -- 2.9.1: a turn that compared one faction's rows to their end (an enemy friend) is not a
+        -- cut turn: it keeps the window it set, as a whole stream compared (no more time for the
+        -- killing blows than 2.9.0 gave them: the kills first), and is counted apart.
+        if state.kbFiltered then
+            stats.kbTurnsFiltered = (stats.kbTurnsFiltered or 0) + 1
+        elseif not state.kbDone then
             kbSweepAt = nil
             stats.kbTurnsCut = (stats.kbTurnsCut or 0) + 1
         end
         -- (A peer that answered "busy" compared nothing: the turn is still due with the next
         -- neighbour the round asks. No request more: that attempt was this round's anyway.)
-        if not success and (state.why == "peer busy" or state.why == "peer in combat") then
+        local busy = state.why == "peer busy" or state.why == "peer in combat"
+        if not success and busy then
             kbTurn.at = state.kbPrev or nil
+        end
+        -- (2.9.1: counted, a turn whose neighbour never sent its fingerprints. Its slot is spent
+        -- as in 2.9.0: given back, the next pull was a turn again instead of the kills'.)
+        if not busy and not state.kbAnswered then
+            stats.kbTurnsUnanswered = (stats.kbTurnsUnanswered or 0) + 1
         end
         -- It compared no kill row: the scheduler's end of round (FinishRound, which reads the
         -- last sweep's figures after every successful pull) must not date the previous sweep
@@ -951,7 +965,7 @@ local function finish(state, success, unsupportedPeer)
             state.epoch, state.nonce, state.seq }, ":"), state.peer)
     end
     -- /ov network: why the last pull stopped (busy responder, silence, ...).
-    stats.result = success and (state.kbOnly and (state.kbDone and "killing blows compared" or "killing blows: turn cut")
+    stats.result = success and (state.kbOnly and ((state.kbDone or state.kbFiltered) and "killing blows compared" or "killing blows: turn cut")
             or "sweep received")
         or ("interrupted (" .. tostring(state.why or "?") .. "); bucket retained")
     if unsupportedPeer and not state.extended then
@@ -1212,8 +1226,12 @@ local function nextStream8(state)
         request(state)
         return
     end
-    -- (The killing blows were compared to their end: their next turn is KB_SWEEP_SEC away.)
-    if state.stream == "LB" then state.kbDone = true end
+    -- (The killing blows were compared to their end: their next turn is KB_SWEEP_SEC away. 2.9.1:
+    -- with an enemy friend whose pull compared its own faction's rows only, the other faction's
+    -- are not done: the walk of the buckets goes on, kbTurn.walk.)
+    if state.stream == "LB" then
+        if state.factionFilter then state.kbFiltered = true else state.kbDone = true end
+    end
     state.stream, state.completed = "LK", 0
     checkpoint(state)
     sendControl("HR", table.concat({ "8", "F", state.epoch, state.nonce, state.seq }, ":"), state.peer)
@@ -1222,6 +1240,8 @@ end
 local SMALL_BUCKET_ROWS, SMALL_STREAM_ROWS = 4, 640
 local function nextBucket8(state)
     state.combatWaits = 0
+    -- (The bucket just compared to its end, for kbTurn.walk.)
+    if state.walkDone and state.qi > 0 and state.bucket > 0 then state.walkDone[state.bucket] = true end
     state.qi = state.qi + 1
     local bucketIndex = state.queue and state.queue[state.qi]
     if not bucketIndex then nextStream8(state); return end
@@ -1345,10 +1365,79 @@ local function wideAllowed(peer)
     if y ~= WIDE_MIN_RELEASE[2] then return y > WIDE_MIN_RELEASE[2] end
     return z >= WIDE_MIN_RELEASE[3]
 end
+-- 2.9.1: the walk of the killing blows' buckets. A comparison of the stream LB rarely ends: a
+-- turn stops after kbTurn.SEC (60 s), and the stream holds thousands of rows that differ almost
+-- everywhere. The V step starts its walk at a random bucket, but the wide rounds asked the
+-- differing buckets in their index order, so every turn began with the same first buckets, which
+-- moved again between two turns, and the last buckets came last or not at all (whole clients on
+-- a real save, 3,807 counts rising all along: every turn cut, the first quarter of the buckets 10
+-- to 13 points ahead of the others; the saved ranking of 2026-12-15 held 56 % of the counts in
+-- the first quarter, 49 % in the others). Now the next comparison starts at the first bucket the
+-- last one left, and the wide rounds keep that order: every player's count gets its turn. Only
+-- the order changes: the same requests, the same bytes, nothing taken from the kills (and no
+-- more rows compared in all: what limits the turns is their time).
+kbTurn.walk = {}
+function kbTurn.walk.start(state, random)
+    local from = integer(kbTurn.walk.from, 1, BUCKETS)
+    state.walkDone, state.walkStart = {}, from or random
+    return state.walkStart
+end
+-- The differing buckets of an M, in walk order (the requests still name them as a set).
+function kbTurn.walk.sort(state, todo)
+    local start = state.walkStart or 1
+    table.sort(todo, function(x, y) return (x - start) % BUCKETS < (y - start) % BUCKETS end)
+end
+-- The buckets of the last M whose rows have all come (a bucket too big for a list, or one we hold
+-- nothing of, is compared later the usual way: nextBucket8 marks it then).
+function kbTurn.walk.listed(state)
+    local asked, todo, done = state.wideAsked, state.wideTodo, state.walkDone
+    if not asked then return end
+    local later = {}
+    for _, i in ipairs(state.wideLeft or {}) do later[i] = true end
+    for i in pairs(asked) do
+        if not (todo and todo[i]) and not later[i] then done[i] = true end
+    end
+end
+-- The end of a comparison of the stream: the next one starts at the first differing bucket it
+-- left (at a random one after a whole stream compared).
+function kbTurn.walk.stop(state)
+    local done, order = state.walkDone, state.walkOrder
+    state.walkDone, state.walkOrder = nil, nil
+    -- (With an enemy friend only its faction's buckets were walked: the walk of all of them keeps its place.)
+    if state.factionFilter then return end
+    if state.kbDone then kbTurn.walk.from = nil return end
+    -- (Cut before the list of differing buckets came: nothing compared, the start stays.)
+    if not order then return end
+    -- A turn cut while the rows of a list came (N): the buckets whose wanted rows have all come
+    -- are compared, those after them are not (the rows come in the order of the list).
+    local last, from = state.walkLast, tonumber(state.from)
+    if state.phase == "N" and last and from then
+        for i, ordinal in pairs(last) do
+            if ordinal < from then done[i] = true end
+        end
+    end
+    -- A bucket left for after the lists (we hold nothing of it, or too much for a list) is not
+    -- where the next turn starts while the walk moved: it would start there every time and ask
+    -- the same lists again, the bucket itself coming after them all the same.
+    local later, moved = {}, false
+    for _, i in ipairs(state.wideLeft or {}) do later[i] = true end
+    for _, i in ipairs(order) do
+        if done[i] then moved = true break end
+    end
+    local first
+    for _, i in ipairs(order) do
+        if not done[i] then
+            first = first or i
+            if not (moved and later[i]) then kbTurn.walk.from = i return end
+        end
+    end
+    kbTurn.walk.from = first
+end
 local function wideAsk(state)
     local todo = {}
     for i in pairs(state.wideTodo) do todo[#todo + 1] = i end
     table.sort(todo)
+    if state.walkDone then kbTurn.walk.sort(state, todo) end
     -- 2.3.0: our own fingerprints of the listed buckets are worked out in the frame their list
     -- arrives (applyWideList): one M asks the buckets holding at most fpBudget rows of ours (one
     -- bucket always), the others wait for the next M. A big ranking pulling from a small one had
@@ -1365,6 +1454,7 @@ local function wideAsk(state)
 end
 local function wideNext(state)
     state.combatWaits = 0
+    if state.walkDone then kbTurn.walk.listed(state) end
     if next(state.wideTodo) then wideAsk(state); return end
     local left = state.wideLeft
     state.wideTodo, state.wideAsked, state.wideLeft = nil, nil, nil
@@ -1407,6 +1497,9 @@ local function applyWideList(state, meta, blob)
     local pos, covered, coveredList, left, want, ordinal, previous = 1, {}, {}, {}, {}, 0, 0
     local filter, listed, headers = state.factionFilter, 0, 0
     local skipped, hintBudget = 0, wide.hintBudget
+    -- (kbTurn.walk: the last wanted row of each bucket of this list, 0 when none is wanted.)
+    local walkLast = state.walkDone and {} or nil
+    state.walkLast = walkLast
     while pos <= #blob do
         local bucket, count = tonumber(blob:sub(pos, pos + 1)), tonumber(blob:sub(pos + 2, pos + 4))
         if not bucket or not count or bucket <= previous or bucket > BUCKETS
@@ -1460,11 +1553,13 @@ local function applyWideList(state, meta, blob)
                         skipped = skipped + 1
                     else
                         want[#want + 1] = ordinal
+                        if walkLast then walkLast[bucket] = ordinal end
                     end
                 end
                 pos = pos + unit
             end
             covered[bucket], coveredList[#coveredList + 1] = true, bucket
+            if walkLast and not walkLast[bucket] then walkLast[bucket] = 0 end
             listed = listed + count
         end
     end
@@ -1506,6 +1601,11 @@ local function applyList8(state, meta, blob)
         -- rounds cut short (busy peer, watchdog) do not always leave the same ones.
         local queue, empty = {}, rowFp(0, a, b)
         local start = math.random and math.random(1, BUCKETS) or 1
+        -- 2.9.1: the killing blows go on from the bucket where their last comparison stopped
+        -- (kbTurn.walk); the wide rounds keep that order.
+        if state.stream == "LB" then start = kbTurn.walk.start(state, start) end
+        -- (2.9.1: a turn of the killing blows was answered, for its count in /ov network.)
+        if state.kbOnly and state.stream == "LB" then state.kbAnswered = true end
         for k = 0, BUCKETS - 1 do
             local i = (start + k - 1) % BUCKETS + 1
             local theirs = blob:sub(4 * i - 3, 4 * i)
@@ -1514,6 +1614,7 @@ local function applyList8(state, meta, blob)
             end
         end
         state.queue, state.qi = queue, 0
+        if state.walkDone then state.walkOrder = queue end
         stats.bucketsDiffering = (stats.bucketsDiffering or 0) + #queue
         -- 2.2.2: two buckets or more, from a 2.2.2 neighbour: all at once (see wideStart).
         if #queue >= 2 and wideAllowed(state.peer) then
@@ -1650,6 +1751,11 @@ function feed.reset()
     feed.inbox, feed.inboxHead, feed.inboxTail, feed.from, feed.captureWaiting = {}, 1, 0, nil, nil
     feed.captureTold, feed.captureToldAt = nil, nil
     feed.captureRecent, feed.captureRecentCount = nil, 0
+    -- (2.9.1: counted, the killing blow rows put aside: a pull brings them back.)
+    local later = feed.kbLater
+    if later and later.tail >= later.head then
+        stats.feedKBLaterDropped = (stats.feedKBLaterDropped or 0) + later.tail - later.head + 1
+    end
     feed.kbLater, feed.kbTold, feed.kbReads = nil, nil, nil
     feed.upAt, feed.upAtCount = {}, 0
 end
@@ -1756,6 +1862,7 @@ local function feedPushKB(sub, dedupKey, at)
         local blows = Overlord.KillingBlows
         if capability ~= nil and not (blows and capability >= (tonumber(blows.PROTOCOL) or math.huge)) then
             stats.feedKBSkipped = (stats.feedKBSkipped or 0) + 1
+            stats.feedKBOldReader = (stats.feedKBOldReader or 0) + 1
             return
         end
         sub.kbOk = capability ~= nil or nil
@@ -1769,6 +1876,7 @@ local function feedPushKB(sub, dedupKey, at)
     if kb.count >= feed.KB_PENDING_MAX then
         -- (The stream LB brings it: its own turn, kbTurn.)
         stats.feedKBSkipped = (stats.feedKBSkipped or 0) + 1
+        stats.feedKBSendFull = (stats.feedKBSendFull or 0) + 1
         return
     end
     kb.tail = kb.tail + 1
@@ -2682,9 +2790,15 @@ function feed.ownCaptureUp(only)
     local kbRow, kbWait
     if kbKey then kbRow, kbWait = feedRowKB(feed.upward, kbKey) end
     if not row and not kbRow and not wait and not kbWait then return end
+    -- 2.9.1: what our sources were told is of the week told. A new week starts every count again,
+    -- and a top player online across the reset kept silent until he passed last week's figure.
+    if feed.toldEpoch ~= wireEpoch then
+        -- (Not when each source was last told: its reader keeps its CAPTURE_UP_GAP across the week.)
+        feed.captureTold, feed.kbTold, feed.toldEpoch = nil, nil, wireEpoch
+    end
     local told, toldAt, toldKB = feed.captureTold, feed.captureToldAt, feed.kbTold
     if not told then
-        told, toldAt = {}, {}
+        told, toldAt = {}, feed.captureToldAt or {}
         feed.captureTold, feed.captureToldAt = told, toldAt
     end
     if not toldKB then
@@ -2797,7 +2911,15 @@ function feed.captureFromBelow(payload, sender, channel)
 end
 local function feedDrain()
     feed.draining = nil
-    if blocked() then feed.inbox, feed.inboxHead, feed.inboxTail, feed.kbLater = {}, 1, 0, nil return end
+    if blocked() then
+        -- (2.9.1: counted, the rows a pull brings back: an instance, the channel carrying again.)
+        local later = feed.kbLater
+        if later and later.tail >= later.head then
+            stats.feedKBLaterDropped = (stats.feedKBLaterDropped or 0) + later.tail - later.head + 1
+        end
+        feed.inbox, feed.inboxHead, feed.inboxTail, feed.kbLater = {}, 1, 0, nil
+        return
+    end
     local inbox, wireEpoch = feed.inbox, epoch()
     local sliceAt = debugprofilestop and debugprofilestop() or 0
     -- (In a fight too, like a live total: two rows a frame.)
@@ -2908,6 +3030,7 @@ function feed.receive(payload, sender, channel)
                 stats.feedKBLater = (stats.feedKBLater or 0) + 1
             else
                 stats.feedKBSkipped = (stats.feedKBSkipped or 0) + 1
+                stats.feedKBLaterFull = (stats.feedKBLaterFull or 0) + 1
             end
         elseif feed.inboxTail - feed.inboxHead + 1 < feed.INBOX_MAX then
             intake.rows = intake.rows + 1
@@ -3761,9 +3884,11 @@ function sync:OnPagedLeaderboardMessage(kind, payload, sender, channel)
         if state.phase ~= "V" or seq ~= 1 or b then return end
         state.supported = true
         stats.pages = stats.pages + 1
-        state.stream, state.wholeMatch = "LK", true
-        -- (A pull flagged for killing blows compared them in that one fingerprint.)
-        state.kbDone = state.kb and true or nil
+        state.stream, state.wholeMatch, state.kbAnswered = "LK", true, true
+        -- (A pull flagged for killing blows compared them in that one fingerprint: all of them
+        -- unless it held one faction's rows only.)
+        state.kbDone = state.kb and not state.factionFilter and true or nil
+        if state.kb and state.factionFilter then state.kbFiltered = true end
         finish(state, true)
         return
     end
@@ -3780,6 +3905,8 @@ function sync:OnPagedLeaderboardMessage(kind, payload, sender, channel)
         state.supported = true
         if state.wire == "8" then
             if state.phase ~= "V" then return end
+            -- (2.9.1: a turn whose stream matched in one answer was answered, for /ov network.)
+            if state.kbOnly and state.stream == "LB" then state.kbAnswered = true end
             nextStream8(state)
         elseif extended then
             state.completed = BUCKETS - 1
@@ -3923,6 +4050,17 @@ function sync:GetPagedLeaderboardDiagnostics()
     -- read them, a waiting list full); turns of their own, and those not seen to their end.
     details = details .. string.format("; killing blows: sent=%d taken=%d left out=%d; turns=%d cut=%d",
         stats.feedKBSent or 0, stats.feedKB or 0, stats.feedKBSkipped or 0, stats.kbTurns or 0, stats.kbTurnsCut or 0)
+    -- 2.9.1: every row of the killing blows left to a later turn, by its reason (left out above:
+    -- an older reader, a subscriber's list full, our waiting list full; dropped by an instance or
+    -- the channel carrying again), the turns that compared one faction or got no answer, and the
+    -- rows refused here (over the honorable kills we hold of that player: listed again by the
+    -- next turn; unreadable).
+    local blows = Overlord.KillingBlows and Overlord.KillingBlows.stats
+    details = details .. string.format(
+        "; killing blows left: older reader=%d list full=%d ours full=%d dropped=%d; turns one faction=%d unanswered=%d; refused over HK=%d unreadable=%d",
+        stats.feedKBOldReader or 0, stats.feedKBSendFull or 0, stats.feedKBLaterFull or 0, stats.feedKBLaterDropped or 0,
+        stats.kbTurnsFiltered or 0, stats.kbTurnsUnanswered or 0,
+        type(blows) == "table" and blows.overHK or 0, type(blows) == "table" and blows.refused or 0)
     -- 2.5.5: nothing is put aside without a number. Rows a full waiting list or a full inbox
     -- left out (they wait for a pull), rows too long or unreadable, rows of players new to us
     -- past the hour's budget, messages the relay refused (offered again), messages held back by

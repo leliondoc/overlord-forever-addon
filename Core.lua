@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.9.0"
+Overlord.Version = "2.9.1"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -438,22 +438,18 @@ function Overlord:EnemyFactionChatIcon()
     return self:FactionChatIcon(mine == "Alliance" and "Horde" or mine == "Horde" and "Alliance" or nil)
 end
 
--- Alerte rouge milieu d'ecran (RaidNotice), comme les avertissements de raid Blizzard.
+-- Alerte rouge en haut de l'ecran (ligne d'erreur du jeu).
 -- silent (2.0.2) : la ligne a l'ecran sans le son d'alerte de raid.
+-- 2.9.1 : plus jamais RaidNotice_AddMessage / RaidWarningFrame. Absente du client nu, cette
+-- fonction peut etre redefinie par un autre addon ; nos alertes ecrivaient alors dans le cadre
+-- d'avertissement de raid de Blizzard, et chaque vrai avertissement en raid tombait ensuite en
+-- « secret number value (execution tainted by 'Overlord') » (RaidWarning.lua:233).
 function Overlord:PrintRaidWarning(text, silent)
     if not text or text == "" then return end
     -- Codes couleur WoW : |c + 8 hex (AARRGGBB). 7 hex laissait un « 0 » parasite (ex. |cFFFFD100).
     local plain = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     local shown = false
-    if RaidNotice_AddMessage then
-        local info = ChatTypeInfo and ChatTypeInfo["RAID_WARNING"]
-        local noticeFrame = RaidWarningFrame or RaidBossEmoteFrame
-        if noticeFrame and info then
-            local ok = pcall(RaidNotice_AddMessage, noticeFrame, plain, info)
-            shown = ok and true or false
-        end
-    end
-    if not shown and UIErrorsFrame and UIErrorsFrame.AddMessage then
+    if UIErrorsFrame and UIErrorsFrame.AddMessage then
         UIErrorsFrame:AddMessage(plain, 1.0, 0.1, 0.1, 1.0, 5.0)
         shown = true
     end
@@ -2315,14 +2311,16 @@ function Overlord:SuspendForInstance()
         (tonumber(self._postInstanceFlushGeneration) or 0) + 1
     CancelAllDeferredInstanceTimers()
     -- Revert capture / broadcast AVANT InstanceSuspended (sinon GK bloque l'emission)
+    -- 2.9.1 : sous pcall, comme les suivants : une erreur dans l'un d'eux annulait toute la
+    -- suspension (filtres de chat laisses, InstanceSuspended jamais pose).
     if self.ZoneControl and self.ZoneControl.OnInstanceSuspend then
-        self.ZoneControl:OnInstanceSuspend()
+        pcall(self.ZoneControl.OnInstanceSuspend, self.ZoneControl)
     end
     if self.OutpostControl and self.OutpostControl.OnInstanceSuspend then
-        self.OutpostControl:OnInstanceSuspend()
+        pcall(self.OutpostControl.OnInstanceSuspend, self.OutpostControl)
     end
     if self.General and self.General.OnInstanceSuspend then
-        self.General:OnInstanceSuspend()
+        pcall(self.General.OnInstanceSuspend, self.General)
     end
     if self.LayerJumper and self.LayerJumper.OnInstanceSuspend then
         pcall(self.LayerJumper.OnInstanceSuspend, self.LayerJumper)

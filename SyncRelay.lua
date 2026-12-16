@@ -550,20 +550,30 @@ function ARENA.room(lane, p)
     if hasLaneRoom(lane, p) then return true end
     return (not isArena(p) and dropWaitingArena() and hasLaneRoom(lane, p)) == true
 end
-local function dropWaitingForUrgent()
-    -- Borrowed catch-up goes before live bulk traffic (kills, scores).
-    if dropBorrowedCatchup(false, true) then return true end
-    for i = bulkLane.head, #bulkLane.items do
-        local item = bulkLane.items[i]
-        if item and item.index == 1 then
-            table.remove(bulkLane.items, i)
-            dedup.abandon(item.tasks)
-            if isArena(item.p) then ARENA.uncover(item) end
-            countKind(item.p and item.p.kind, "dropped")
-            return true
+-- 2.9.1: the oldest waiting bulk packet to give its slot, the kill totals (K) last: they go
+-- before every other table (HK > KB > the others), and a K displaced was lost until the next kill.
+-- unsent: only a packet none of whose copies is leaving. (One local: the main chunk is at its limit.)
+local function dropBulkVictim(unsent)
+    for pass = 1, 2 do
+        for i = bulkLane.head, #bulkLane.items do
+            local item = bulkLane.items[i]
+            if item and item.index == 1 and (not unsent or not item.tasks[1].sending)
+                and (pass == 2 or not (item.p and item.p.kind == "K")) then
+                table.remove(bulkLane.items, i)
+                dedup.abandon(item.tasks)
+                if isArena(item.p) then ARENA.uncover(item) end
+                countKind(item.p and item.p.kind, "dropped")
+                if item.p and item.p.kind == "K" then net.stats.killsDisplaced = (net.stats.killsDisplaced or 0) + 1 end
+                return true
+            end
         end
     end
     return false
+end
+local function dropWaitingForUrgent()
+    -- Borrowed catch-up goes before live bulk traffic (kills, scores).
+    if dropBorrowedCatchup(false, true) then return true end
+    return dropBulkVictim(false)
 end
 local function dropWaitingPresence()
     for i = urgentLane.head, #urgentLane.items do
@@ -711,17 +721,7 @@ local function dropWaitingForState()
     -- State snapshots are recoverable from another replica, but an already
     -- admitted page/event must not be silently displaced by an urgent burst.
     -- Reclaim only unsent, lower-priority traffic at the 128-packet limit.
-    for i = bulkLane.head, #bulkLane.items do
-        local item = bulkLane.items[i]
-        if item and item.index == 1 and not item.tasks[1].sending then
-            table.remove(bulkLane.items, i)
-            dedup.abandon(item.tasks)
-            if isArena(item.p) then ARENA.uncover(item) end
-            countKind(item.p.kind, "dropped")
-            return true
-        end
-    end
-    return dropWaitingForTerminal()
+    return dropBulkVictim(true) or dropWaitingForTerminal()
 end
 local function dropBorrowedLegacyForMapControl()
     for i = catchupLane.head, #catchupLane.items do
@@ -1776,6 +1776,12 @@ function net:GetKindDiagnostics(maxRows)
         self.stats.displaced or 0, self.stats.expired or 0,
         self.stats.bnetAbandoned or 0, self.stats.retryAbandoned or 0,
         self.stats.channelSkipped or 0)
+    -- 2.9.1: kill totals evicted all the same (every other waiting packet went first; the next
+    -- kill or a pull brings the total back), and third-party totals held to the first-contact
+    -- bound (a pull raises them).
+    lines[#lines + 1] = string.format("Kill totals: evicted from the queue %d; totals of players new to us held to the first-contact bound %d.",
+        self.stats.killsDisplaced or 0,
+        self.stats.unsolicitedTotalsClamped or 0)
     -- "dropped" mixes intentional refusals with real losses: break it down.
     local noRoute = (self.stats.localNoTask or 0) + (self.stats.forwardNoTask or 0)
     lines[#lines + 1] = string.format("Drops explained: %d copies relayed for others refused by the relay budget (incl. %d pages of already incomplete maps skipped on purpose); %d own messages refused (%d of them rows for one peer, offered again by their sender); %d evicted and %d expired in the queue; %d without a route.",

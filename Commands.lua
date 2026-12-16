@@ -316,6 +316,9 @@ local function StartNetworkProbe()
     frame:RegisterEvent("BN_CHAT_MSG_ADDON")
     frame:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
         if Overlord.InstanceSuspended or IsInInstance() then return end
+        -- 2.9.1 : aucune comparaison sur une valeur secrete.
+        if canaccessvalue and (not canaccessvalue(prefix) or not canaccessvalue(message)
+            or not canaccessvalue(channel) or not canaccessvalue(sender)) then return end
         if prefix ~= "OverlordF" or type(message) ~= "string" then return end
         local transport = event == "BN_CHAT_MSG_ADDON" and "BNET" or channel
         if type(transport) ~= "string" then return end

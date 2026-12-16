@@ -449,6 +449,16 @@ end
 -- Opens (or reuses) a chat tab named "Overlord" and routes Overlord messages there.
 -- The player then moves, hides or closes it like any other chat tab.
 function SP:CreateOverlordChatTab()
+    -- 2.9.1 : FCF_OpenNewWindow lance depuis Overlord reecrit les listes de la fenetre de chat
+    -- (canaux, types de messages) ; jamais en instance ni en combat.
+    if Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then
+        Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (L and L.DISABLED_IN_INSTANCE or ""))
+        return false
+    end
+    if InCombatLockdown and InCombatLockdown() then
+        Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (ERR_NOT_IN_COMBAT or ""))
+        return false
+    end
     local index = findChatTab(CHAT_TAB_NAME)
     if not index and type(FCF_OpenNewWindow) == "function" then
         pcall(FCF_OpenNewWindow, CHAT_TAB_NAME, true)
@@ -852,6 +862,8 @@ function Overlord.SettingsPanel:Close()
     if not panel or not panel.IsShown or not panel:IsShown() then
         return false
     end
+    -- 2.9.1 : HideUIPanel est bloque en combat (« action bloquee par un addon ») : on ne tente rien.
+    if InCombatLockdown and InCombatLockdown() then return false end
     -- panel.Close() appelle ExitWithCommit -> ToggleGameMenu -> SpellStopCasting() (protégé hors code sécurisé).
     if HideUIPanel then
         HideUIPanel(panel)

@@ -142,6 +142,16 @@ assert(tracking.sub and tracking.sub.radios.compact and tracking.sub.checkbox, "
 tracking.sub.radios.compact.set()
 assert(filters.radios.compact.get(), "Minimap menu and map filters disagree")
 assert(tracking.sub.checkbox.get() == true, "Minimap icons should be on by default")
+-- 2.9.1: in an instance Overlord adds nothing to Blizzard's menus (they are built again at each opening).
+do
+    Overlord.InstanceSuspended = true
+    local inFilters, inTracking = menu(), menu()
+    builders.MENU_WORLD_MAP_TRACKING(nil, inFilters)
+    builders.MENU_MINIMAP_TRACKING(nil, inTracking)
+    assert(next(inFilters.radios) == nil and inFilters.checkbox == nil, "Overlord entries in the map Filters menu in an instance")
+    assert(inTracking.sub == nil, "Overlord submenu in the minimap tracking menu in an instance")
+    Overlord.InstanceSuspended = false
+end
 -- Tooltip (2026-10-17): the front the player stands on, who holds its points (neutral
 -- counted, an attacked point stays its holder's), then the Overlord Rank and Glory.
 -- Off a front it says so, with no count. No click hints.
