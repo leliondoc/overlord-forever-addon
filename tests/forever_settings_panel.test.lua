@@ -249,3 +249,38 @@ do
         "the box did not follow the map: " .. calls)
 end
 print("Settings panel: native controls, chat tab, guild alerts, Most Wanted, world map, scale OK")
+
+-- 2.9.1 (taint audit): the chat tab is never created from addon code in combat or in an instance
+-- (FCF_OpenNewWindow rewrites the chat window's channel and message lists), and the options window
+-- is not closed by the addon in combat (HideUIPanel there is an "action blocked by an addon").
+do
+    for i = 1, NUM_CHAT_WINDOWS do
+        if windows[i] and windows[i].name == "Overlord" then windows[i] = nil end
+    end
+    local opened = 0
+    local savedOpen = FCF_OpenNewWindow
+    FCF_OpenNewWindow = function(...) opened = opened + 1; return savedOpen(...) end
+    local combat = true
+    function InCombatLockdown() return combat end
+    ERR_NOT_IN_COMBAT = "You can't do that while in combat"
+    local before = #printed
+    assert(SP:CreateOverlordChatTab() == false and opened == 0, "the chat tab was created in combat")
+    assert(printed[#printed] and printed[#printed]:find(ERR_NOT_IN_COMBAT, 1, true) and #printed == before + 1,
+        "no combat line for the chat tab")
+    combat = false
+    Overlord.InstanceSuspended = true
+    assert(SP:CreateOverlordChatTab() == false and opened == 0, "the chat tab was created in an instance")
+    Overlord.InstanceSuspended = nil
+    assert(SP:CreateOverlordChatTab() == true and opened == 1, "the chat tab is no longer created out of combat")
+    FCF_OpenNewWindow = savedOpen
+
+    local hidden = 0
+    function HideUIPanel() hidden = hidden + 1; panelShown = false end
+    panelShown = true
+    combat = true
+    assert(SP:Close() == false and hidden == 0 and panelShown, "the options window was closed by the addon in combat")
+    combat = false
+    assert(SP:Close() == true and hidden == 1, "the options window no longer closes out of combat")
+    InCombatLockdown, HideUIPanel = nil, nil
+end
+print("Settings panel: chat tab and options closing refused in combat and in instances OK")

@@ -32,10 +32,15 @@ OverlordDB = { config = { soundEnabled = true } }
 Overlord.Fronts = { GetCurrentFront = function() return nil end }
 
 local notices, sounds = {}, {}
-RaidWarningFrame = {}
-function RaidNotice_AddMessage(frame, text, color)
-    notices[#notices + 1] = { frame = frame, text = text, color = color }
-end
+-- 2.9.1: another addon may define RaidNotice_AddMessage (a pre-12.x shim). Overlord must never
+-- write into Blizzard's raid warning frame anyway: that tainted the next real raid warning in a raid
+-- (RaidWarning.lua:233 "secret number value (execution tainted by 'Overlord')").
+local blizzardWrites = 0
+RaidWarningFrame = { AddMessage = function() blizzardWrites = blizzardWrites + 1 end }
+function RaidNotice_AddMessage() blizzardWrites = blizzardWrites + 1 end
+UIErrorsFrame = { AddMessage = function(_, text, r, g, b)
+    notices[#notices + 1] = { text = text, color = { r = r, g = g, b = b } }
+end }
 local victoryMusicAvailable = false
 SOUNDKIT = { UI_WARFRONTS_BATTLE_COMPLETE = 175409, RAID_WARNING = 8959 }
 function PlaySound(id)
@@ -46,9 +51,8 @@ end
 
 local before = framesCreated
 Overlord.UI:ShowVictoryScreen(L.VICTORY_FACTION_HORDE)
-assert(#notices == 1 and notices[1].frame == RaidWarningFrame, 'Total victory did not raise a raid warning')
+assert(#notices == 1, 'Total victory did not raise an alert')
 assert(notices[1].text == 'TOTAL VICTORY FOR THE HORDE!', 'Unexpected raid warning text: ' .. tostring(notices[1].text))
-assert(notices[1].color.r > notices[1].color.b, 'Horde victory is not shown in Horde red')
 assert(framesCreated == before, 'A victory frame was still created')
 assert(#sounds == 0, 'A total victory played music or a sound')
 
@@ -62,7 +66,6 @@ sounds = {}
 victoryMusicAvailable = true
 Overlord.UI:ShowVictoryScreen(L.VICTORY_FACTION_ALLIANCE)
 assert(#notices == 2 and notices[2].text == 'TOTAL VICTORY FOR THE ALLIANCE!')
-assert(notices[2].color.b > notices[2].color.r, 'Alliance victory is not shown in Alliance blue')
 assert(#sounds == 0, 'A total victory played the victory music')
 
 -- Sound option off: the alert stays silent.
@@ -71,4 +74,8 @@ sounds = {}
 OverlordDB.config.soundEnabled = false
 Overlord.UI:ShowVictoryScreen(L.VICTORY_FACTION_HORDE)
 assert(#notices == 3 and #sounds == 0, 'Victory alert played a sound with sounds disabled')
-print('Victory raid alert: raid warning in faction color, no frame, one alert per victory, no music or sound OK')
+assert(blizzardWrites == 0, "An alert was written into Blizzard's raid warning frame")
+Overlord:PrintRaidWarning('|cFFFFD100Keep under attack|r', true)
+assert(#notices == 4 and notices[4].text == 'Keep under attack', 'PrintRaidWarning did not use the red error line')
+assert(blizzardWrites == 0, "PrintRaidWarning wrote into Blizzard's raid warning frame")
+print('Victory raid alert: red line, never the Blizzard raid warning frame, no frame, one alert per victory, no music or sound OK')

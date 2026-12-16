@@ -1607,6 +1607,8 @@ function Overlord.MapMarkers:RegisterWorldMapFilterToggle()
     if self._worldMapFilterRegistered or not Menu or not Menu.ModifyMenu then return false end
     self._worldMapFilterRegistered = true
     Menu.ModifyMenu("MENU_WORLD_MAP_TRACKING", function(_, rootDescription)
+        -- 2.9.1 : rien d'Overlord dans les menus de Blizzard en instance (menus refaits a chaque ouverture).
+        if Overlord.InstanceSuspended then return end
         if not rootDescription or not rootDescription.CreateRadio then return end
         if rootDescription.CreateDivider then rootDescription:CreateDivider() end
         if rootDescription.CreateTitle then
@@ -1624,6 +1626,7 @@ function Overlord.MapMarkers:RegisterWorldMapFilterToggle()
         end
     end)
     Menu.ModifyMenu("MENU_MINIMAP_TRACKING", function(_, rootDescription)
+        if Overlord.InstanceSuspended then return end
         if not rootDescription or not rootDescription.CreateButton then return end
         if rootDescription.CreateDivider then rootDescription:CreateDivider() end
         local sub = rootDescription:CreateButton("Overlord")

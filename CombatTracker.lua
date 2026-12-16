@@ -574,7 +574,8 @@ function Overlord.Combat:RefreshGUIDCache()
         local unit = units[i]
         if UnitExists(unit) then
             local g = UnitGUID(unit)
-            if g then
+            -- 2.9.1 : un GUID secret (connexion dans une instance de groupe) ne sert jamais de cle.
+            if (not canaccessvalue or canaccessvalue(g)) and g then
                 guidFactionCache[g] = UnitFactionGroup(unit)
                 local _, cls = UnitClass(unit)
                 if cls then guidAllyClassCache[g] = cls end
