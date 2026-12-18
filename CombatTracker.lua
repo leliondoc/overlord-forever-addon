@@ -1177,6 +1177,10 @@ function Overlord.Combat:ProcessKill(killerGUID, killerName, victimGUID, victimN
     if playerFullName and not proofOnly and Overlord.KillingBlows then
         Overlord.KillingBlows:NoteOwnBlow(eventAt)
     end
+    -- 2.9.2: the same blow on a member of the guild we are at war with (the guild window's score).
+    if playerFullName and not proofOnly and Overlord.GuildHall and Overlord.GuildHall.NoteOwnBlow then
+        pcall(Overlord.GuildHall.NoteOwnBlow, Overlord.GuildHall, enrichedVictimName or victimName, victimGUID)
+    end
     -- (Personal feats: the proof a General's fall was our blow.)
     if playerFullName and not proofOnly and Overlord.PersonalFeats and Overlord.PersonalFeats.NoteOwnBlowOn then
         pcall(Overlord.PersonalFeats.NoteOwnBlowOn, Overlord.PersonalFeats, enrichedVictimName or victimName)

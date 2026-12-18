@@ -1,7 +1,11 @@
--- All-time honorable kills: one row for every player who uses Overlord, the total the game itself
--- keeps for the character (battlegrounds included, GetPVPLifetimeStats). Every client reads its own
--- total and tells it; the rows travel from board to board, slowly, after everything else (SideBoards
--- .lua, SyncRelay ARENA). Apart from the weekly ranking in every way, never reset.
+-- All-time honorable kills of world PvP: one row for every player who uses Overlord, the count the
+-- game itself keeps for the character since its creation, statistic 381 "Honorable kills in the
+-- open world" (killed while on the map of the Eastern Kingdoms or Kalimdor: battlegrounds, dungeons
+-- and raids are never in it). Every client reads its own total and tells it; the rows travel from
+-- board to board, slowly, after everything else (SideBoards.lua, SyncRelay ARENA). Apart from the
+-- weekly ranking in every way, never reset.
+-- (Board "W" since 2.9.2. The board "L" of 2.9.0 and 2.9.1 carried GetPVPLifetimeStats, battlegrounds
+-- included: its rows are dropped, and its clients are not asked, see SideBoards IsOld.)
 -- Only a player's own client says his total. Of two rows for one player the later one counts; a
 -- false row about somebody is shown to him by the neighbour he asks, and falls at his next word
 -- (contested: he speaks again the hour after).
@@ -39,6 +43,11 @@ local LB = Overlord.Lifetime or {}
 Overlord.Lifetime = LB
 local SB = Overlord.SideBoards
 
+LB.BOARD_ID = "W"
+-- The first release that knows board "W" (major, minor, patch): older neighbours are not asked.
+LB.SINCE = { 2, 9, 2 }
+-- Statistics category "Honorable kills" and its "in the open world" line (Achievement 381).
+LB.STAT_CATEGORY, LB.STAT_WORLD = 136, 381
 LB.ROWS_MAX = 20000
 LB.TOTAL_MAX = 9999999
 LB.PUBLISH_H = 6
@@ -154,12 +163,14 @@ end
 -- first time; until then nothing is asked, answered nor added.
 function LB:Store()
     if not OverlordDB then return nil end
-    OverlordDB.lifetimeHK = type(OverlordDB.lifetimeHK) == "table" and OverlordDB.lifetimeHK or {}
+    -- (The totals of 2.9.0 and 2.9.1, battlegrounds included: none of them is kept.)
+    OverlordDB.lifetimeHK = nil
+    OverlordDB.worldHK = type(OverlordDB.worldHK) == "table" and OverlordDB.worldHK or {}
     local pool = SB.Pool()
-    local s = OverlordDB.lifetimeHK[pool]
+    local s = OverlordDB.worldHK[pool]
     if type(s) ~= "table" or type(s.rows) ~= "table" then
         s = { rows = {} }
-        OverlordDB.lifetimeHK[pool] = s
+        OverlordDB.worldHK[pool] = s
     end
     if type(s.who) ~= "table" then s.who = {} end
     -- (Read again once a day of session: the rows nobody dated for EXPIRE_H leave a board that runs for
@@ -333,24 +344,64 @@ function LB:AddRow(name, faction, total, hour, from, news, who)
     return true
 end
 
+-- The statistic "Honorable kills in the open world", nil when the game does not give it. Read as the
+-- game's own Statistics tab reads it (GetStatistic(category, index) -> quantity, skip, statID; the
+-- place of the line is kept), or else by its own number; either way only the line that says it is 381.
+local function Quantity(q)
+    if not SB.Readable(q) then return nil end
+    -- ("--" for none yet.)
+    if q == "--" then return 0 end
+    -- (A text, "151" in game; a big one may carry the locale's thousands separator.)
+    if type(q) == "string" and q:find("%d") then q = q:gsub("[^%d]", "") end
+    q = tonumber(q)
+    if not q or q ~= q or q < 0 then return nil end
+    return floor(q)
+end
+
+function LB:WorldKills()
+    if type(GetStatistic) ~= "function" then return nil end
+    local cat, want = self.STAT_CATEGORY, self.STAT_WORLD
+    local at = self.statIndex
+    if at then
+        local ok, q, _, id = pcall(GetStatistic, cat, at)
+        if ok and id == want then return Quantity(q) end
+        self.statIndex = nil
+    end
+    if type(GetCategoryNumAchievements) == "function" then
+        local ok, n = pcall(GetCategoryNumAchievements, cat, true)
+        n = ok and SB.Readable(n) and SB.Int(n) or 0
+        for i = 1, math.min(n, 64) do
+            local okI, q, _, id = pcall(GetStatistic, cat, i)
+            if okI and id == want then
+                self.statIndex = i
+                return Quantity(q)
+            end
+        end
+    end
+    -- (Asked by its own id, the statistic may come back as its value alone.)
+    local ok, q, _, id = pcall(GetStatistic, want)
+    if ok and (id == want or id == nil) then return Quantity(q) end
+    return nil
+end
+
 -- Our total as the game says it now, and our row when it is time to tell it again. Nothing while
 -- the counter is not loaded: it reads 0, or less than this character already had.
 function LB:ReadOwn()
-    if type(GetPVPLifetimeStats) ~= "function" or Overlord.InstanceSuspended or not OverlordCharDB then return nil end
+    if Overlord.InstanceSuspended or not OverlordCharDB then return nil end
     -- (Realm rules not known yet: which board this character belongs to is not known either.)
     if Overlord.RulesetHold or Overlord.RulesetMismatch then return nil end
-    local ok, total = pcall(GetPVPLifetimeStats)
-    if not ok or not SB.Readable(total) or type(total) ~= "number" then return nil end
-    total = floor(total)
-    if total < 1 or total > self.TOTAL_MAX then return nil end
-    if total < (tonumber(OverlordCharDB.lifetimeHK) or 0) then
+    local total = self:WorldKills()
+    if not total or total < 1 or total > self.TOTAL_MAX then return nil end
+    -- (The total of 2.9.0 and 2.9.1, battlegrounds included, is no floor for this one.)
+    OverlordCharDB.lifetimeHK = nil
+    if total < (tonumber(OverlordCharDB.worldHK) or 0) then
         -- (Still lower ten minutes on: the counter is loaded, what we kept was wrong.)
         local at = GetTime and GetTime() or 0
         self.lowerAt = self.lowerAt or at
         if at - self.lowerAt < 600 then return nil end
     end
     self.lowerAt = nil
-    OverlordCharDB.lifetimeHK = total
+    OverlordCharDB.worldHK = total
     local sync = Overlord.Sync
     local name = sync and sync.GetPlayerFullName and sync:GetPlayerFullName() or ""
     local faction = Overlord.PlayerFaction
@@ -610,7 +661,8 @@ function LB:TakeBody(body, peer)
 end
 
 SB:Register({
-    id = "L",
+    id = LB.BOARD_ID,
+    since = LB.SINCE,
     exchange = true,
     ask = function(peer) return LB:AskBody(peer) end,
     answer = function(body, asker) return LB:AnswerBody(body, asker) end,

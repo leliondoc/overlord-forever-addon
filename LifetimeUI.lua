@@ -1,6 +1,7 @@
 -- LifetimeUI.lua: the all-time ranking window (Overlord Forever, 2.9.0).
 --
--- The honorable kills of every character's whole life, as the game counts them (LifetimeBoard.lua),
+-- The honorable kills of world PvP of every character's whole life, as the game counts them
+-- (the open world line of the statistics, LifetimeBoard.lua),
 -- in a window of their own: players on the left, guilds on the right, a guild's total being the sum
 -- of its members who use Overlord. The same frame, tables, rows and scroll bars as the weekly
 -- ranking (LeaderboardUI.Kit), which knows nothing of this one. Nothing is sent from here but the
@@ -20,6 +21,17 @@ local function Kit() return Overlord.LeaderboardUI and Overlord.LeaderboardUI.Ki
 local function Number(value)
     return BreakUpLargeNumbers and BreakUpLargeNumbers(value) or tostring(value)
 end
+
+-- 2.9.2: the faction totals from a million on, in millions with two decimals cut (never rounded
+-- up: 1,999,999 reads 1.99 M). The exact figures are in the tooltip of the line.
+local function Short(value)
+    value = math.floor(tonumber(value) or 0)
+    if value < 1000000 then return Number(value) end
+    local hundredths = math.floor(value / 10000)
+    return string.format(L.LIFETIME_MILLIONS or "%sM", string.format("%d%s%02d",
+        math.floor(hundredths / 100), L.LIFETIME_DECIMAL or ".", hundredths % 100))
+end
+UI.Short = Short
 
 local function GridButton()
     local ui = Overlord.UI
@@ -254,6 +266,16 @@ function UI:CreateFrame()
     title:SetTextColor(P.accent[1], P.accent[2], P.accent[3])
     title:SetShadowOffset(1, -1)
     title:SetShadowColor(0, 0, 0, 0.6)
+    -- A long title ("open world", seven languages) shrinks to stay clear of the search box.
+    local titleRoom = width - 2 * (K.PAD + 200 + 12)
+    f.FitTitle = function()
+        local font, size, flags = title:GetFont()
+        local w = title:GetStringWidth() or 0
+        if font and size and w > titleRoom then
+            title:SetFont(font, math.max(14, math.floor(size * titleRoom / w)), flags)
+        end
+    end
+    f.FitTitle()
     f.subtitle = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     f.subtitle:SetPoint("TOP", title, "BOTTOM", 0, -3)
     f.subtitle:SetTextColor(0.95, 0.88, 0.70, 1)
@@ -274,6 +296,22 @@ function UI:CreateFrame()
         GameTooltip:Show()
     end)
     hover:SetScript("OnLeave", GameTooltip_Hide)
+    -- The faction totals shortened in millions: the exact figures on hover.
+    local totalsHover = CreateFrame("Frame", nil, f)
+    totalsHover:SetPoint("TOPLEFT", f.totals, "TOPLEFT")
+    totalsHover:SetPoint("BOTTOMRIGHT", f.totals, "BOTTOMRIGHT")
+    totalsHover:EnableMouse(true)
+    totalsHover:RegisterForDrag("LeftButton")
+    totalsHover:SetScript("OnDragStart", function() f:StartMoving() end)
+    totalsHover:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
+    totalsHover:SetScript("OnEnter", function(self)
+        local exact = f.exactTotals
+        if not exact then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine(exact, 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    totalsHover:SetScript("OnLeave", GameTooltip_Hide)
 
     -- Players and guilds searched at once, as in the weekly ranking.
     local panel = K.SubPanel(f, 200, 28, P, { header = true })
@@ -334,6 +372,8 @@ function UI:CreateFrame()
 
     f:SetScript("OnShow", function(self)
         self:Raise()
+        -- (Again here: a font not yet loaded at creation measures zero.)
+        self.FitTitle()
         if Overlord.PlayPanelOpenSound then Overlord:PlayPanelOpenSound() end
         GridButton()
         -- (Here and not in Show: the game hides and shows every window around a cinematic.)
@@ -432,9 +472,11 @@ function UI:Refresh()
     local K = Kit()
     local view, own = Overlord.Lifetime:GetBoard()
     frame.subtitle:SetText(string.format(L.LIFETIME_SUBTITLE or "%d players, %d guilds", #view.players, #view.guilds))
+    local totalFormat = (L.LB_TOTAL_FORMAT or "Alliance: %d  Horde: %d"):gsub("%%d", "%%s")
     frame.totals:SetText(K.Crest("Alliance", 24) .. "  "
-        .. string.format((L.LB_TOTAL_FORMAT or "Alliance: %d  Horde: %d"):gsub("%%d", "%%s"), Number(view.alliance), Number(view.horde))
+        .. string.format(totalFormat, Short(view.alliance), Short(view.horde))
         .. "  " .. K.Crest("Horde", 24))
+    frame.exactTotals = string.format(totalFormat, Number(view.alliance), Number(view.horde))
     frame.own:SetText(own and view.place
         and string.format(L.LIFETIME_YOU or "You: #%d, %s HK", view.place, Number(own.total)) or "")
     local guild = view.guildPlace and view.guilds[view.guildPlace]
@@ -476,7 +518,8 @@ function UI:Show()
     frame:Show()
     frame.players.scroll:SetVerticalScroll(0)
     frame.guilds.scroll:SetVerticalScroll(0)
-    if Overlord.SideBoards then pcall(Overlord.SideBoards.Opened, Overlord.SideBoards, "L") end
+    local board = Overlord.Lifetime and Overlord.Lifetime.BOARD_ID
+    if Overlord.SideBoards and board then pcall(Overlord.SideBoards.Opened, Overlord.SideBoards, board) end
 end
 
 function UI:Hide()

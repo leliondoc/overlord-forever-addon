@@ -1,8 +1,9 @@
 -- WarRoom.lua: the War Room (2.8.1). What to do now: enemy captures under way (threats), quiet
 -- fronts to attack and allied captures to finish (openings), this week's front victories.
--- My Guild: the captures that pass the guild above, guild against guild this week, busy hours,
--- holdings and top members. City leaders (2.9.0): the eight of them, the guilds ranked by leaders
--- slain, the last to fall. Watched sites: their capture alerts reach the player anywhere.
+-- City leaders (2.9.0): the eight of them, the guilds ranked by leaders slain, the last to fall.
+-- Watched sites: their capture alerts reach the player anywhere. The guild's week (the captures
+-- that pass the guild above, guild against guild, busy hours, holdings and top members) is built
+-- here and shown in the guild window since 2.9.2 (GuildHallUI.lua, its "This week" tab).
 --   * No network: read from the map, the front activity, the ranking and the signed site ledger.
 --   * Frames made once, no OnUpdate, a 2 s ticker only while shown, hidden in instances.
 Overlord = Overlord or {}
@@ -565,7 +566,9 @@ local function BuildVersus(ownKey, stats)
     return list
 end
 
-function WR:BuildMyGuildSnapshot()
+-- light: only the ranks (and guild against guild when wantVs), for the guild window's banner,
+-- painted far more often than the This week tab.
+function WR:BuildMyGuildSnapshot(light, wantVs)
     local guild = OwnGuildName()
     local snap = {
         guild = guild,
@@ -587,6 +590,8 @@ function WR:BuildMyGuildSnapshot()
     local cache = lb and (lb._displayCache or (Overlord._deferredModuleInitDone and lb.EnsureDisplayCache and lb:EnsureDisplayCache())) or nil
     if type(cache) == "table" then
         local gKills = cache.sortedGuilds or {}
+        -- (The saved preview holds the first 500 guilds only: no count, a missing row is unknown.)
+        snap.guildCount = not cache.fromSavedCache and #gKills or nil
         local i = FindGuildRow(gKills, ownKey, "kills")
         if i then
             snap.killsRank = i
@@ -612,6 +617,8 @@ function WR:BuildMyGuildSnapshot()
             end
         end
     end
+
+    if light and not wantVs then return snap end
 
     -- 2. Holdings (keeps, outposts, the Gurubashi Arena).
     local op = Overlord.Outpost
@@ -640,7 +647,7 @@ function WR:BuildMyGuildSnapshot()
     end
 
     -- 3. Members this week (the local ranking): the first 40, the wheel reaches them all.
-    local members = self:CachedGuildMembers(lb, guild)
+    local members = not light and self:CachedGuildMembers(lb, guild) or nil
     if type(members) == "table" and #members > 0 then
         local totalHK = snap.killsTotal
         if totalHK <= 0 then
@@ -655,7 +662,7 @@ function WR:BuildMyGuildSnapshot()
                 share = totalHK > 0 and math.floor(kills / totalHK * 100 + 0.5) or 0,
             }
         end
-    elseif lb and lb.GetGuildMembersSummary then
+    elseif not light and lb and lb.GetGuildMembersSummary then
         local sum = lb:GetGuildMembersSummary(guild)
         if sum and type(sum.names) == "table" then
             local totalHK = math.max(1, snap.killsTotal)
@@ -1549,9 +1556,9 @@ local function FillHour(row, h)
 end
 
 -- The guild: its faction's cloth, its name, its ranks, the captures that pass the guild above.
-local function BuildGuildHead(pane)
+local function BuildGuildHead(pane, W)
     local K = Overlord.LeaderboardUI.Kit
-    local card = K.SubPanel(pane, PANE_W, 84, K.Palette())
+    local card = K.SubPanel(pane, W, 84, K.Palette())
     card:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -4)
     local cloth = ResolveClothFile()
     if cloth then
@@ -1574,7 +1581,7 @@ local function BuildGuildHead(pane)
         and Overlord.UI.ResolveLocalizedFontPath(Fancy24Font, "Fonts\\MORPHEUS.TTF")
     if path then pane.titleFS:SetFont(path, 20, "") end
     pane.titleFS:SetPoint("TOPLEFT", card, "TOPLEFT", left, -6)
-    pane.titleFS:SetSize(PANE_W - left - 260, 22)
+    pane.titleFS:SetSize(W - left - 260, 22)
     pane.titleFS:SetJustifyH("LEFT")
     pane.titleFS:SetWordWrap(false)
     pane.titleFS:SetShadowOffset(1, -1)
@@ -1587,16 +1594,17 @@ local function BuildGuildHead(pane)
     for i = 1, 3 do
         local fs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         fs:SetPoint("TOPLEFT", card, "TOPLEFT", left, -13 - i * 17)
-        fs:SetSize(PANE_W - left - 12, 16)
+        fs:SetSize(W - left - 12, 16)
         fs:SetJustifyH("LEFT")
         fs:SetWordWrap(false)
         pane.lines[i] = fs
     end
 end
 
-local function BuildGuildPane(f, top)
+local function BuildGuildPane(f, top, W)
     local pane = NewPane(f, top)
-    BuildGuildHead(pane)
+    local HALF_W = math.floor((W - 12) / 2)
+    BuildGuildHead(pane, W)
     local gap, y = 4, -92
     local function height(rows) return TITLE_H + 28 + rows * 24 + 8 end
     -- (Three tables of three rows on the right line up with fifteen members on the left.)
@@ -1749,16 +1757,12 @@ function WR:CreateWindow()
         WR:SelectTab("warroom")
     end)
     tabWar:SetPoint("TOPLEFT", titleStrip, "BOTTOMLEFT", 0, -8)
-    local tabGuild = MakeTabBtn(f, TAB_W, TAB_H, T("WR_TAB_MYGUILD"), nil, function()
-        WR:SelectTab("myguild")
-    end)
-    tabGuild:SetPoint("LEFT", tabWar, "RIGHT", 6, 0)
-    f.tabWar, f.tabGuild = tabWar, tabGuild
+    f.tabWar = tabWar
     if Overlord.CityBosses then
         f.tabBosses = MakeTabBtn(f, TAB_W, TAB_H, (Overlord.L or {}).CITYBOSS_TAB or "City Leaders", nil, function()
             WR:SelectTab("leaders")
         end)
-        f.tabBosses:SetPoint("LEFT", tabGuild, "RIGHT", 6, 0)
+        f.tabBosses:SetPoint("LEFT", tabWar, "RIGHT", 6, 0)
     end
 
     -- Compteur des sites surveilles, a droite des onglets : un clic ouvre la liste des sites.
@@ -1790,7 +1794,6 @@ function WR:CreateWindow()
 
     local HEADER_H = 44 + 28 + 8 + TAB_H + 8
     f.warPane = BuildWarPane(f, HEADER_H)
-    f.guildPane = BuildGuildPane(f, HEADER_H)
     if f.tabBosses then f.bossPane = BuildBossPane(f, HEADER_H) end
     f.watchMenu = BuildWatchMenu(f, watchBtn)
 
@@ -1799,7 +1802,7 @@ function WR:CreateWindow()
     return f
 end
 
-local TABS = { warroom = "warPane", myguild = "guildPane", leaders = "bossPane" }
+local TABS = { warroom = "warPane", leaders = "bossPane" }
 function WR:SelectTab(tab)
     self.activeTab = TABS[tab] and tab or "warroom"
     if self.frame and self.frame.watchMenu then self.frame.watchMenu:Hide() end
@@ -1979,9 +1982,13 @@ local function BusyHours(hours, lossHours)
     return out
 end
 
-function WR:PaintMyGuild(f)
-    local pane = f.guildPane
-    local snap = self:BuildMyGuildSnapshot()
+-- The guild's week, in a pane of the guild window (GuildHallUI.lua): built and painted from here.
+function WR:BuildGuildWeekPane(f, top, width)
+    return BuildGuildPane(f, top, width)
+end
+
+function WR:PaintGuildWeek(pane, snap)
+    snap = snap or self:BuildMyGuildSnapshot()
     PaintGuildCloth(pane, snap.guild ~= "" and snap.faction or nil)
     PaintSummary(pane, snap)
     pane.members:Paint(snap.members)
@@ -2036,14 +2043,11 @@ function WR:PaintWindow(f)
     f.watchBadge:SetText(string.format(T("WR_WATCHED_COUNT"), self:GetWatchedCount()))
     local tab = f[TABS[self.activeTab]] and self.activeTab or "warroom"
     StyleTabBtn(f.tabWar, tab == "warroom")
-    StyleTabBtn(f.tabGuild, tab == "myguild")
     if f.tabBosses then StyleTabBtn(f.tabBosses, tab == "leaders") end
     for name, pane in pairs(TABS) do
         if f[pane] then f[pane]:SetShown(name == tab) end
     end
-    if tab == "myguild" then
-        self:PaintMyGuild(f)
-    elseif tab == "leaders" then
+    if tab == "leaders" then
         self:PaintBosses(f)
     else
         self:PaintWarRoom(f)
@@ -2070,6 +2074,11 @@ local function StopTicker()
 end
 
 function WR:Show(tab)
+    if tab == "myguild" then
+        local gh = Overlord.GuildHallUI
+        if gh and gh.Show then gh:Show("week") end
+        return
+    end
     if InInstance() then
         if Overlord.PrintNotification then
             Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. T("WR_ERR_INSTANCE"))
@@ -2114,6 +2123,11 @@ function WR:Hide()
 end
 
 function WR:Toggle(tab)
+    if tab == "myguild" then
+        local gh = Overlord.GuildHallUI
+        if gh and gh.Toggle then gh:Toggle("week") end
+        return
+    end
     if self.frame and self.frame:IsShown() then
         if tab and tab ~= self.activeTab then
             self:SelectTab(tab)
@@ -2134,6 +2148,16 @@ function WR:OnInstanceSuspend()
 end
 
 function WR:OnInstanceResume() end
+
+-- The War Room's drawing kit, shared with the guild window (GuildHallUI.lua).
+WR.Kit = {
+    FRAME_PAD = PAD, MakeTabBtn = MakeTabBtn, StyleTabBtn = StyleTabBtn, ResolveClothFile = ResolveClothFile,
+    FactionLogo = FactionLogo, BuildPerksCrown = BuildPerksCrown, CreateInsetCard = CreateInsetCard,
+    Hex = Hex, Num = Num, SideColor = SideColor, NewPane = NewPane,
+    CLOTH_V_TOP = CLOTH_V_TOP, CLOTH_V_BOT = CLOTH_V_BOT, CLOTH_H_PX = CLOTH_H_PX, CLOTH_EMB_PX = CLOTH_EMB_PX,
+    GOLD = GOLD, ALLY = ALLY, HORDE = HORDE, ORANGE = ORANGE, MUTED = MUTED, WHITE = WHITE,
+    GREEN = GREEN, SOFT = SOFT,
+}
 
 -- (/ov perf mem: this file's own tables.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}

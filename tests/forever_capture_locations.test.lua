@@ -116,7 +116,7 @@ local anchors = {
     {"riverglades_farholde", 66.2, 83.2}, -- Melanie Sable
     {"riverglades_meadowsbrook", 45.5, 82.1}, -- a barn of the ranch
     {"riverglades_twilight_shroud", 29.2, 44.7}, -- tent of the camp
-    {"riverglades_kroldok", 48.4, 30.9}, -- ogre hut
+    {"riverglades_kroldok", 43.5, 39.5}, -- before the southern wall (2.9.2: the basin behind the gates is closed)
     {"riverglades_sunnyglade", 48.4, 48.9}, -- house of the village
     {"riverglades_terral_watch", 59.7, 64.5}, -- the tower
     {"riverglades_windstead", 79.6, 33.1}, -- the stable

@@ -1,11 +1,11 @@
-2.9.1
+2.9.2
 
-**Overlord Forever 2.9.1**
+**Overlord Forever 2.9.2**
 
-- Overlord's alerts no longer go through the game's raid warning frame: they show on the red line at the top of the screen. This removes a likely cause of the "RaidWarning.lua:233 ... tainted by 'Overlord'" error some players got in raids when a raid warning came.
-- During a fight, the options panel no longer closes and the Overlord chat tab waits until combat ends. In instances the chat tab, the Discord window and Overlord's entries of the map tracking menus stay off, like the rest of the addon.
-- Killing blows: when players compare their counts, every player now gets his turn. Before, the end of the list came last or not at all, and two players could see very different killing blows for the same character.
-- Honorable kill totals are the last to give up their place when the network is busy, as they go before every other table.
-- A player online across the weekly reset shares his new week's kills at once.
-- All-time Ranking: the header and the tooltip now say that only players who use Overlord are counted and that the list fills up slowly.
+- New Guild window (the Guild button of the panel, or /ov myguild). Its Fortress tab holds the officers' order, the month's calendar of musters with who comes (I'll be there) and a reminder 15 minutes before the ones you joined, the guild war (your guild's killing blows on the enemy guild), the week's challenge and the guild mates online who run Overlord, counted by class past 16. The guild master and the officers (the first two ranks) write them; every guild mate with Overlord reads them, and gets them back at login. Its This week tab is the War Room's former My Guild tab.
+- The War Room button is back at the top right of the panel.
+- All-time Ranking: it now counts open-world honorable kills only, battlegrounds left out. It starts over with this version: each player shows again once he logs in with 2.9.2, and only 2.9.2 players share it. Update required.
+- Faction totals of the All-time Ranking are shown in millions.
+- Riverglades: the Krol'dok point is moved.
+- The website address is written under the panel's buttons.
 - Network and sync hardening.

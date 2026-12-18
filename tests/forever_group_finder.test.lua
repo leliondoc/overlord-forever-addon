@@ -1972,7 +1972,7 @@ do
     assert(commands:find("if L.HELP_GROUPS then Overlord:PrintNotification(L.HELP_GROUPS) end", 1, true))
 
     local ui = read("UI.lua")
-    assert(ui:find('groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(1))', 1, true))
+    assert(ui:find('groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))', 1, true))
     assert(ui:find("if Overlord.GroupFinderUI then Overlord.GroupFinderUI:Toggle() end", 1, true))
     assert(ui:find("panelOpen(zoneListFrame.groupsBtn, nextState.groups)", 1, true))
 

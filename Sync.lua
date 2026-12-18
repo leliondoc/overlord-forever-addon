@@ -2451,8 +2451,11 @@ function Overlord.Sync:SendAddonChecked(msg, chatType, target, prefix)
     local ok = result == nil or result == true or result == 0
     local stats = self._addonSendStats or {}
     self._addonSendStats = stats
-    local row = stats[chatType] or { ok = 0, refused = 0 }
-    stats[chatType] = row
+    -- (2.9.2: another prefix has its own server allowance: its sends are counted apart, so the
+    -- network light and the guild lane read the Overlord network alone.)
+    local statKey = (prefix and prefix ~= PREFIX) and (chatType .. ":" .. prefix) or chatType
+    local row = stats[statKey] or { ok = 0, refused = 0 }
+    stats[statKey] = row
     if ok then
         row.ok = row.ok + 1
     else

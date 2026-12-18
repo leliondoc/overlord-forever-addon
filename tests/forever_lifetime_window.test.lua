@@ -63,7 +63,8 @@ GetTime = function() return clock end
 C_Timer.After = function(delay, fn) if delay == 0 then fn() else due[#due + 1] = fn end end
 local hour = math.floor(GetServerTime() / 3600)
 LT:Store()
-GetPVPLifetimeStats = function() return 4000 end
+GetCategoryNumAchievements = function() return 1 end
+GetStatistic = function(cat, index) if cat == 136 and index == 1 then return "4000", false, 381 end end
 Overlord.Outpost.GetLocalPlayerGuild = function() return "Guild A" end
 Overlord.Outpost.SanitizeGuildName = function(_, text) return text end
 assert(not named.OverlordLifetimeFrame and not UI:IsShown(), "a window built at load")
@@ -76,7 +77,7 @@ Overlord.SideBoards.Opened = function(_, id) asked = id end
 
 UI:Toggle()
 local f = named.OverlordLifetimeFrame
-assert(f and UI:IsShown() and asked == "L" and refreshed > 0, "the button opened nothing, or asked nobody")
+assert(f and UI:IsShown() and asked == "W" and refreshed > 0, "the button opened nothing, or asked nobody")
 local function row(list, index)
     for _, r in ipairs(list.pool) do if r._shown and r._lbDataIndex == index then return r end end
 end
@@ -87,6 +88,21 @@ assert(f.guilds.count == 2 and row(f.guilds, 1).name._text == "Guild A" and row(
     "the guilds are not drawn")
 assert(f.own._text:find("61", 1, true) and f.ownGuild._text:find("1", 1, true), "our own places are missing")
 assert(f.totals._text:find("0", 1, true) and f.subtitle._text:find("61", 1, true))
+-- 2.9.2: the faction totals from a million on, in millions with two decimals cut; exact on hover.
+local Short = UI.Short
+assert(Short(999999) == "999999" and Short(1000000) == "1.00M" and Short(1883343) == "1.88M"
+    and Short(1999999) == "1.99M" and Short(12345678) == "12.34M", "a faction total badly shortened")
+local realBoard = LT.GetBoard
+LT.GetBoard = function(self)
+    local view, own = realBoard(self)
+    return setmetatable({ alliance = 1100000 }, { __index = view }), own
+end
+UI:Refresh()
+assert(f.totals._text:find("1.10M", 1, true) and not f.totals._text:find("1100000", 1, true),
+    "the Alliance total is not shortened: " .. tostring(f.totals._text))
+assert(f.exactTotals and f.exactTotals:find("1100000", 1, true), "the exact totals are not kept for the tooltip")
+LT.GetBoard = realBoard
+UI:Refresh()
 -- Scrolled to the end: our own row, at its place.
 f.players.scroll._v = 44 * Overlord.LeaderboardUI.Kit.KILL_ROW_H
 f.players.Paint(false)

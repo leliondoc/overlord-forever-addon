@@ -17,7 +17,8 @@ for name, kills in pairs(ladder.kills) do weekly[name] = kills end
 
 local hour = function() return math.floor(server / 3600) end
 local function total(name) local t = LT:Row(name) return t end
-local function db() return { lifetimeHK = nil } end
+-- (With the board of 2.9.1, battlegrounds included, which is never kept.)
+local function db() return { lifetimeHK = { [SB.Pool()] = { rows = { ["Old Total"] = 9000 * 2097152 }, who = {} } } } end
 -- The clock of the sliced index: every pending timer, until none is left (timeouts stay out).
 local timers = {}
 C_Timer.After = function(delay, fn) timers[#timers + 1] = { delay = delay, fn = fn } end
@@ -34,13 +35,26 @@ local function slices()
 end
 local function as(base) OverlordDB = base LT._store = nil LT:Store() slices() assert(LT.ready) end
 as(db())
+assert(OverlordDB.lifetimeHK == nil and LT.n == 0, "the totals with battlegrounds were kept")
 
--- 1. Our own total: nothing while the counter is not loaded, never back down, told every 6 h.
+-- 1. Our own total: the open world line of the game's statistics (381), never the whole total (588) nor
+-- the battlegrounds (382); nothing while the counter is not loaded, never back down, told every 6 h.
 local counter = 0
-GetPVPLifetimeStats = function() return counter end
+GetCategoryNumAchievements = function(cat) return cat == 136 and 4 or 0 end
+GetStatistic = function(cat, index)
+    if cat ~= 136 then return nil end
+    if index == 1 then return "99999", false, 588 end
+    if index == 2 then return "77777", false, 382 end
+    if index == 3 then return counter == 0 and "--" or tostring(counter), false, 381 end
+    if index == 4 then return "55", false, 64180 end
+end
+-- (The save of 2.9.1, battlegrounds included: dropped, and no floor for the new total.)
+OverlordCharDB.lifetimeHK = 99999
 assert(LT:ReadOwn() == nil, "a total of 0 was told")
+assert(OverlordCharDB.lifetimeHK == 99999, "read before the counter was")
 counter = 3993
 assert(LT:ReadOwn().total == 3993 and total(me) == 3993, "our total was not read")
+assert(OverlordCharDB.lifetimeHK == nil and LT.statIndex == 3, "the old total stayed, or the line was not kept")
 local function told() return (LT.Unpack(LT:Store().rows[me])) end
 counter = 4000
 assert(LT:ReadOwn().total == 4000 and told() == 3993, "told again within the same hours")
@@ -51,22 +65,50 @@ LT:ReadOwn()
 assert(told() == 4000, "a new total was not told after its hours")
 counter = 12
 assert(LT:ReadOwn() == nil and told() == 4000, "a counter still loading lowered our total")
-issecretvalue = function(v) return v == 4001 end
+issecretvalue = function(v) return tonumber(v) == 4001 end
 counter = 4001
 assert(LT:ReadOwn() == nil, "a hidden total was read")
 issecretvalue = nil
 -- What we kept was wrong (a damaged save): the game's counter wins after ten minutes.
-OverlordCharDB.lifetimeHK = 88888
+OverlordCharDB.worldHK = 88888
 counter = 4000
 assert(LT:ReadOwn() == nil)
 clock = clock + 601
-assert(LT:ReadOwn().total == 4000 and OverlordCharDB.lifetimeHK == 4000, "a damaged save silenced this character for good")
+assert(LT:ReadOwn().total == 4000 and OverlordCharDB.worldHK == 4000, "a damaged save silenced this character for good")
+-- The line moved in the list: found again. The game's other shape (GetStatistic(381)) read too; a
+-- line that does not say 381 never.
+do
+    local listed = GetStatistic
+    GetStatistic = function(cat, index)
+        if index == 3 then return "5", false, 382 end
+        if index == 4 then return "4000", false, 381 end
+        return listed(cat, index)
+    end
+    assert(LT:WorldKills() == 4000 and LT.statIndex == 4, "the line was not found again")
+    local count = GetCategoryNumAchievements
+    GetCategoryNumAchievements = nil
+    GetStatistic = function(id, extra) if id == 381 and extra == nil then return "4000", false, 381 end end
+    LT.statIndex = nil
+    assert(LT:WorldKills() == 4000, "the single number shape was not read")
+    -- (As the game gave it in game, 2026-12-18: "151", false, 381; a big one with a separator.)
+    GetStatistic = function(id, extra) if id == 381 and extra == nil then return "12,345", false, 381 end end
+    assert(LT:WorldKills() == 12345, "a separator was not read through")
+    GetStatistic = function(id, extra) if id == 381 and extra == nil then return "12 345", false, 381 end end
+    assert(LT:WorldKills() == 12345, "a non-breaking space was not read through")
+    GetStatistic = function(id, extra) if id == 381 and extra == nil then return "--", false, 381 end end
+    assert(LT:WorldKills() == 0, "no kill yet reads 0")
+    GetStatistic = function() return "4000", false, 588 end
+    assert(LT:WorldKills() == nil, "a line that is not 381 was read")
+    GetStatistic, GetCategoryNumAchievements = listed, count
+    LT.statIndex = nil
+    assert(LT:WorldKills() == 4000)
+end
 -- Damaged rows of a save leave at login, the others stay; a guild that is none is forgotten.
 do
     local h = hour()
     local rows = { ["Ann Alpha"] = 500 * 2097152 + h * 2, ["Bob Beta"] = 0 / 0, ["Cid Gamma"] = 1 / 0, ["Dan Delta"] = "x",
         ["Eve Epsilon"] = 500 * 2097152 + h * 2 + 0.5, [7] = 12, ["Fay Zeta"] = 600 * 2097152 + h * 2 }
-    as({ lifetimeHK = { [SB.Pool()] = { rows = rows, who = { ["Ann Alpha"] = 12, ["Fay Zeta"] = "wh2:Iron Vanguard" } } } })
+    as({ worldHK = { [SB.Pool()] = { rows = rows, who = { ["Ann Alpha"] = 12, ["Fay Zeta"] = "wh2:Iron Vanguard" } } } })
     assert(LT.n == 2 and total("Ann Alpha") == 500 and LT:Guild("Ann Alpha") == "" and LT:Guild("Fay Zeta") == "Iron Vanguard", "damaged save: " .. LT.n)
     LT:GetBoard()
     LT:ForgetView()
@@ -120,7 +162,7 @@ assert(n <= 400 and n >= 380 and evicted > 0 and total(name(999)) and not total(
 do
     local kept, sums = LT.sums, {}
     for b, sum in pairs(kept) do if sum ~= 0 then sums[b] = sum end end
-    as({ lifetimeHK = { [SB.Pool()] = LT:Store() } })
+    as({ worldHK = { [SB.Pool()] = LT:Store() } })
     for b, sum in pairs(LT.sums) do assert(sums[b] == sum, "a sum went wrong as rows left") sums[b] = nil end
     assert(next(sums) == nil, "a bucket emptied keeps a sum")
 end
@@ -129,8 +171,8 @@ as(db())
 
 -- 3c. The top: what is seen first is compared first, whatever the sweep still has to read.
 do
-    local read = GetPVPLifetimeStats
-    GetPVPLifetimeStats = nil
+    local read = GetStatistic
+    GetStatistic = nil
     LT.own = nil
     local function board(from, step)
         as(db())
@@ -163,7 +205,7 @@ do
     LT:AskBody("Far Player")
     local again = LT:AskBody("Far Player")
     assert(again:match("^(%d+):") == again:match("^%d+:(%d+):"), "a refused ask used up the top's turn")
-    SB.boards.L.sent("Far Player")
+    SB.boards.W.sent("Far Player")
     local count, bucket = LT:AskBody("Far Player"):match("^(%d+):(%d+):")
     assert(tonumber(bucket) < tonumber(count), "the top is asked again at once")
     clock = clock + LT.TOP_SEC
@@ -178,7 +220,7 @@ do
     local n = 0
     for _ in pairs(LT:Top()) do n = n + 1 end
     assert(n == LT.TOP)
-    GetPVPLifetimeStats = read
+    GetStatistic = read
     as(db())
 end
 
@@ -197,8 +239,8 @@ end
 
 -- 3b. One player, two totals dated the same hour on two boards: the higher one reaches both.
 do
-    local read = GetPVPLifetimeStats
-    GetPVPLifetimeStats = nil -- (our own row, which only we may tell, stays out of the comparison)
+    local read = GetStatistic
+    GetStatistic = nil -- (our own row, which only we may tell, stays out of the comparison)
     LT.own = nil
     local function board(total)
         as(db())
@@ -221,7 +263,7 @@ do
     local ask = LT:AskBody("Far Player")
     as(low)
     assert(LT:AnswerBody(ask, "Near Player"):match(":([^:]*)$") == "", "rows go between equal boards")
-    GetPVPLifetimeStats = read
+    GetStatistic = read
 end
 as(db())
 for i = 30, 1, -1 do LT:AddRow(name(i), "Horde", 50, hour()) end
@@ -300,7 +342,7 @@ local realName = s.GetPlayerFullName
 local function exchange()
     clock = clock + 60
     timers = {}
-    if not SB:Step(SB.boards.L) then return false end
+    if not SB:Step(SB.boards.W) then return false end
     while #wire > 0 do
         local kind, payload = wire[1][1], wire[1][2]
         table.remove(wire, 1)
@@ -336,10 +378,10 @@ for _ = 1, 4 do exchange() end
 assert(total(name(7)) == 7777, "the news of a neighbour did not come")
 -- (The neighbour learns what we hold, as he would by asking.)
 use("theirs", theirs)
-for player, value in pairs(ours.lifetimeHK[SB.Pool()].rows) do
+for player, value in pairs(ours.worldHK[SB.Pool()].rows) do
     if player ~= me then
         local t, h, side = LT.Unpack(value)
-        LT:AddRow(player, side, t, h, "Far Player", nil, ours.lifetimeHK[SB.Pool()].who[player])
+        LT:AddRow(player, side, t, h, "Far Player", nil, ours.worldHK[SB.Pool()].who[player])
     end
 end
 use("ours", ours)
@@ -368,7 +410,7 @@ for b = 0, LT.FINE - 1 do assert((kept[b] or 0) == (LT.sums[b] or 0), "a bucket'
 -- 5. Refused: a relayed packet, a row that is not the asker's, bad buckets; silence costs no ask more.
 local function asked(text, from)
     wire, SB.served, SB.budget = {}, nil, nil
-    SB:OnReceive("SQ", "1:L:" .. SB.Pool() .. ":" .. text, from or "Far Player", "BETA")
+    SB:OnReceive("SQ", "1:W:" .. SB.Pool() .. ":" .. text, from or "Far Player", "BETA")
     return #wire
 end
 assert(asked("1:0:5:-:::") == 1, "a plain ask was not answered")
@@ -386,10 +428,10 @@ assert(asked("1:0:5:-:::") == 0, "a relayed ask was answered")
 Overlord.Relay.context.hops = 0
 wire, timers = {}, {}
 Overlord.Relay.GetDirectPeers = function() return { "Old One", "Old Two", "Old Six" } end
-SB.known, SB.ask, SB.boards.L.follow, SB.boards.L.nextAt, SB.boards.L.silent, SB.boards.L.same = nil, nil, nil, nil, nil, nil
+SB.known, SB.ask, SB.boards.W.follow, SB.boards.W.nextAt, SB.boards.W.silent, SB.boards.W.same = nil, nil, nil, nil, nil, nil
 for _ = 1, 10 do
     clock = clock + 30
-    SB:Step(SB.boards.L)
+    SB:Step(SB.boards.W)
     local list = timers
     timers = {}
     for _, t in ipairs(list) do t.fn() end
@@ -401,7 +443,7 @@ do
     local asked, mute = {}, true
     Overlord.Relay.GetDirectPeers = function() return { "Old One", "Old Two", "Far Friend" } end
     Overlord.Relay.peers = { ["far friend"] = { bnet = 7 }, ["old one"] = {}, ["old two"] = {} }
-    local L = SB.boards.L
+    local L = SB.boards.W
     L.follow, L.silent, L.same, L.nextAt, SB.ask = nil, nil, nil, nil, nil
     for step = 1, 120 do
         clock = clock + 120
@@ -413,7 +455,7 @@ do
                 mute = false
                 for _, t in ipairs(timers) do t.fn() end
             else
-                SB:OnAnswer("1:L:" .. SB.Pool() .. ":1:aa.0:0:1:", to)
+                SB:OnAnswer("1:W:" .. SB.Pool() .. ":1:aa.0:0:1:", to)
             end
         end
     end
@@ -429,21 +471,30 @@ do
     assert(n >= 40, "the friend of the other faction was asked only " .. tostring(n) .. " times of " .. #asked)
     Overlord.Relay.peers = nil
 end
--- A neighbour known to run an older version is not asked; a late answer is read all the same; an ask
--- said to everybody is answered by nobody.
+-- A neighbour known to run an older version is not asked (2.9.0 and 2.9.1 know only the board "L" of
+-- the totals with battlegrounds); a late answer is read all the same; an ask said to everybody is
+-- answered by nobody.
 do
-    local L = SB.boards.L
-    local function fresh() L.follow, L.silent, L.same, L.nextAt, L.late, SB.ask, SB.known = nil, nil, nil, nil, nil, nil, nil end
-    Overlord.Relay.GetPeerReleaseWithin = function(_, who) return ({ ["Old One"] = "2.8.6", ["Old Two"] = "1.9.1", ["New One"] = "2.9.0" })[who] end
-    Overlord.Relay.GetDirectPeers = function() return { "Old One", "Old Two", "New One" } end
+    local L = SB.boards.W
+    local function fresh() L.follow, L.silent, L.same, L.nextAt, L.late, L.known, L.knownN, SB.ask, SB.known = nil, nil, nil, nil, nil, nil, nil, nil, nil end
+    Overlord.Relay.GetPeerReleaseWithin = function(_, who)
+        return ({ ["Old One"] = "2.8.6", ["Old Two"] = "1.9.1", ["Mid One"] = "2.9.1", ["New One"] = "2.9.2", ["Next One"] = "2.10.0" })[who]
+    end
+    Overlord.Relay.GetDirectPeers = function() return { "Old One", "Old Two", "Mid One", "New One" } end
     for _ = 1, 20 do
         fresh()
         assert(SB:Step(L) and SB.ask.peer == "New One", "an older version was asked")
     end
+    assert(not SB.IsOld(Overlord.Relay, "Next One", L) and SB.IsOld(Overlord.Relay, "Mid One", L), "versions compared wrong")
+    assert(not SB.IsOld(Overlord.Relay, "Mid One", { id = "B" }), "the city leaders' board left 2.9.1 out")
     fresh()
     Overlord.Relay.GetDirectPeers = function() return { "Old One" } end
     assert(not SB:Step(L), "an older version was asked")
-    SB:NoteKnown("Old One")
+    -- (Speaking of another board is no proof of this one.)
+    SB:NoteKnown("Old One", { id = "B" })
+    clock = clock + 200
+    assert(not SB:Step(L), "a neighbour that only knows the other boards was asked")
+    SB:NoteKnown("Old One", L)
     clock = clock + 200
     assert(SB:Step(L), "a neighbour that speaks these kinds, updated since, was left out")
     fresh()
@@ -454,7 +505,7 @@ do
     for _, t in ipairs(timers) do t.fn() end
     assert(not SB.ask and L.silent["New One"])
     clock = clock + 20
-    SB:OnAnswer("1:L:" .. SB.Pool() .. ":1:aa.0:0:0:Late Row,Aw,zz," .. "awwq" .. ",Some Guild", "New One")
+    SB:OnAnswer("1:W:" .. SB.Pool() .. ":1:aa.0:0:0:Late Row,Aw,zz," .. "awwq" .. ",Some Guild", "New One")
     assert(not L.silent["New One"] and not L.late, "a late answer was thrown away")
     Overlord.Relay.IsTargetedDispatch = function() return false end
     assert(asked("1:0:5:-:::") == 0, "an ask said to everybody was answered")
@@ -493,7 +544,7 @@ end
 Overlord.InstanceSuspended = true
 clock = clock + 600
 wire = {}
-assert(not SB:Opened("L"))
+assert(not SB:Opened("W"))
 assert(asked("1:0:5:-:::") == 0, "the board spoke in an instance")
 Overlord.InstanceSuspended = false
 
@@ -504,7 +555,7 @@ as(ours)
 assert(LT.n == N + 101, "the board was emptied with the weeks")
 server = server + 21 * 86400
 as(ours)
-assert(LT.n == 0 and next(ours.lifetimeHK[SB.Pool()].rows) == nil, "rows nobody dated for 80 days are still there")
+assert(LT.n == 0 and next(ours.worldHK[SB.Pool()].rows) == nil, "rows nobody dated for 80 days are still there")
 
 -- 6. Texts: the same keys and format slots in the seven languages.
 local real = GetLocale
@@ -525,7 +576,7 @@ for _, code in ipairs({ "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "zhCN", 
     for key, value in pairs(en) do
         assert(type(other[key]) == "string" and slots(other[key]) == slots(value), code .. " " .. key)
         if other[key] == value and not key:find("^CITYBOSS_%u+$") and not key:find("^WR_COL_")
-            and key ~= "CITYBOSS_CELL" then same = same + 1 end
+            and key ~= "CITYBOSS_CELL" and key ~= "LIFETIME_DECIMAL" then same = same + 1 end
     end
     assert(same == 0, code .. ": lines left in English: " .. same)
 end
