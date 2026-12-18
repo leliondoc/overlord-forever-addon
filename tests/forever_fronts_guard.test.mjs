@@ -166,7 +166,7 @@ test("Forever panel greys disabled modules", () => {
     // held the Layer Jumper until 1.6.1 and now opens the PvP group finder; nothing
     // of the Layer Jumper is left. The old export placeholder became Contact (1.7.1).
     assert.doesNotMatch(ui, /mbBtn|exportBtn|ManualBountyUI|Overlord\.Export|L\.MB_BUTTON/);
-    assert.match(ui, /groupsBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(1\)\)/);
+    assert.match(ui, /groupsBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(4\)\)/);
     assert.match(ui, /if Overlord\.GroupFinderUI then Overlord\.GroupFinderUI:Toggle\(\) end/);
     assert.match(ui, /if not Overlord\.GroupFinderUI then\s+self\.SetWC3ButtonUnavailable\(groupsBtn, foreverUnavailable\)/);
     assert.match(ui, /panelOpen\(zoneListFrame\.groupsBtn, nextState\.groups\)/);
@@ -187,9 +187,17 @@ test("Forever panel greys disabled modules", () => {
     assert.match(settings, /kind = "button", label = "CONTACT_POPUP_TITLE"[\s\S]{0,400}Overlord\.UI:ShowContactPopup\(\)/);
     assert.match(readFileSync(new URL("../Core.lua", import.meta.url), "utf8"), /Overlord\.CONTACT_URL = "https:\/\/x\.com\/TromaFR"/);
     assert.match(locales, /L\.CONTACT_BUTTON = "Contact"/);
-    // 2.2.1: the website link in place of "Your rank", same link window.
-    assert.match(ui, /websiteBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(4\)\)/);
-    assert.match(ui, /Overlord\.UI:ShowWebsitePopup\(\)/);
+    // 2.9.2: the Guild button at row 1 (PvP Groups to row 4, in place of the website button) opens the guild
+    // window; the website address is written under the grid and opens the same link window. The header War
+    // Room button stays.
+    assert.match(ui, /guildBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(1\)\)/);
+    assert.match(ui, /Overlord\.GuildHallUI:Toggle\(\)/);
+    assert.match(ui, /panelOpen\(zoneListFrame\.guildBtn, nextState\.guild\)/);
+    assert.match(ui, /self\.warRoomBtn = warRoomBtn\s+self:LayoutWarRoomButton\(\)/);
+    assert.match(ui, /websiteLink:SetPoint\("TOP", actionsCard, "BOTTOM", 0, -3\)/);
+    assert.match(ui, /websiteLink:SetScript\("OnClick", function\(\)\s+Overlord\.UI:ShowWebsitePopup\(\)/);
+    assert.doesNotMatch(ui, /websiteBtn/);
+    assert.match(locales, /L\.GUILD_BUTTON = "Guilde"/);
     assert.match(ui, /linkPopupKind == "website" then return Overlord\.WEBSITE_URL/);
     assert.doesNotMatch(ui, /rankBtn/);
     assert.match(readFileSync(new URL("../Core.lua", import.meta.url), "utf8"), /Overlord\.WEBSITE_URL = "https:\/\/overlord-forever\.com\/"/);

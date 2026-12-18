@@ -293,6 +293,8 @@ jobs:
           lua5.1 tests/forever_front_mark.test.lua
           lua5.1 tests/forever_map_arc_names.test.lua
           lua5.1 tests/forever_warroom_feats.test.lua
+          lua5.1 tests/forever_guild_hall.test.lua
+          lua5.1 tests/forever_guild_hall_sync.test.lua
           lua5.1 tests/forever_abc_hardening.test.lua
 
           mapfile -t TEST_FILES < <(find tests -maxdepth 1 -type f -name '*.test.mjs' -print | sort)

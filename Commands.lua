@@ -1148,7 +1148,7 @@ local function CommandHandler(msg)
         if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("warroom") end
 
     elseif cmd == "myguild" or cmd == "maguilde" then
-        if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("myguild") end
+        if Overlord.GuildHallUI and Overlord.GuildHallUI.Toggle then Overlord.GuildHallUI:Toggle() end
 
     elseif cmd == "watch" then
         local wr = Overlord.WarRoom

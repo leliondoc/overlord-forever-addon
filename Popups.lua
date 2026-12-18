@@ -1394,6 +1394,9 @@ local function GetFeaturedFrontActivityMatchHeight(f, footerVisible)
     if azFrame then
         matchH = (azFrame:GetHeight() or 64) + FEATURED_FRONT_ACTIONS_GAP + actionsH
     end
+    -- (2.9.2: the website's address under the action grid belongs to the same column.)
+    local link = Overlord.UI and Overlord.UI.websiteLink
+    if link and link:IsShown() then matchH = matchH + (link:GetHeight() or 14) + 3 end
 
     if footerVisible and f and f.activityFooter then
         local footerH = f.activityFooter:GetHeight() or 30

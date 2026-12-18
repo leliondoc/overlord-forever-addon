@@ -1558,6 +1558,7 @@ function Overlord.UI:CreateZoneListSection(parent)
     local gridPadBottom = 6
     local actionsCardH = gridPadTop + btnRows * btnHeight
         + gridRow0Gap + (btnRows - 2) * gridRowGap + gridPadBottom
+    local WEBSITE_LINK_H = 14
 
     local actionsCard = CreateDarkPanel(zoneListFrame, ACTIONS_CARD_W, actionsCardH)
     actionsCard:SetPoint("TOP", zoneListFrame, "TOP", 0, -220)
@@ -1590,16 +1591,43 @@ function Overlord.UI:CreateZoneListSection(parent)
     end)
     zoneListFrame.lifetimeBtn = lifetimeBtn
 
-    -- The Overlord website, a link to copy (same window as Discord and Contact). 2.9.0: row 4,
-    -- left, in place of the Layers OL button (that window opens from the code at the top left).
-    local websiteBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
-        L.WEBSITE_BUTTON or "Website", "Interface\\AddOns\\Overlord\\Textures\\overlord_minimap")
-    websiteBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))
-    AttachGridButtonTooltip(websiteBtn, L.WEBSITE_BUTTON_TOOLTIP or L.WEBSITE_BUTTON or "Website")
-    websiteBtn:SetScript("OnClick", function()
+    -- The guild window (GuildHallUI.lua: the fortress and the guild's week), row 1, left
+    -- (PvP Groups moved to row 4, in place of the website button).
+    local guildBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
+        L.GUILD_BUTTON or "Guild", "Interface\\Icons\\INV_Shirt_GuildTabard_01")
+    guildBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(1))
+    AttachGridButtonTooltip(guildBtn, L.GUILD_BUTTON_TOOLTIP or L.GUILD_BUTTON or "Guild")
+    guildBtn:SetScript("OnClick", function()
+        if Overlord.GuildHallUI and Overlord.GuildHallUI.Toggle then Overlord.GuildHallUI:Toggle() end
+    end)
+    zoneListFrame.guildBtn = guildBtn
+
+    -- The Overlord website, written out under the grid: a link to copy (same window as Discord).
+    local websiteLink = CreateFrame("Button", nil, zoneListFrame)
+    websiteLink:SetSize(ACTIONS_CARD_W, WEBSITE_LINK_H)
+    websiteLink:SetPoint("TOP", actionsCard, "BOTTOM", 0, -3)
+    websiteLink.text = websiteLink:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    websiteLink.text:SetPoint("CENTER", websiteLink, "CENTER", 0, 0)
+    websiteLink.text:SetText(((Overlord.WEBSITE_URL or ""):gsub("^https?://", ""):gsub("/$", "")))
+    websiteLink.text:SetTextColor(C.gold[1] * 0.8, C.gold[2] * 0.8, C.gold[3] * 0.8)
+    websiteLink:SetScript("OnClick", function()
         Overlord.UI:ShowWebsitePopup()
     end)
-    zoneListFrame.websiteBtn = websiteBtn
+    websiteLink:SetScript("OnEnter", function(link)
+        link.text:SetTextColor(C.white[1], C.white[2], C.white[3])
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(link, "ANCHOR_TOP")
+        GameTooltip:SetText(L.WEBSITE_POPUP_TITLE or "Overlord website", 1, 1, 1)
+        GameTooltip:AddLine(L.WEBSITE_BUTTON_TOOLTIP or "Open the Overlord website", nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    websiteLink:SetScript("OnLeave", function(link)
+        local k = link._olShownOpen and 1 or 0.8
+        link.text:SetTextColor(C.gold[1] * k, C.gold[2] * k, C.gold[3] * k)
+        GameTooltip_Hide()
+    end)
+    zoneListFrame.websiteLink = websiteLink
+    self.websiteLink = websiteLink
 
     local discordBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
         L.DISCORD_BUTTON, "Interface\\ChatFrame\\UIChatIcon")
@@ -1670,11 +1698,11 @@ function Overlord.UI:CreateZoneListSection(parent)
     -- Keep optional module buttons unavailable only when the module is absent.
     local foreverUnavailable = L.FOREVER_FEATURE_UNAVAILABLE
         or "Unavailable on Overlord Forever."
-    -- PvP group finder (row 1, left). The label carries the number of sign-ups
+    -- PvP group finder (row 4, left). The label carries the number of sign-ups
     -- waiting for the leader (GroupFinderUI:UpdateGridBadge).
     local groupsBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
         L.GF_BUTTON or "PvP Groups", "Interface\\Icons\\INV_Misc_GroupNeedMore")
-    groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(1))
+    groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))
     AttachGridButtonTooltip(groupsBtn, L.GF_BUTTON_TOOLTIP or L.GF_BUTTON or "PvP Groups")
     groupsBtn:SetScript("OnClick", function()
         if Overlord.GroupFinderUI then Overlord.GroupFinderUI:Toggle() end
@@ -1960,7 +1988,8 @@ function Overlord.UI:ApplyPanelLayout()
         actionsH = zf.actionsCard:GetHeight() or actionsH
     end
     local activeBlockH = activeVisible and (activeZoneGap + activeH) or 0
-    local actionsBlockH = actionsGap + actionsH
+    -- (+ the website address written under the grid.)
+    local actionsBlockH = actionsGap + actionsH + (zf.websiteLink and (zf.websiteLink:GetHeight() + 3) or 0)
     local zfHeight = domTop + domBar:GetHeight() + zonesGap + panelH
         + activeBlockH + actionsBlockH + 8
     zf:SetSize(320, zfHeight)
@@ -2655,6 +2684,17 @@ function Overlord.UI:ScheduleActionGridActiveRefresh()
     end)
 end
 
+-- The website address under the grid: brighter while its link window is open.
+function Overlord.UI:PaintWebsiteLink(open)
+    local link = zoneListFrame and zoneListFrame.websiteLink
+    if not link then return end
+    if open == nil then open = link._olShownOpen end
+    link._olShownOpen = open == true
+    if link.IsMouseOver and link:IsMouseOver() then return end
+    local k = open and 1 or 0.8
+    link.text:SetTextColor(C.gold[1] * k, C.gold[2] * k, C.gold[3] * k)
+end
+
 function Overlord.UI:RefreshActionGridActiveState()
     if not zoneListFrame or not self.SetWC3ButtonActive then return end
     -- Two tables swapped in turn (no new table per refresh); prev is never the one filled.
@@ -2665,6 +2705,7 @@ function Overlord.UI:RefreshActionGridActiveState()
     nextState.groups = Overlord.GroupFinderUI and Overlord.GroupFinderUI.IsShown and Overlord.GroupFinderUI:IsShown() or false
     nextState.tutorial = Overlord.Popups and Overlord.Popups.IsQuickGuideShown and Overlord.Popups:IsQuickGuideShown() or false
     nextState.website = discordPopupFrame and discordPopupFrame:IsShown() and linkPopupKind == "website" or false
+    nextState.guild = Overlord.GuildHallUI and Overlord.GuildHallUI.IsShown and Overlord.GuildHallUI:IsShown() or false
     nextState.discord = discordPopupFrame and discordPopupFrame:IsShown() and linkPopupKind == "discord" or false
     nextState.lifetime = Overlord.LifetimeUI and Overlord.LifetimeUI:IsShown() or false
     nextState.front = self._frontPickerPopup and self._frontPickerPopup:IsShown() or false
@@ -2713,7 +2754,8 @@ function Overlord.UI:RefreshActionGridActiveState()
     panelOpen(zoneListFrame.hofBtn, nextState.hof)
     panelOpen(zoneListFrame.groupsBtn, nextState.groups)
     panelOpen(zoneListFrame.tutorialBtn, nextState.tutorial)
-    panelOpen(zoneListFrame.websiteBtn, nextState.website)
+    panelOpen(zoneListFrame.guildBtn, nextState.guild)
+    self:PaintWebsiteLink(nextState.website)
     panelOpen(zoneListFrame.discordBtn, nextState.discord)
     panelOpen(zoneListFrame.lifetimeBtn, nextState.lifetime)
     panelOpen(self.frontPickerBtn, nextState.front)

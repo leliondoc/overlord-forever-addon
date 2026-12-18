@@ -671,15 +671,18 @@ Overlord.Fronts.Registry = {
         -- Placed from a player's proposal and the client's own data (terrain and buildings
         -- of map 2548, 4,850 x 3,233 yards). Each faction holds its own town: Farholde Keep
         -- in the south-east, Rog'mar in the middle. Powderfuse Port stays neutral. Two routes
-        -- of four points. West: Meadowsbrook, Twilight's Shroud, the edge of Krol'dok
-        -- Stronghold (its flat ground), Sunnyglade. East: Terral's Watch, Windstead,
-        -- Bolder'ok, the tower on the road north-east of Rog'mar.
+        -- of four points. West: Meadowsbrook, Twilight's Shroud, Krol'dok Stronghold, Sunnyglade.
+        -- East: Terral's Watch, Windstead, Bolder'ok, the tower on the road north-east of Rog'mar.
+        -- (Krol'dok, 2.9.2: before its southern wall, on the flat ground of ~135 yd height. At
+        -- 47.9, 32.6 it stood in the walled basin behind the gates, closed outside the instance
+        -- (a player's report): the terrain alone does not see gates. Point ids and the front's
+        -- mark are unchanged: no version cut, older clients simply cannot capture it there.)
         zones = {
             Zone("riverglades_farholde", { center = {64.6, 82.2}, radius = 4.5,
                 status = "captured", isCapital = true }),
             Zone("riverglades_meadowsbrook", { center = {44.9, 80.6}, radius = 3.5, prereqZones = {"riverglades_farholde"} }),
             Zone("riverglades_twilight_shroud", { center = {29.0, 45.0}, radius = 3.5, prereqZones = {"riverglades_meadowsbrook"} }),
-            Zone("riverglades_kroldok", { center = {47.9, 32.6}, radius = 3.5, prereqZones = {"riverglades_twilight_shroud"} }),
+            Zone("riverglades_kroldok", { center = {43.5, 39.5}, radius = 3.5, prereqZones = {"riverglades_twilight_shroud"} }),
             Zone("riverglades_sunnyglade", { center = {48.4, 48.9}, radius = 3.5, prereqZones = {"riverglades_kroldok"} }),
             Zone("riverglades_terral_watch", { center = {60.2, 63.0}, radius = 3.5, prereqZones = {"riverglades_farholde"} }),
             Zone("riverglades_windstead", { center = {79.2, 33.8}, radius = 3.5, prereqZones = {"riverglades_terral_watch"} }),

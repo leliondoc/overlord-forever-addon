@@ -522,7 +522,8 @@ f.tabBosses = f.tabBosses or error("no City leaders tab")
 WR:SelectTab("leaders")
 do
     local bp = f.bossPane
-    assert(bp.shown and not pane.shown and not f.guildPane.shown, "one tab at a time")
+    assert(bp.shown and not pane.shown, "one tab at a time")
+    assert(f.tabGuild == nil and f.guildPane == nil, "2.9.2: no My Guild tab in the War Room (the guild window has it)")
     local slain, safe = bp.leaders.Horde.rows[1], bp.leaders.Alliance.rows[1]
     assert(slain.cells[1].text == "Leader 5 (2)" and slain.cells[2].text == "Iron Vanguard" and slain.cells[3].text == "0h01"
         and safe.cells[1].text == "Leader 1" and safe.cells[2].text == Overlord.L.CITYBOSS_STANDING and safe.cells[3].text == "",
@@ -561,10 +562,12 @@ assert(silverRow.holderFS.text == "Iron Vanguard", "the shown tenant of the besi
 silverRow.scripts.OnClick(silverRow)
 assert(WR:IsSiteWatched("silverpine") and f.watchBadge.text:find("3", 1, true), "watched from the menu")
 
-WR:SelectTab("myguild")
+WR:SelectTab("leaders")
 assert(not f.watchMenu.shown, "a tab change closes the menu")
-local gp = f.guildPane
-assert(gp.shown and not pane.shown, "My Guild shown")
+-- The guild's week: built and painted here, shown in the guild window (GuildHallUI.lua).
+local gp = WR:BuildGuildWeekPane(f, 114, 1008)
+gp.shown = true
+WR:PaintGuildWeek(gp)
 assert(gp.titleFS.text == "Iron Vanguard" and gp.lines[2].text:find("Premi", 1, true), "first in the rating")
 assert(gp.lines[3].text:find("Low Guild", 1, true), "the guild below and what it needs")
 assert(rowsShown(gp.members.rows) == 2 and rowsShown(gp.versus.rows) == 2 and not gp.versus.empty.shown,
@@ -579,7 +582,7 @@ assert(tipLines[#tipLines]:find("21", 1, true), "the hour's tooltip")
 local savedGuild = Overlord.Outpost.GetLocalPlayerGuild
 Overlord.Outpost.GetLocalPlayerGuild = function() return "" end
 IsInGuild = function() return false end
-WR:RefreshUI()
+WR:PaintGuildWeek(gp)
 assert(gp.lines[1].text == WR.T("WR_NO_GUILD") and rowsShown(gp.members.rows) == 0 and rowsShown(gp.versus.rows) == 0,
     "no guild: no stale rows")
 Overlord.Outpost.GetLocalPlayerGuild = savedGuild

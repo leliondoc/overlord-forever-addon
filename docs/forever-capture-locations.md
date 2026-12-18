@@ -127,7 +127,7 @@ Carte 2548 (zone propre à Forever). Points placés sur le terrain du client, at
 | `riverglades_farholde` (capitale Alliance, rayon 4.5) | 64.6, 82.2 |
 | `riverglades_meadowsbrook` | 44.9, 80.6 |
 | `riverglades_twilight_shroud` | 29.0, 45.0 |
-| `riverglades_kroldok` | 47.9, 32.6 |
+| `riverglades_kroldok` | 43.5, 39.5 |
 | `riverglades_sunnyglade` | 48.4, 48.9 |
 | `riverglades_terral_watch` | 60.2, 63.0 |
 | `riverglades_windstead` | 79.2, 33.8 |

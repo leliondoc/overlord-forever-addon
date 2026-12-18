@@ -128,7 +128,16 @@ end
 
 -- Neighbours that speak these kinds (they asked or answered this session) are asked first: the
 -- others are tried too, one time in three, or a new one would never be found.
-function SB:NoteKnown(name)
+-- (A board younger than the others keeps its own list: speaking of one is no proof of the other.)
+function SB:NoteKnown(name, board)
+    if board and board.since then
+        board.known = board.known or {}
+        if not board.known[name] then
+            board.knownN = (board.knownN or 0) + 1
+            if board.knownN > self.KNOWN_MAX then board.known, board.knownN = {}, 1 end
+            board.known[name] = true
+        end
+    end
     self.known = self.known or {}
     if self.known[name] then return end
     self.knownN = (self.knownN or 0) + 1
@@ -136,15 +145,28 @@ function SB:NoteKnown(name)
     self.known[name] = true
 end
 
+local function Known(board, name)
+    local list = board and board.since and board.known or not (board and board.since) and SB.known
+    return list and list[name] or false
+end
+
 -- A neighbour whose own presence says a version that knows nothing of these kinds: asking him would cost
 -- a minute of silence (most of them are, the days after a release).
-function SB.IsOld(net, name)
-    if SB.known and SB.known[name] then return false end
+-- board.since { major, minor, patch }: a board younger than 2.9.0 (the all-time board "W" of 2.9.2);
+-- a neighbour counts as knowing it once he asked us about that board itself.
+function SB.IsOld(net, name, board)
+    local since = board and board.since
+    if Known(board, name) then return false end
     local release = net.GetPeerReleaseWithin and net:GetPeerReleaseWithin(name, 3 * 3600)
-    local x, y = tostring(release or ""):match("^(%d+)%.(%d+)%.%d+")
+    local x, y, z = tostring(release or ""):match("^(%d+)%.(%d+)%.(%d+)")
     if not x then return false end
-    x, y = tonumber(x), tonumber(y)
-    return x < 2 or (x == 2 and y < 9)
+    -- (Field by field, no table: run for every neighbour at each choice of peer.)
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    local a, b, c = 2, 9, 0
+    if since then a, b, c = since[1], since[2], since[3] end
+    if x ~= a then return x < a end
+    if y ~= b then return y < b end
+    return z < c
 end
 
 -- A friend of the other faction: the only neighbour that brings what our side does not hold.
@@ -164,9 +186,9 @@ function SB:PickPeer(board, tried)
     tried = tried or board.round.tried
     local all, known, friends, others = {}, {}, {}, {}
     for _, name in ipairs(net:GetDirectPeers()) do
-        if not tried[name] and not self.IsOld(net, name) then
+        if not tried[name] and not self.IsOld(net, name, board) then
             all[#all + 1] = name
-            if self.known and self.known[name] then known[#known + 1] = name end
+            if Known(board, name) then known[#known + 1] = name end
             local route = net.peers and net.peers[name:lower()]
             if route and route.bnet then
                 friends[#friends + 1] = name
@@ -264,7 +286,7 @@ function SB:StepExchange(board, force)
         for _, name in ipairs(net.GetDirectPeers and net:GetDirectPeers() or {}) do
             local route = net.peers and net.peers[name:lower()]
             if name == followed.name then still = true end
-            if route and route.bnet and not leftOut[name] and not self.IsOld(net, name) then
+            if route and route.bnet and not leftOut[name] and not self.IsOld(net, name, board) then
                 friend = true
                 theirs = theirs or self.OtherSide(name)
             end
@@ -368,7 +390,7 @@ end
 function SB:OnExchangeAsk(board, pool, text, sender)
     local asker = self.Canonical(sender)
     if not asker or not text or pool ~= self.Pool() then return end
-    self:NoteKnown(asker)
+    self:NoteKnown(asker, board)
     local now = Now()
     self.served = self.served or {}
     local key = board.id .. "|" .. asker
@@ -394,7 +416,7 @@ function SB:OnAsk(payload, sender)
     if not board or pool ~= self.Pool() then return end
     local asker = self.Canonical(sender)
     if not asker or not SamePeriod(period, board.period()) then return end
-    self:NoteKnown(asker)
+    self:NoteKnown(asker, board)
     if own and own ~= "" and board.takeOwn then board.takeOwn(own, asker) end
     page = self.Int(page) or 0
     local most = board.PAGES_MAX or self.PAGES_MAX
@@ -443,7 +465,7 @@ function SB:OnAnswer(payload, sender)
         if v ~= "1" or name ~= board.id or realm ~= self.Pool() or not text then return end
         if self.ask == ask then self.ask = nil end
         board.late = nil
-        self:NoteKnown(ask.peer)
+        self:NoteKnown(ask.peer, board)
         board.silent[ask.peer] = nil
         if not board.follow[ask.side] then board.follow[ask.side] = { name = ask.peer, turns = 0 } end
         local gap, same = board.receive(text, ask.peer)
@@ -457,7 +479,7 @@ function SB:OnAnswer(payload, sender)
     page, pages = self.Int(page) or 0, self.Int(pages) or 0
     local late = self.ask ~= ask
     if late then board.late = nil else self.ask = nil end
-    self:NoteKnown(ask.peer)
+    self:NoteKnown(ask.peer, board)
     local added, taken = 0, 0
     for entry in tostring(rows or ""):gmatch("[^=]+") do
         taken = taken + 1

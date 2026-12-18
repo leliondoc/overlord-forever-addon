@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.9.1"
+Overlord.Version = "2.9.2"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -2138,6 +2138,10 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.WarRoom and Overlord.WarRoom.OnInstanceResume then
         pcall(Overlord.WarRoom.OnInstanceResume, Overlord.WarRoom)
     end
+    -- (2.9.2: a muster reminder that fell inside the instance.)
+    if Overlord.GuildHall and Overlord.GuildHall.OnInstanceResume then
+        pcall(Overlord.GuildHall.OnInstanceResume, Overlord.GuildHall)
+    end
     if Overlord.CaptorSpot and Overlord.CaptorSpot.OnInstanceResume then
         pcall(Overlord.CaptorSpot.OnInstanceResume, Overlord.CaptorSpot)
     end
@@ -2327,6 +2331,11 @@ function Overlord:SuspendForInstance()
     end
     if self.WarRoom and self.WarRoom.OnInstanceSuspend then
         pcall(self.WarRoom.OnInstanceSuspend, self.WarRoom)
+    end
+    -- 2.9.2: the guild window closes, its notes stop (sent and read).
+    for _, name in ipairs({ "GuildHall", "GuildHallUI" }) do
+        local module = self[name]
+        if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
     -- 2.7.0 ("Capturer spotted"): nobody followed, no banner on a nameplate, no event.
     if self.CaptorSpot and self.CaptorSpot.OnInstanceSuspend then
