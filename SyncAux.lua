@@ -2805,11 +2805,11 @@ end
 -- lignes par type sur cinq secondes laisse une marge superieure au debit legitime
 -- (~42) tout en coupant les rafales avant les allocations et mutations suivantes.
 -- Les snapshots territoriaux (OP/LO/LOC/ZA/ZS...) gardent leurs propres bornes.
-local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true }
+local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true }
 -- K : un proprietaire honnete emet son total au plus toutes les 30 s (trois copies
 -- directes au plus) ; 8 par 5 s coupe un flood de totaux sans toucher au legitime.
--- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still.
-local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8 }
+-- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still. LW (who sees an enemy capturer): one per place and 90 s.
+local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8, LW = 8 }
 local senderBurstWindow = {}      -- sender -> { counts = { K=.. }, windowStart }
 local senderBurstQuarantine = {}  -- sender -> msgType -> expiration (GetTime)
 local BURST_WINDOW = 5

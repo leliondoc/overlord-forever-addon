@@ -110,6 +110,13 @@ GF.RESTORE_TRIES = 12         -- a listing put back after a reload waits that ma
 -- rev: the leader's server time when it sent (mod 10^6, one more when two fall in the
 -- same second): a newer copy of a listing always has a newer rev, across reloads too.
 GF.HANDS = 3
+-- A chat line for a group that starts (AnnounceNew): one line per 5 minutes at most, one per
+-- listing, one per leader and half hour, and only for a group this player can sign up to. Not the
+-- groups already there when he logs in or leaves an instance (ANNOUNCE_DEAF: the re-sends that
+-- fill the board then; by hand a listing that does not change comes back after a quarter of an
+-- hour), nor one first heard ANNOUNCE_FRESH ago.
+GF.ANNOUNCE_GAP, GF.ANNOUNCE_AGAIN, GF.ANNOUNCE_LINKS, GF.ANNOUNCE_FRESH = 300, 1800, 32, 900
+GF.ANNOUNCE_DEAF, GF.ANNOUNCE_DEAF_HANDS = 180, 1080
 -- Contacts whispered at each hand, by size of the member list (1: the leader's own).
 -- Modelled on lists where each client greeted 6 others, 15 % in instances: a list of 260
 -- gets about 320 whispers per copy for about 72 % of it reached (a window that opens
@@ -198,6 +205,7 @@ GF.Random = GF.Random or function() return math.random() end
 -- after `life`; at its cap a book drops what is past, and everything if that frees nothing.
 local function NewBook(cap, life) return { rows = {}, count = 0, cap = cap, life = life } end
 GF.books = GF.books or {
+    announced = NewBook(200, GF.ANNOUNCE_AGAIN),   -- leaders whose group was told in the chat
     seen = NewBook(512, GF.HAND_TTL_MAX),       -- [leader|rev]: copies already read
     withdrawn = NewBook(128, GF.HAND_TTL_MAX),  -- [leader] = { rev }: withdrawals heard
     forwarded = NewBook(128, GF.HAND_FORWARD_GAP), -- [leader]: last copy passed on
@@ -931,7 +939,7 @@ function GF:PruneOutstanding(now)
     local sync = Overlord.Sync
     for key, slot in pairs(self.outstanding) do
         if now - slot.at > self.INVITE_OUTSTANDING_TTL
-            or (sync and sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(slot.raw)) then
+            or (sync and sync.IsGroupMember and sync:IsGroupMember(slot.raw)) then
             self.outstanding[key] = nil
             self.outstandingCount = self.outstandingCount - 1
         end
@@ -1152,7 +1160,13 @@ function GF:IsStruck(key, now)
 end
 
 function GF:RemoveEntry(key)
-    if not self.board[key] then return false end
+    local entry = self.board[key]
+    if not entry then return false end
+    -- (Its line is behind it: a row that comes back after a missed copy is no new group. The half
+    -- hour runs from there once, never again from each group he ends.)
+    if entry.told and not BookGet(self.books.announced, key, GetTime()) then
+        BookPut(self.books.announced, key, { at = GetTime() }, GetTime())
+    end
     self.board[key] = nil
     self.boardCount = self.boardCount - 1
     local apply = self.apply
@@ -1245,7 +1259,7 @@ function GF:PutEntry(key, canon, raw, p, now, expires, hearsayOnly)
                 self:RemoveEntry(victim)
             end
         end
-        entry = { key = key, name = canon }
+        entry = { key = key, name = canon, bornAt = now }
         self.board[key] = entry
         self.boardCount = self.boardCount + 1
         changed = true
@@ -2274,6 +2288,61 @@ function GF:GetApplyStatus(key)
     return nil
 end
 
+-- 2026-12-21 (asked by players: nobody sees a group that starts unless the window is open): a
+-- chat line with a link to sign up. Read from the board on the module's own clock, so several
+-- groups at once wait their turn instead of being lost; nothing is sent.
+function GF:AnnounceNew(now)
+    local cfg = OverlordDB and OverlordDB.config
+    if cfg and cfg.groupAlerts == false then return false end
+    local shard = Overlord.Shard
+    local deafUntil = (self._startedAt or now) + (self:Mode() == "channel" and self.ANNOUNCE_DEAF or self.ANNOUNCE_DEAF_HANDS)
+    local ui, best = Overlord.GroupFinderUI, nil
+    local seen = ui and ui.IsShown and ui:IsShown()
+    for key, entry in pairs(self.board) do
+        if not entry.told then
+            -- (The window shows it, or he was told of this leader's last listing.)
+            if seen or entry.bornAt < deafUntil or now - entry.bornAt > self.ANNOUNCE_FRESH
+                or BookGet(self.books.announced, key, now) then
+                entry.told = true
+            elseif not self.own and self:CanSignUp(entry) and (not best or entry.bornAt > best.bornAt)
+                -- (Passed on by somebody else: only a leader this client knows of for himself.)
+                and (entry.via == nil or entry.firstHand or (shard and shard.RunsOverlord and shard:RunsOverlord(entry.name))) then
+                best = entry
+            end
+        end
+    end
+    if not best or now - (self._announcedAt or -1e9) < self.ANNOUNCE_GAP then return false end
+    best.told = true
+    BookPut(self.books.announced, best.key, { at = now }, now)
+    self._announcedAt = now
+    self._announceSeq = (self._announceSeq or 0) + 1
+    local links = self._announceLinks or {}
+    self._announceLinks = links
+    links[self._announceSeq], links[self._announceSeq - self.ANNOUNCE_LINKS] = best.key, nil
+    local intents = { a = T("GF_INTENT_ATTACK", "Attack"), d = T("GF_INTENT_DEFEND", "Defend"), h = T("GF_INTENT_HUNT", "Hunt") }
+    local info = best.info
+    local place = info.name
+    if info.frontName ~= "" and info.frontName ~= place then place = place .. " (" .. info.frontName .. ")" end
+    Notify(string.format(T("GF_CHAT_NEW", "PvP group: %s is recruiting (%d/%d). %s: %s."),
+        best.name, best.count, best.cap, intents[best.intent], place)
+        .. " |cFF71D5FF|Haddon:Overlord:call:g:" .. self._announceSeq .. "|h[" .. T("GF_SIGNUP", "Sign up") .. "]|h|r")
+    return true
+end
+
+-- The link of that line (CallAnswer:OnLink): signs up, and the window shows the answer.
+function GF:OnAnnounceLink(id)
+    if InInstance() then return false end
+    local key, ui = self._announceLinks and self._announceLinks[tonumber(id) or 0], Overlord.GroupFinderUI
+    if not key or not self.board[key] then
+        Notify(T("GF_CHAT_GONE", "This group is no longer recruiting."))
+        return false
+    end
+    local ok, reason, arg = self:SignUp(key)
+    if ui and ui.Show then ui:Show() end
+    if not ok and reason ~= "GF_ERR_WAIT" and ui and ui.ReasonText then Notify(ui.ReasonText(reason, arg)) end
+    return ok
+end
+
 -- ok, reasonKey, reasonArg
 function GF:CanSignUp(entry)
     if not entry then return false, "GF_ERR_FULL" end
@@ -2315,6 +2384,7 @@ function GF:SignUp(key)
     local msg = string.format("J:%s:%s:%s:%s:%s:%d:%d", self.VERSION, faction, entry.intent,
         entry.kind, entry.target, self:PlayerClassIndex(), self:PlayerLevel())
     if not self:Whisper(entry.name, msg) then return false, "GF_ERR_SEND" end
+    if Overlord.LayerGate and Overlord.LayerGate.Unfollow then Overlord.LayerGate:Unfollow(key) end
     local apply = { key = key, name = entry.name, at = GetTime(), sentAt = GetTime(), status = "sent", rev = entry.rev }
     self.apply = apply
     self:EnsureTicker()
@@ -2439,6 +2509,7 @@ function GF:OnTick()
             end
         end
     end
+    self:AnnounceNew(now)
     if changed then self:Touch() end
     if self.boardCount == 0 and not self.own and not self.apply and self.declinedCount == 0 then
         self:StopTicker()
@@ -2451,13 +2522,15 @@ function GF:OnRosterSettled()
     local grouped = self:IsGrouped()
     if grouped then self:StartCooldownIfJoined(now) end
     if grouped and self.apply then self.apply = nil end
+    -- (Listing or not: a place held for a player invited is free again once he is in.)
+    self:PruneOutstanding(now)
+    if Overlord.CallAnswer and Overlord.CallAnswer.OnRoster then Overlord.CallAnswer:OnRoster() end
     local own = self.own
     if own then
         if grouped and not self:IsLeader() then
             self:Unpublish("lead")
             return
         end
-        self:PruneOutstanding(now)
         local count, raid = self:GroupSize(), self:IsRaid()
         -- A new member restarts the listing's hour (counted against the last head count
         -- seen, not the last one sent: a member replaced between two sends counts).
@@ -2643,6 +2716,7 @@ function GF:OnInstanceSuspend()
 end
 
 function GF:OnInstanceResume()
+    self._startedAt = GetTime()
     self._listenUntil = GetTime() + self.LISTEN_START_SEC
     self:RegisterLiveEvents(true)
 end
@@ -2706,7 +2780,7 @@ function GF:Initialize()
     -- and every handler returns before reading anything there.
     self:RegisterLiveEvents(true)
     frame:SetScript("OnEvent", function(_, event, ...) GF:OnEvent(event, ...) end)
-    self._listenUntil = GetTime() + self.LISTEN_START_SEC
+    self._listenUntil, self._startedAt = GetTime() + self.LISTEN_START_SEC, GetTime()
 end
 
 function GF:HandleCommand()

@@ -18,7 +18,9 @@
 --    * Always: a defender standing on a point of his faction that is being captured, with no
 --      enemy in sight, is told so in the chat (once per NOTICE_GAP and point). Nothing is sent.
 --    * With HOLDS_CAPTURES (on since 2.8.4): the defenders also say how many they are
---      ("ZD zone:wave:capturer:count:layer", a few of them, once per GAP seconds and wave); it
+--      ("ZD zone:wave:capturer:count:layer", an "s" after the layer when the one who says it sees
+--      the capturer: an ally can then reach that layer through him, LayerGate.lua. A few of them,
+--      once per GAP seconds and wave); it
 --      travels like the start of the capture did, back to the other faction, and nobody answers
 --      it. The capturer's client counts them as enemies on the point for TTL seconds, never more
 --      than his own side (the timer goes back at its plain pace at most), and a capture lost
@@ -179,7 +181,20 @@ function Defense:TickDefender(zone)
     if hashFrac(tostring(me):lower() .. "|" .. remote.waveId .. "|" .. round) >= self.SPEAKERS / count then
         return false
     end
-    local payload = table.concat({ zone.id, remote.waveId, remote.originName, count, layerNow() or 0 }, ":")
+    -- (The "s" only from one who has a place to give: LayerGate CanHost.)
+    local gate, seesHim = Overlord.LayerGate, false
+    if gate then
+        local okSee, sees = pcall(function()
+            local lease = Overlord.CaptureLease
+            if lease and lease.CapturerInSight and lease:CapturerInSight(zone, remote) then
+                gate:Meet(sync:CanonicalForeverName(remote.originName))
+            end
+            return gate:Hosts("z." .. zone.id, remote.originName) and gate:CanHost()
+        end)
+        seesHim = okSee and sees == true
+    end
+    local payload = table.concat({ zone.id, remote.waveId, remote.originName, count,
+        (layerNow() or 0) .. (seesHim and "s" or "") }, ":")
     -- (2.9.0: on a front redrawn on the same point ids, its mark: an older version's point of that
     -- name stands elsewhere, and its defenders are not on ours.)
     if Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zone.id) then
@@ -335,7 +350,7 @@ end
 -- TTL (the defenders it names may be gone).
 function Defense:OnReport(payload, sender, channel)
     if not self.HOLDS_CAPTURES or Overlord.InstanceSuspended or type(payload) ~= "string" then return false end
-    local zoneId, wave, capturer, rawCount, _, mark = strsplit(":", payload)
+    local zoneId, wave, capturer, rawCount, layer, mark = strsplit(":", payload)
     local count = tonumber(rawCount)
     if not zoneId or not saneWave(wave) or not capturer or capturer == "" or #capturer > 60
         or not count or count < 1 or count ~= math.floor(count) then return false end
@@ -371,6 +386,10 @@ function Defense:OnReport(payload, sender, channel)
         self:Mute(zone, remote)
         local row = said[zone.id]
         if row and row.wave == wave then row.heardAt = math.max(row.heardAt or saidAt, saidAt) end
+        local gate = Overlord.LayerGate
+        if gate and type(layer) == "string" and layer:sub(-1) == "s" then
+            pcall(gate.HearWitness, gate, "z." .. zoneId, remote.originName, sender, saidAt)
+        end
         return true
     end
     return false

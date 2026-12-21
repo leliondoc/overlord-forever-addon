@@ -18,7 +18,7 @@ function UnitIsVisible(unit) return units[unit] ~= nil and units[unit].hidden ~=
 function UnitGUID(unit) return units[unit] and units[unit].guid end
 function GetUnitName(unit) return units[unit] and units[unit].name end
 UnitName = GetUnitName
-function UnitFactionGroup() return "Alliance" end
+function UnitFactionGroup(unit) return units[unit] and units[unit].side or "Alliance" end
 function wipe(t) for k in pairs(t) do t[k] = nil end; return t end
 function strsplit(sep, value, limit)
     local fields, start = {}, 1
@@ -342,6 +342,9 @@ do
     assert(shard:MarkForCapture() == pinned and shard:IsMarkPinned(), "a later line of the capture changed or freed its code")
     now = now + MARK.PIN_SEC + 1
     assert(not shard:IsMarkPinned(), "the pin outlived the capture")
+    -- (Not shown for a minute: a new sighting, his word counts GUARD seconds later.)
+    onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate13")
+    now = now + MARK.GUARD + 1
     shard:SetPlayerShard("Rex Stout", 100037)
     onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate13")
     assert(shard:GetCurrentShardID() == 100037, "after the capture the stronger mark in sight was not taken")
@@ -663,5 +666,152 @@ do
     assert(held == 1 and shard.knownHelperCount == 1 and shard:IsPlayerHelper("Helper 601"), "the table passed its bound: " .. held)
 end
 
+
+-- 2026-12-21: an enemy the game shows us is told to LayerGate (who sees an enemy capturer is on his
+-- layer), again while he stays in sight; an ally never. A layer left, or the game's own move
+-- (SHARD_TRANSFER, up to half an hour after joining a group), forgets who was seen.
+do
+    local met, forgot, moved = {}, 0, 0
+    Overlord.PlayerFaction = "Alliance"
+    Overlord.LayerGate = { Meet = function(_, name) met[#met + 1] = name end, ForgetMet = function() forgot = forgot + 1 end,
+        Moved = function() moved = moved + 1 end }
+    now = now + 1000
+    units.nameplate20 = { player = true, guid = "Player-9-FOE", name = "Bad Guy", side = "Horde" }
+    units.nameplate21 = { player = true, guid = "Player-9-ALLY", name = "Good Guy", side = "Alliance" }
+    shard:NoteSeenUnit("nameplate20"); shard:NoteSeenUnit("nameplate21")
+    assert(#met == 1 and met[1] == "Bad Guy", "seen: " .. table.concat(met, ","))
+    shard:NoteSeenUnit("nameplate20")
+    assert(#met == 1, "told at every event")
+    now = now + MARK.RECHECK + 1
+    shard:NoteSeenUnit("nameplate20"); shard:NoteSeenUnit("nameplate21")
+    assert(#met == 2, "a capturer who stays in sight is forgotten")
+    shard:ClearSight()
+    assert(forgot == 1, "who was seen on the layer we left still counts")
+    shard:SetPulseEvents(true)
+    assert(registered.SHARD_TRANSFER, "the game's own move is not listened to")
+    for _, f in ipairs(frames) do
+        local fn = f.scripts and f.scripts.OnEvent
+        if fn then pcall(fn, f, "SHARD_TRANSFER") end
+    end
+    assert(moved >= 1, "the game moved us and what we could give is kept")
+    assert(not shard:NoteSeenUnit("nameplate20"), "the nameplates of the layer we left count right after the move")
+    now = now + MARK.MOVE_QUIET + 1
+    assert(shard:NoteSeenUnit("nameplate20"), "nobody counts any more after a move")
+    Overlord.LayerGate = nil
+end
+
+-- 2026-12-21: one code sooner (Shard:Greet). An ally in sight who runs Overlord is told our mark at
+-- once; he takes it, or answers with his own when it is the one that stays.
+do
+    local whispers = {}
+    Overlord.PlayerFaction = "Alliance"
+    Overlord.CallAnswer = { Whisper = function(_, name, text) whispers[#whispers + 1] = name .. "|" .. text return whispers.ok ~= false end }
+    Overlord.Leaderboard = { kills = { ["Ivy Moon"] = 12, ["Gor Foe"] = 5, ["Jon Reed"] = 1, ["Kay Reed"] = 1, ["Sam Old"] = 3 } }
+    Overlord.InstanceSuspended, Overlord.InActiveFront = false, true
+    Overlord.Fronts = { GetCurrentFront = function() return { id = "arathi" } end }
+    Overlord.Sync = syncStub()
+    units, grouped = {}, false
+    now = now + 10000
+    local function fresh(mark)
+        now = now + 1000
+        shard:SyncLocalContext()
+        shard:ClearSight()
+        shard.greeted, shard.greetedCount, shard._greetAt, shard._greetAnswerAt = {}, 0, nil, nil
+        shard:SetMark(mark)
+        whispers = {}
+        units = {}
+        now = now + MARK.CREATE_WAIT + 1
+    end
+    -- (The look around of every few seconds: the nameplates that stay up.)
+    local held = C_NamePlate
+    C_NamePlate = { GetNamePlates = function()
+        local plates = {}
+        for token in pairs(units) do if token:find("^nameplate") then plates[#plates + 1] = { namePlateUnitToken = token } end end
+        return plates
+    end }
+    local function scan(wait) now = now + wait shard:LookAround(now) end
+    -- (Told at the look after twice GUARD: at first sight our own mark may still be the old layer's.)
+    local function show(token, name, side)
+        see(token, name, { side = side or "Alliance" }) onEvent(nil, "NAME_PLATE_UNIT_ADDED", token)
+        assert(#whispers == 0 or not whispers[#whispers]:find("^" .. name), "told at first sight")
+        scan(MARK.GUARD)
+        assert(#whispers == 0 or not whispers[#whispers]:find("^" .. name), "told before one who has just arrived can hear it")
+        scan(MARK.GUARD + 1)
+    end
+    fresh(500000)
+    assert(shard.localContextKey == "front:arathi", "fixture: " .. shard.localContextKey)
+    show("nameplate1", "Gor Foe", "Horde"); show("nameplate2", "Nobody Known")
+    assert(#whispers == 0, "an enemy, or a player without Overlord, was whispered")
+    show("nameplate3", "Ivy Moon")
+    local mine = shard:GetCurrentShardID()
+    assert(#whispers == 1 and whispers[1] == "Ivy Moon|M:" .. mine .. ":front:arathi" and mine % 1000 >= 1, "the ally in sight: " .. tostring(whispers[1]))
+    -- (One at a time, and never the same one again for minutes.)
+    see("nameplate4", "Jon Reed", { side = "Alliance" }) onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate4")
+    scan(4)
+    assert(#whispers == 1, "two whispers at once")
+    -- (His nameplate goes and comes back: we may both have changed layer. Waited for again.)
+    now = now + 14; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate4"); scan(MARK.GUARD)
+    assert(#whispers == 1, "told as soon as he is back")
+    scan(MARK.GREET_GAP + MARK.RECHECK)
+    assert(#whispers == 2 and whispers[2]:find("^Jon Reed|"), "the second ally: " .. #whispers)
+    -- His answer: his mark is the one that stays. Never without our question, nor after a layer change.
+    assert(not shard:HearGreeting("N", "Sam Old", 200007, "front:arathi") and shard:GetCurrentShardID() == mine, "an answer to nothing was believed")
+    assert(not shard:HearGreeting("N", "Jon Reed", 200007, "front:hillsbrad"), "an answer from another front was believed")
+    assert(shard:HearGreeting("N", "Jon Reed", 200007, "front:arathi") and shard:GetCurrentShardID() == 200007, "his mark was not taken")
+    fresh(500003); show("nameplate3", "Ivy Moon")
+    shard:NoteHop(MARK.HOP_QUIET); now = now + MARK.HOP_QUIET + 1; shard:SetMark(500003); shard._markCreateAt = 0
+    assert(not shard:HearGreeting("N", "Ivy Moon", 200007, "front:arathi"), "an answer from the layer we left was believed")
+    -- Told by an ally we do not see: taken when stronger, answered when ours stays, once.
+    fresh(nil)
+    assert(shard:HearGreeting("M", "Kay Reed", 300009, "front:arathi") and shard:DisplayCode(shard:GetCurrentShardID()) == "OL9" and #whispers == 0,
+        "a player without a number did not take the one of an ally on his layer")
+    assert(shard:HearGreeting("M", "Ivy Moon", 400001, "front:arathi") and shard:GetCurrentShardID() == 300009
+        and #whispers == 1 and whispers[1] == "Ivy Moon|N:300009:front:arathi", "ours stays, and he was not told")
+    assert(shard:IsOurLayer(400001), "his mark is not our layer")
+    shard:HearGreeting("M", "Jon Reed", 400002, "front:arathi")
+    assert(#whispers == 1, "answers are not spaced")
+    assert(not shard:HearGreeting("M", "Nobody Known", 100005, "front:arathi"), "a mark told by a player nobody knows")
+    -- Whatever may have changed our layer (a phase, a loading screen on the same front): a whisper
+    -- already on its way is the old layer's, asked for or not.
+    for _, change in ipairs({ function() shard:NoteHop() shard:InvalidateLocalContext() end, function() shard:InvalidateLocalContext() end,
+        function() onEvent(nil, "SHARD_TRANSFER") end }) do
+        fresh(500003); show("nameplate3", "Ivy Moon")
+        change(); shard:SyncLocalContext()
+        for _ = 1, 5 do
+            assert(not shard:HearGreeting("M", "Kay Reed", 100005, "front:arathi") and not shard:HearGreeting("N", "Ivy Moon", 100005, "front:arathi")
+                and shard:GetCurrentShardID() ~= 100005, "the old layer's mark was taken on the new one")
+            now = now + 1
+        end
+        now = now + MARK.CREATE_WAIT
+        assert(shard:HearGreeting("M", "Kay Reed", 100005, "front:arathi"), "deaf for good after a change")
+    end
+    fresh(300009)
+    -- Nothing just after a move, off a front, for a mark that is none, nor to one who has our mark.
+    for _, bad in ipairs({ "x", "12", "500000", "1000000001" }) do assert(not shard:HearGreeting("M", "Ivy Moon", bad, "front:arathi"), "believed: " .. bad) end
+    shard:NoteHop(MARK.HOP_QUIET)
+    assert(not shard:HearGreeting("M", "Ivy Moon", 100005, "front:arathi"), "believed while the game moves us")
+    fresh(500003); shard:SetPlayerShard("Ivy Moon", 500003, true); show("nameplate3", "Ivy Moon")
+    assert(#whispers == 0, "told to one who has it")
+    -- Refused by the game: silence for a minute.
+    fresh(500003); whispers.ok = false; show("nameplate3", "Ivy Moon"); now = now + 20; show("nameplate4", "Jon Reed")
+    assert(#whispers == 1, "went on after a refusal")
+    -- An enemy seen by an ally at the moment he says his mark, and by us from well before: one layer.
+    fresh(500003); see("nameplate1", "Gor Foe", { side = "Horde" }); scan(0); assert(not shard:SeesNow("Gor Foe", true)); scan(MARK.GUARD + 1); assert(shard:SeesNow("Gor Foe", true))
+    assert(not shard:MeetBySight("Gor Foe", 100005, now), "an enemy who has just appeared proved a layer")
+    now = now + MARK.SEEN_BEFORE - 1; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    assert(not shard:MeetBySight("Ork Foe", 100005, now - 1), "an enemy we do not see proved a layer")
+    assert(not shard:MeetBySight("Gor Foe", 100005, now - 8), "a word from before he was surely here")
+    -- (The ally's clock says whole seconds: not believed at once, looked at again three seconds later.)
+    local again
+    C_Timer.After = function(_, fn) again = fn end
+    assert(shard:SeesNow("Gor Foe") and not shard:MeetBySight("Gor Foe", 100005, now) and again and shard:GetCurrentShardID() ~= 100005, "no margin for the clocks")
+    now = now + 3; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate1"); again()
+    assert(shard:GetCurrentShardID() == 100005, "the same enemy at the same moment")
+    -- Out of sight for a while and back: he may have been on another layer meanwhile.
+    fresh(500003); see("nameplate1", "Gor Foe", { side = "Horde" }); scan(0); assert(not shard:SeesNow("Gor Foe", true)); scan(MARK.GUARD + 1); assert(shard:SeesNow("Gor Foe", true)); now = now + 13; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    now = now + 16; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    assert(not shard:MeetBySight("Gor Foe", 100005, now - 2), "an enemy who went away and came back proved a layer")
+    Overlord.CallAnswer, Overlord.Leaderboard, C_NamePlate = nil, nil, held
+end
 
 print("Layers OL: order of marks, merge by sight, numbers, stale words, hop, release, index of known players OK")

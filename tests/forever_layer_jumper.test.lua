@@ -1,7 +1,7 @@
 -- 2.7.0 (Layers OL): the Layers window of 2.5.0 (the players heard, their layer, and asking one of
--- them for a group invitation) is gone. What its button opens now explains the codes Overlord
--- gives to layers and shows ours. Nothing is sent, nothing is listened to, and nothing anywhere
--- in the addon moves a player to another layer.
+-- them for a group invitation) is gone. What its button opens lists the captures of the moment,
+-- each with "Join" (LayerGate.lua and CallAnswer.lua, their own test), then explains the codes
+-- Overlord gives to layers and shows ours. The window itself sends and listens to nothing.
 local now = 1000
 function GetTime() return now end
 function GetLocale() return "enUS" end
@@ -56,7 +56,8 @@ assert(LJ:MyCode() == "#OL?", "a mark without a number: " .. tostring(LJ:MyCode(
 mark = 482137
 assert(LJ:MyCode() == "#OL37", "a numbered mark: " .. tostring(LJ:MyCode()))
 
--- 2. The window: a title, our code, the paragraphs of the explanation; no button but Close.
+-- 2. The window: a title, our code, the paragraphs of the explanation; no button but Close while
+-- nothing is captured.
 LJ:HandleCommand({ "layer" })
 local window = LJ.frame
 assert(window and LJ:IsShown() and window.name == "OverlordLayerJumperFrame", "/ov layer opened nothing")
@@ -68,11 +69,11 @@ for i = 1, 4 do
     local text = L["LJ_EXPLAIN_" .. i]
     assert(type(text) == "string" and #text > 40 and all:find(text, 1, true), "paragraph " .. i .. " is not in the window")
 end
--- (The capturer in sight is explained too, and the window still ends on "no way to change layer".)
+-- (The capturer in sight is explained too, and the window ends on how to reach a capture's layer.)
 assert(#L.LJ_EXPLAIN_SPOT > 40 and all:find(L.LJ_EXPLAIN_SPOT, 1, true), "the window does not explain the capturer in sight")
 assert(LJ.PARAGRAPHS[#LJ.PARAGRAPHS] == "LJ_EXPLAIN_4" and texts[#texts] == L.LJ_EXPLAIN_4, "the window no longer ends on its last word")
-assert(L.LJ_EXPLAIN_4:find("no way to change layer", 1, true) and L.LJ_EXPLAIN_4:find("Blizzard", 1, true),
-    "the window does not say that no way to change layer is offered")
+assert(L.LJ_EXPLAIN_4:find("click Join", 1, true) and L.LJ_EXPLAIN_4:find("leave his group", 1, true),
+    "the window does not say how to reach the layer of a capture")
 assert(window.height and window.height > 4 * 30, "the window did not take the height of its text")
 for _, f in ipairs(made) do
     assert(f == window or f.kind == "Button", "an unexpected frame was made: " .. tostring(f.kind))
@@ -84,6 +85,31 @@ assert(buttons <= 1, "the window has other buttons than Close: " .. buttons)
 mark = 482199
 LJ:RefreshUI()
 assert(window.mineText.text:find("#OL99", 1, true) and tickers == 1, "our code is not kept up to date in the window")
+-- The captures of the moment: a row each, "Join" on those we are not on, one request per click.
+do
+    local joined = {}
+    Overlord.CallAnswer = { PlaceCall = function(_, place, name, enemy) return { place, name, enemy } end,
+        Join = function(_, call) joined[#joined + 1] = call end }
+    local rows = {
+        { place = "z.stromgarde", label = "Stromgarde", name = "Bad Guy", faction = "Horde", enemy = true, mark = 482142 },
+        { place = "o.menethil", label = "Menethil", name = "Good Guy", faction = "Alliance", enemy = false, ours = true } }
+    Overlord.LayerGate = { List = function() return rows end }
+    local before = window.height
+    LJ:RefreshUI()
+    local one, two = window.rows[1], window.rows[2]
+    assert(one.text.text:find("#OL42", 1, true) and one.text.text:find("Stromgarde", 1, true) and one.text.text:find("Bad Guy", 1, true),
+        "the row lacks the code, the place or the name: " .. one.text.text)
+    assert(two.text.text:find("#OL?", 1, true) and one.join:IsShown() and not two.join:IsShown(), "Join on the wrong row")
+    assert(window.height > before and not window.listNone:IsShown(), "the window did not make room for the captures")
+    one.join.scripts.OnClick(one.join)
+    assert(#joined == 1 and joined[1][1] == "z.stromgarde" and joined[1][2] == "Bad Guy" and joined[1][3] == true, "Join asks for something else")
+    rows = {}
+    LJ:RefreshUI()
+    assert(window.height == before and not one.join:IsShown() and not one.text:IsShown() and window.listNone:IsShown(), "a capture that is over stays listed")
+    one.join.scripts.OnClick(one.join)
+    assert(#joined == 1, "a row that is gone still asks")
+    Overlord.LayerGate, Overlord.CallAnswer = nil, nil
+end
 LJ:HandleCommand({ "layer", "help", "on" })
 assert(not LJ:IsShown(), "/ov layer did not close the window")
 assert(LJ.GetHelpMode == nil and LJ.Join == nil and LJ.ChatLink == nil and LJ.OnRequest == nil and LJ.NoteLayer == nil,
@@ -100,8 +126,7 @@ LJ:OnInstanceSuspend()
 assert(not LJ:IsShown(), "the window stayed open in an instance")
 LJ:OnInstanceResume()
 
--- 4. Nothing in the addon asks for, sends or accepts a group invitation for a layer, and no
--- alert carries a layer link.
+-- 4. The window asks nobody by itself, and the old layer link stays gone.
 local function read(path) local f = assert(io.open(path, "rb")); local text = f:read("*a"); f:close(); return text end
 local lj = read("LayerJumper.lua")
 for _, word in ipairs({ "SendAddonMessage", "RegisterAddonMessagePrefix", "InviteUnit", "AcceptGroup", "LeaveParty",
@@ -161,12 +186,16 @@ do
         end
     end
     for key in pairs(wanted) do assert(seen[key] == 7, key .. " in seven languages: " .. tostring(seen[key])) end
-    -- The tutorial says the same, in its seven languages: codes, no way to change layer.
+    -- The tutorial says the same, in its seven languages: the codes, and Join on a capture.
     local guide = read("GuideLocales.lua")
     local _, codes = guide:gsub("OL37", "")
     assert(codes == 7, "the tutorial explains the codes in " .. codes .. " languages")
+    for _, old in ipairs({ "no way to change layer", "aucun moyen de changer", "ningún medio para cambiar", "keine Möglichkeit, den Layer",
+        "не даёт способа", "nenhum meio de trocar", "不提供任何更换" }) do
+        assert(not guide:find(old, 1, true), "the tutorial says there is no way, beside Join: " .. old)
+    end
     assert(not guide:find("Help others is off by default", 1, true) and not guide:find("join their layer to fight", 1, true),
         "the tutorial still explains the way to another layer")
 end
 
-print("Layers OL window: our code, the explanation, no way to another layer anywhere, instance, wiring, seven languages OK")
+print("Layers OL window: our code, the captures and their Join, the explanation, instance, wiring, seven languages OK")

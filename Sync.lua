@@ -2580,6 +2580,9 @@ function Overlord.Sync:ChannelCarries(kind, payload, isOrigin)
             and payload:match("^@P%-%d+%-%d+:%d+:[1-3]|") ~= nil
     end
     if self.CHANNEL_OFF_KINDS[kind] then return false end
+    -- Who sees an enemy capturer (LayerGate): from its author only, one per place and 90 s.
+    -- (Not while our own kill total waits for its turn there: it goes first.)
+    if kind == "LW" then return isOrigin == true and not self._channelKillPending end
     if kind == "OP" then
         local status = type(payload) == "string" and payload:match("^v%d+:[^:]*:([^:]*)") or nil
         return status == "in_progress"
@@ -2633,7 +2636,7 @@ end
 -- reponses de synchro) ne passent pas par ici.
 function Overlord.Sync:GroupCarries(kind, payload)
     -- FK (paliers de combat) : information de fond, deja portee par le relais.
-    if self.CHANNEL_OFF_KINDS[kind] or kind == "VB" or kind == "FK" then return false end
+    if self.CHANNEL_OFF_KINDS[kind] or kind == "VB" or kind == "FK" or kind == "LW" then return false end
     if kind == "OP" then
         local status = type(payload) == "string" and payload:match("^v%d+:[^:]*:([^:]*)") or nil
         return status == "in_progress"
@@ -3408,6 +3411,11 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
         if Overlord.CityBosses then
             ok, err = pcall(Overlord.CityBosses.OnReceive, Overlord.CityBosses, msgType, payload or "", sender, channel)
         end
+    elseif msgType == "LW" then
+        -- 2026-12-21: an ally sees an enemy capturer (LayerGate.lua).
+        if Overlord.LayerGate then
+            ok, err = pcall(Overlord.LayerGate.OnReceive, Overlord.LayerGate, msgType, payload or "", sender, channel)
+        end
     elseif msgType == "SQ" or msgType == "SL" then
         if Overlord.SideBoards then
             ok, err = pcall(Overlord.SideBoards.OnReceive, Overlord.SideBoards, msgType, payload or "", sender, channel)
@@ -4180,8 +4188,8 @@ local function AppendShardTagToPlayerName(nameHint, shardHint, enemy)
     local shardMod = Overlord.Shard
     if not sid then return nameHint end
     -- 2.7.0 (Layers OL): the mark is shown by its code ("Name, layer #OL37"); a mark without a
-    -- number shows nothing. One proven on our layer says so. Plain text: nothing to click here
-    -- ("Join", on a horn or an allied assault, is the game's ordinary group invitation: CallAnswer).
+    -- number shows nothing. One proven on our layer says so. Plain text: what is clicked is the
+    -- "Join" after it (priv.JoinTail: the game's ordinary group invitation, CallAnswer).
     local code = shardMod and shardMod.DisplayCode and shardMod:DisplayCode(sid) or nil
     if not code then return nameHint end
     local ours = shardMod.IsOurLayer and shardMod:IsOurLayer(sid)
@@ -4237,9 +4245,21 @@ function priv.NameForChat(name)
     return (head:match("^%s*(.-)%s*$")) or ""
 end
 
--- 2.7.0 (Layers OL): the mark of a capture's alert is the one its own line carries, kept per
--- point, so that every client prints the same code and it is the capturer's own. (In priv:
--- the main chunk is close to Lua's 200 locals.)
+function priv.CaptureIsFresh(ts, limit)
+    local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+    ts = tonumber(ts) or 0
+    return ts > 0 and now - ts <= limit
+end
+
+-- The captures of the moment (LayerGate.lua: the Layers OL list, and who sees an enemy capturer).
+-- A final line only while the capture is recent. A fault there never reaches the capture.
+function priv.NoteGate(place, faction, name, final, ts)
+    local gate = Overlord.LayerGate
+    if not gate or type(name) ~= "string" or name == "" then return end
+    if final and not priv.CaptureIsFresh(ts, gate.DONE_SEC) then return end
+    pcall(gate.NoteCapture, gate, place, faction, name, final)
+end
+
 function priv.SameContributor(a, b)
     if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then return false end
     local sync = Overlord.Sync
@@ -4248,6 +4268,9 @@ function priv.SameContributor(a, b)
     return type(ka) == "string" and type(kb) == "string" and ka:lower() == kb:lower()
 end
 
+-- 2.7.0 (Layers OL): the mark of a capture's alert is the one its own line carries, kept per
+-- point, so that every client prints the same code and it is the capturer's own. (In priv:
+-- the main chunk is close to Lua's 200 locals.)
 -- A capture line passed the gates: what it says of its capturer's mark. The capturer's own
 -- line, heard from him (no relay hop: WoW or Battle.net names him), is his word and holds the
 -- slot three minutes against everybody else's. Any other copy (a relay hop, a third player) is
@@ -4424,6 +4447,26 @@ function priv.AlertMarkFor(zone, capturerName)
     return agreed
 end
 
+-- The mark a capture's own line carried, for a list of captures (LayerGate). kind: "z" a front
+-- point, "o" a keep or an outpost.
+function Overlord.Sync:CaptureMarkFor(kind, id, name)
+    if kind == "o" then
+        local slot = self._OpMarkSlot and self._OpMarkSlot(id, name)
+        return slot and priv.AlertMarkFor({ id = slot }, name) or nil
+    end
+    return priv.AlertMarkFor({ id = id }, name)
+end
+
+-- The "Join" that ends a capture's line: an ally's asks him, an enemy's asks an ally who sees
+-- him (LayerGate). None when his layer is proven ours.
+function priv.JoinTail(kind, id, name, enemy, mark)
+    local answer, shard = Overlord.CallAnswer, Overlord.Shard
+    if not (answer and answer.PlaceLink) or not name or name == "" then return "" end
+    if mark and shard and shard.IsOurLayer and shard:IsOurLayer(mark) then return "" end
+    local ok, link = pcall(answer.PlaceLink, answer, kind .. "." .. id, name, enemy)
+    return ok and link or ""
+end
+
 local function RememberCaptureChatTimestamp(tsKey, now)
     if priv.captureChatDedupTs[tsKey] ~= nil then return false end
     if priv.captureChatDedupTsCount >= priv.captureChatDedupTsMax then
@@ -4493,22 +4536,33 @@ local function PrintCaptureChatOnce(zone, newOwner, capturerName, captureTs)
         zoneLabel = zoneLabel .. " (" .. mapName .. ")"
     end
 
+    -- The capturer's name when there is one (2.7.0: the name itself, priv.NameForChat).
+    capturerName = priv.NameForChat(capturerName)
+    local mark = capturerName and capturerName ~= "" and priv.AlertMarkFor(zone, capturerName) or nil
     if newOwner == Overlord.PlayerFaction then
-        Overlord:PrintNotification(string.format("|cFF00FF00[Overlord]|r " .. Overlord:FactionChatIcon(Overlord.PlayerFaction) .. L.SYNC_CAPTURED_FRIENDLY,
-            zoneLabel, Overlord.Zones:GetFactionName()))
+        -- 2026-12-21: an ally's capture names him and his layer, and ends with "Join".
+        if capturerName and capturerName ~= "" and L.SYNC_CAPTURED_FRIENDLY_BY then
+            Overlord:PrintNotification(string.format("|cFF00FF00[Overlord]|r " .. Overlord:FactionChatIcon(Overlord.PlayerFaction) .. L.SYNC_CAPTURED_FRIENDLY_BY,
+                zoneLabel, Overlord.Zones:GetFactionName(), AppendShardTagToPlayerName(capturerName, mark))
+                .. priv.JoinTail("z", zone.id, capturerName, false, mark))
+        else
+            Overlord:PrintNotification(string.format("|cFF00FF00[Overlord]|r " .. Overlord:FactionChatIcon(Overlord.PlayerFaction) .. L.SYNC_CAPTURED_FRIENDLY,
+                zoneLabel, Overlord.Zones:GetFactionName()))
+        end
     else
-        -- The capturer's name when there is one (2.7.0: the name itself, priv.NameForChat).
-        capturerName = priv.NameForChat(capturerName)
         if capturerName and capturerName ~= "" then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.SYNC_CAPTURED_ENEMY_BY,
                 zoneLabel, Overlord.Zones:GetEnemyFactionName(),
-                AppendShardTagToPlayerName(capturerName, priv.AlertMarkFor(zone, capturerName), true)))
+                AppendShardTagToPlayerName(capturerName, mark, true))
+                .. priv.JoinTail("z", zone.id, capturerName, true, mark))
         else
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.SYNC_CAPTURED_ENEMY,
                 zoneLabel, Overlord.Zones:GetEnemyFactionName()))
         end
     end
 end
+-- (Called by the tests.)
+priv.PrintCaptureChatOnce = PrintCaptureChatOnce
 
 local function WasOurZoneBeforeEnemyCapture(oldStatus, oldOwner, oldPreviousOwner, newOwner)
     if not newOwner or not Overlord.PlayerFaction or not Overlord.Zones then return false end
@@ -5662,9 +5716,11 @@ local function TryPrintEnemyCapturingAlert(zone, capturerName, waveTs)
     local whereLabel = Overlord.Zones:GetZoneCaptureAlertLocationLabel(zone)
     capturerName = priv.NameForChat(capturerName)
     if capturerName and capturerName ~= "" then
+        local mark = priv.AlertMarkFor(zone, capturerName)
         Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.ENEMY_CAPTURING_BY,
             whereLabel, Overlord.Zones:GetEnemyFactionName(),
-            AppendShardTagToPlayerName(capturerName, priv.AlertMarkFor(zone, capturerName), true)))
+            AppendShardTagToPlayerName(capturerName, mark, true))
+            .. priv.JoinTail("z", zone.id, capturerName, true, mark))
     else
         Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.ENEMY_CAPTURING,
             whereLabel, Overlord.Zones:GetEnemyFactionName()))
@@ -6029,6 +6085,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
     if Overlord.FrontActivity and Overlord.FrontActivity.RecordByZoneRef then
         Overlord.FrontActivity:RecordByZoneRef(zoneId, sender, ts)
     end
+    priv.NoteGate("z." .. zoneId, newOwner, triggerName, true, ts)
     if Overlord.MarkCaptureSyncReceived then Overlord:MarkCaptureSyncReceived() end
     if Overlord.WaitingForSync then Overlord.WaitingForSync = nil end
 
@@ -6066,9 +6123,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
                 if newOwner == Overlord.PlayerFaction then
                     priv.enemyAlertLast[inactiveZone.id] = nil
                 end
-                -- Passe le nom du capteur (avec royaume) si capture ennemie
-                local capturerForChat = (newOwner ~= Overlord.PlayerFaction) and triggerName or nil
-                PrintCaptureChatOnce(inactiveZone, newOwner, capturerForChat, ts)
+                PrintCaptureChatOnce(inactiveZone, newOwner, triggerName, ts)
             end
             if upgradedVisualFinal then self:CheckTotalVictoryFromSync() end
         end
@@ -6088,9 +6143,10 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         self:FinalizeAcceptedCaptureFinal(
             zone, zoneId, triggerName, captureWaveId,
             ts, priv.captureDedup, captureDeliveryKey)
-        if newOwner ~= Overlord.PlayerFaction then
-            local capturerForChat = triggerName
-            PrintCaptureChatOnce(zone, newOwner, capturerForChat, zone.capturedTime)
+        -- (An ally's too while it is fresh: his final state line may come before his C, and the
+        -- capture went by without its line. PrintCaptureChatOnce says one capture once.)
+        if newOwner ~= Overlord.PlayerFaction or priv.CaptureIsFresh(ts, 60) then
+            PrintCaptureChatOnce(zone, newOwner, triggerName, zone.capturedTime)
         end
         self:CheckTotalVictoryFromSync()
         return
@@ -6156,9 +6212,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
 
         local shouldPrintCapture = ownerChanged or oldStatus ~= "captured"
         if shouldPrintCapture then
-            -- Passe le nom du capteur (avec royaume) si capture ennemie
-            local capturerForChat = (newOwner ~= Overlord.PlayerFaction) and triggerName or nil
-            PrintCaptureChatOnce(zone, newOwner, capturerForChat, ts)
+            PrintCaptureChatOnce(zone, newOwner, triggerName, ts)
         end
     end
 end
@@ -7345,7 +7399,14 @@ local function GetGroupMemberNames()
     return cachedGroupNames
 end
 
--- True si sender (format Name-Realm addon) est dans notre groupe / raid.
+-- In our group, whether he earns its trust or not (a player passing by for our layer does not).
+function Overlord.Sync:IsGroupMember(sender)
+    if not sender or sender == "" or not IsInGroup() then return false end
+    local want = (self.GetCaptureContributorDedupKey and self:GetCaptureContributorDedupKey(sender)) or sender:lower()
+    return want ~= nil and want ~= "" and GetGroupMemberNames()[want:lower()] ~= nil
+end
+
+-- True si sender (format Name-Realm addon) est dans notre groupe / raid, et merite sa confiance.
 local function SyncSenderIsInOurGroup(sender)
     if not sender or sender == "" or not IsInGroup() then return false end
     -- Une origine relayee est un nom ecrit par la passerelle : elle n'est jamais le
@@ -7358,8 +7419,8 @@ local function SyncSenderIsInOurGroup(sender)
         and Overlord.Sync:GetCaptureContributorDedupKey(sender)) or sender:lower()
     if not want or want == "" then return false end
     if GetGroupMemberNames()[want:lower()] == nil then return false end
-    -- 2.5.0: the partner of a layer change (LayerJumper) is grouped with us for a few seconds
-    -- and earns no group trust.
+    -- 2.5.0: a player grouped with us only for a layer change (LayerGate IsPasser) earns no
+    -- group trust.
     local jumper = Overlord.LayerJumper
     if jumper and jumper.IsHopPartner and jumper:IsHopPartner(sender) then return false end
     return true
@@ -8523,6 +8584,7 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
             pcall(Overlord.CaptorSpot.Note, Overlord.CaptorSpot, zoneId, zsCapturerName,
                 wireStatus == "captured")
         end
+        if owner then priv.NoteGate("z." .. zoneId, owner, zsCapturerName, wireStatus == "captured", ts) end
     end
 
     local zone = Overlord.Zones:GetZone(zoneId)
@@ -11258,6 +11320,7 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     local faction = Overlord.PlayerFaction or ""
     local fullName = self:GetPlayerFullName()
     if not fullName or fullName == "" then return end
+    if Overlord.LayerGate then Overlord.LayerGate:NoteOwnCapture(zoneId) end
     local _, cls = UnitClass("player")
     local triggerField = fullName
     if cls and self:IsValidCaptureClassToken(cls) then

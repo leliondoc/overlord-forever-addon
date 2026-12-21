@@ -443,7 +443,7 @@ local PERF_MODULES = {
     -- 2.5.1: the Layers window and the action bar shortcut.
     "LayerJumper", "LifetimeUI", "CallAnswer",
     -- 2.7.0: the banner on the nameplate of an enemy capturer in sight.
-    "CaptorSpot",
+    "CaptorSpot", "LayerGate",
     -- 2.8.0: Arena, ZoneDefense, MapWorldEmblems, CornerWidget, KillingBlows; 2.8.1: WarRoom, PersonalFeats.
     "Arena", "ZoneDefense", "MapWorldEmblems", "CornerWidget", "KillingBlows", "WarRoom", "PersonalFeats",
     -- 2.9.0: city leaders slain, all-time honorable kills and the catch-up they share.

@@ -406,6 +406,42 @@ advance(61)
 dir.chain.tokens, dir.chain.at = dir.FK_RESERVE, clock
 assert(dir:ChainTargets(packet("FK", "bracket_reserve:elwynn:3:2"), 1) == nil, "a fight spent the reserve")
 assert(dir:ChainTargets(packet("C", capture("reserve_point", "Alliance", now)), 1), "a capture still goes")
+-- 2026-12-21: who sees an enemy capturer (LayerGate LW): from the bucket, above what our kill total
+-- takes (SIGHT_RESERVE), with a minute of its own: the fights keep theirs whole.
+do
+    local savedGate = Overlord.LayerGate
+    Overlord.LayerGate = { ChainKey = function(_, payload) return "LW|" .. payload end }
+    local function lw(i, path) return dir:ChainTargets(packet("LW", "sight" .. i, path, path and "WHISPER"), 1) end
+    advance(61)
+    local passed = 0
+    for i = 1, 6 do
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        if lw(i, { contacts[20 + i], me }) then passed = passed + 1 end
+    end
+    assert(passed == dir.LW_PER_MIN, "witness lines passed on in a minute: " .. passed)
+    for i = 1, 6 do
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        if dir:ChainTargets(packet("FK", "1:elwynn:30:" .. (40 + i), { contacts[20 + i], me }, "WHISPER"), 1) then passed = passed + 1 end
+    end
+    assert(passed == dir.LW_PER_MIN + dir.FK_PER_MIN, "witness lines took the fights' minute: " .. passed)
+    assert(dir.SIGHT_RESERVE == dir.RANK_RESERVE + dir.RANK_FAN, "the reserve is not our kill total's need")
+    dir.chain.tokens, dir.chain.at = dir.SIGHT_RESERVE, clock
+    assert(lw(20) == nil, "a witness line spent the kills' reserve")
+    dir.chain.tokens = dir.CHAIN_BURST
+    local told = lw(21)
+    for i = 1, 6 do
+        dir.chain.tokens = dir.CHAIN_BURST
+        if i <= dir.LW_OWN_PER_MIN - 1 then assert(lw(30 + i), "our own line " .. i) else assert(not lw(30 + i), "our own lines have no end") end
+    end
+    dir.chain.tokens = dir.CHAIN_BURST - #told
+    assert(told and #told <= dir.FK_FAN + dir.LEAF_FANS and dir.chain.tokens == dir.CHAIN_BURST - #told,
+        "a witness line was not paid from the bucket: " .. tostring(told and #told) .. " whispers, " .. dir.chain.tokens)
+    -- (Lost whole by the relay: the tokens come back.)
+    dir:UncoverArena("LW|sight21", dir.chain.arenaCover["LW|sight21"], #told, true)
+    assert(dir.chain.tokens == dir.CHAIN_BURST and dir.chain.arenaCover["LW|sight21"] == nil, "a lost witness line kept its tokens")
+    advance(61)
+    Overlord.LayerGate = savedGate
+end
 -- 2.8.2: Gurubashi Arena captures (AC) ride the chain (before, none did: without the channel a
 -- capture reached Battle.net friends only), last of all: only the bucket's spare (never a token the others could use), one
 -- capture one fact, only a capture of our ruleset dated about now, ARENA_PER_MIN passed on a minute.

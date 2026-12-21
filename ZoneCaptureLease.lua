@@ -1651,11 +1651,10 @@ local function CapturerGroupUnit(name)
     end
     return nil
 end
--- (2.5.0: never the partner of a layer change, grouped with us for a few seconds: LayerJumper.)
+-- (Whoever is in our group, a player there only for our layer too: ShouldRelieve lets him take our
+-- capture over when we die on it, and one side refusing left two timers on one point.)
 function Lease:IsGroupMember(name)
-    if CapturerGroupUnit(name) == nil then return false end
-    local jumper = Overlord.LayerJumper
-    return not (jumper and jumper.IsHopPartner and jumper:IsHopPartner(name))
+    return CapturerGroupUnit(name) ~= nil
 end
 
 -- Does the game itself show this member of our group off the point? true: dead, a ghost,

@@ -108,6 +108,7 @@ local function RowForUnit(unit)
     if not row or GetTime() - row.at > Spot.KEEP_SEC or not PointStillTaken(row, enemy) then return nil end
     -- (A name the game has shown us: never the one that gives way when the table is full.)
     row.seen = true
+    if Overlord.LayerGate then pcall(Overlord.LayerGate.Meet, Overlord.LayerGate, name) end
     return row, key
 end
 

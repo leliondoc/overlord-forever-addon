@@ -208,6 +208,15 @@ do
     assert(select(3, Defense._Peek()).back.heardAt == firstSaid, "a late copy dated the last report from its arrival")
     Overlord.Sync.WordSaidAt = nil
     assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate"), "a report of a group mate was not heard")
+    -- 2026-12-21: an "s" after the layer: he sees the capturer (LayerGate). Without it, nothing.
+    do
+        local heard = {}
+        Overlord.LayerGate = { HearWitness = function(_, place, enemy, name) heard[#heard + 1] = place .. "|" .. enemy .. "|" .. name end }
+        assert(Defense:OnReport("back:wdef2:Hugo Sky:4:7", "Ally Mate") and #heard == 0, "a defender who sees nobody passes for a witness")
+        assert(Defense:OnReport("back:wdef2:Hugo Sky:4:482100137s", "Ally Mate"), "a report with the sight mark was refused")
+        assert(heard[1] == "z.back|Hugo Sky|Ally Mate", "the witness of a report was lost: " .. tostring(heard[1]))
+        Overlord.LayerGate = nil
+    end
     -- 2.9.0: on a redrawn front the report carries the front's mark, and one without ours is another map's.
     Overlord.FrontLayoutOf = function() return 2 end
     local markOf = Overlord.Sync.GetFrontMark

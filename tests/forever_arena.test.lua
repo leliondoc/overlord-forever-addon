@@ -711,7 +711,7 @@ assert(#lines == 4, "an arena change was told to a guild not concerned")
 local function read(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
 assert(read("Overlord.toc"):find("\nArena%.lua\r?\n"), "Arena.lua is not loaded")
 local relay = read("SyncRelay.lua")
-assert(relay:find("GX GD GM AC AQ AL BC SQ SL\"", 1, true) and relay:find("GR CR AQ AL SQ SL\"", 1, true),
+assert(relay:find("GX GD GM AC AQ AL BC SQ SL LW\"", 1, true) and relay:find("GR CR AQ AL SQ SL\"", 1, true),
     "the relay does not carry the arena kinds (AQ/AL point to point)")
 assert(read("Sync.lua"):find('msgType == "AC" or msgType == "AQ" or msgType == "AL"', 1, true), "no dispatch to the arena")
 -- The guild lane never carries the arena (it would take the captures' rank and share there).

@@ -298,9 +298,9 @@ bob.refused = true
 links = horn(ann, bob)
 click(bob, linkOf(links, "j"))
 assert(last(bob):find("has not answered", 1, true), "a click with no effect and no word")
--- Nine lines heard: an assault line leaves before the horn; a site taken ends its link.
-for _ = 1, 8 do bob.CA:SiteLink("menethil", "Cat Rider") end
-assert(bob.CA:LatestCall(true) and #bob.CA.calls == 8, "the assaults pushed the horn out")
+-- More lines heard than are kept: an assault line leaves before the horn; a site taken ends its link.
+for _ = 1, 20 do bob.CA:SiteLink("menethil", "Cat Rider") end
+assert(bob.CA:LatestCall(true) and #bob.CA.calls == bob.CA.CALLS_MAX, "the assaults pushed the horn out")
 bob.site = { status = "captured" }
 assert(bob.CA:LatestCall().kind == "g", "an assault that is over can still be joined")
 

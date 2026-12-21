@@ -135,7 +135,7 @@ Overlord.InstanceSuspended = nil
 mm:RefreshMapModeButton()
 assert(btn.shown)
 
--- 7. A map addon put the map's close button in our corner (Leatrix Maps without the map
+-- 7. A map addon put the map's close button in our corner (no map
 -- border): the button sits just left of it, placed again when the map opens.
 OverlordDB.config.mapModeButtonPos = nil
 WorldMapFrameCloseButton = frame()
