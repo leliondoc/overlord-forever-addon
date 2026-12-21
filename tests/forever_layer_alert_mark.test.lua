@@ -349,6 +349,37 @@ do
     assert(cuts == 2 and effective == 2, "a capture alert prints a name as it was sent: " .. cuts .. " " .. effective)
 end
 
+-- 7b. 2026-12-21: the capture's line ends with "Join" (LayerGate, CallAnswer): an enemy's asks for an
+-- ally who sees him, an ally's asks him; none when we are proven on his layer. An ally's capture
+-- names him and his code.
+do
+    local links = {}
+    local e = zones.loch_algaz_post
+    Overlord.CallAnswer = { PlaceLink = function(_, place, name, enemy)
+        links[#links + 1] = place .. "|" .. name .. "|" .. tostring(enemy)
+        return " [Join]"
+    end }
+    L.SYNC_CAPTURED_FRIENDLY_BY = "%s has been captured by %s (%s)!"
+    e.owner, e.status, e.capturedTime = "Alliance", "captured", time() - 300
+    p.captureChatDedup, p.captureChatDedupTs, p.captureChatDedupTsCount = {}, {}, 0
+    shard.currentShardID = 482200555
+    p.NoteLineMark(e.id, "Enemy Nine", 482900137, "Enemy Nine", "BNET", Overlord.ServerNow())
+    capture(e.id, "Enemy Nine")
+    assert(messages[#messages]:find("Enemy Nine, layer #OL137) [Join]", 1, true) and links[#links] == "z.loch_algaz_post|Enemy Nine|true",
+        "an enemy's capture has no Join: " .. tostring(messages[#messages]))
+    assert(p.JoinTail("z", e.id, "Enemy Nine", true, 482200777) == "", "Join towards our own layer")
+    assert(p.JoinTail("z", e.id, "", true) == "" and p.JoinTail("z", e.id, nil, true) == "", "Join towards nobody")
+    -- (An ally's: on the front we stand on.)
+    local savedActive, savedFront = Overlord.InActiveFront, Overlord.Fronts.activeFrontId
+    Overlord.InActiveFront, Overlord.Fronts.activeFrontId = true, "loch_modan"
+    p.captureChatDedup, p.captureChatDedupTs, p.captureChatDedupTsCount = {}, {}, 0
+    p.NoteLineMark(e.id, "Robert Stone", 482900042, "Robert Stone", "BNET", Overlord.ServerNow())
+    p.PrintCaptureChatOnce(e, "Alliance", "Robert Stone", time())
+    assert(messages[#messages]:find("captured by Alliance (Robert Stone, layer #OL42)! [Join]", 1, true)
+        and links[#links] == "z.loch_algaz_post|Robert Stone|false", "an ally's capture: " .. tostring(messages[#messages]))
+    Overlord.InActiveFront, Overlord.Fronts.activeFrontId, Overlord.CallAnswer = savedActive, savedFront, nil
+end
+
 -- 8. The wiring, read in the code: the relay hands the stamp over, an SH is dated by it, the SR
 -- answer of our own capture names its pinned code, no alert looks a mark up by name.
 local function read(path) local f = assert(io.open(path, "rb")); local text = f:read("*a"); f:close(); return text end
@@ -357,7 +388,7 @@ assert(relayLua:find('session = tostring(p.id or ""):match("^(.-)%-"), at = p.at
     "the relay context does not carry the packet's stamp and way")
 assert(syncLua:find("Overlord.Shard:SetPlayerShard(sender, shardID, own, self:WordSaidAt(channel))", 1, true), "an SH is not dated by when it was said")
 assert(syncLua:find("priv.NoteLineMark(zoneId, zsCapturerName, zsCapturerShard, sender, sourceChannel, ts,", 1, true), "a capture line does not note its mark")
-local _, printers = syncLua:gsub("AppendShardTagToPlayerName%(capturerName, priv%.AlertMarkFor%(zone, capturerName%), true%)", "")
+local _, printers = syncLua:gsub("local mark = [^\n]-priv%.AlertMarkFor%(zone, capturerName%)", "")
 assert(printers == 2, "capture alerts that print the mark of their line: " .. printers)
 assert(not syncLua:find("zone and zone.zsRelayCapturerShard, true", 1, true) and not syncLua:find("LearnCapturerShardFromZsSender", 1, true),
     "an alert still reads a mark that is wiped or looked up")

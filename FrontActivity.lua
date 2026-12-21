@@ -763,6 +763,9 @@ local function StoreReport(key, bracket, expiresAt, now, tell)
     local feed = sync and sync._leaderboardFeed
     if tell and feed and feed.noteBracket then pcall(feed.noteBracket) end
     -- 2.5.0: a big battle is also said in the chat (MaybeAnnounceFight, further down).
+    -- (LayerGate: from fewer kills on, the allies there make themselves known.)
+    local gate = Overlord.LayerGate
+    if gate and bracket >= gate.FIGHT_MIN then pcall(gate.NoteFight, gate, key) end
     if bracket >= (FA.FIGHT_ALERT_MIN or 100) and FA.MaybeAnnounceFight then
         pcall(FA.MaybeAnnounceFight, FA, key, bracket, now)
     end
@@ -1229,6 +1232,27 @@ function FA:ResetFightAlerts()
     fightAnnounced, fightAnnouncedCount = {}, 0
     fightLines = {}
 end
+-- The name of a battle's place: a front, or "#<map>" (nil: unknown here).
+function FA:FightLabel(key)
+    if type(key) ~= "string" then return nil end
+    local label
+    if IsWorldKey(key) then
+        label = worldNameByKey[key]
+        if type(label) ~= "string" and C_Map and C_Map.GetMapInfo then
+            local ok, info = pcall(C_Map.GetMapInfo, tonumber(key:sub(2)))
+            label = ok and type(info) == "table" and info.name or nil
+        end
+    else
+        local fronts = Overlord.Fronts
+        local front = fronts and fronts.GetFront and fronts:GetFront(key)
+        label = front and GetFrontActivityDisplayName(front) or nil
+    end
+    return type(label) == "string" and label ~= "" and label ~= "?" and label or nil
+end
+-- The battle a kill's place belongs to: the key its kills are counted under (RecordKills).
+function FA:FightKey(zoneRef)
+    return self:GetFrontIdFromZoneRef(zoneRef) or ResolveWorldKillKey(zoneRef)
+end
 function FA:MaybeAnnounceFight(key, bracket, now)
     bracket = tonumber(bracket) or 0
     if type(key) ~= "string" or bracket < self.FIGHT_ALERT_MIN then return false end
@@ -1245,19 +1269,8 @@ function FA:MaybeAnnounceFight(key, bracket, now)
     local cfg = OverlordDB and OverlordDB.config
     if cfg and cfg.fightAlerts == false then return false end
     if Overlord.InstanceSuspended or Overlord.WaitingForSync or (IsInInstance and IsInInstance()) then return false end
-    local label
-    if IsWorldKey(key) then
-        label = worldNameByKey[key]
-        if type(label) ~= "string" and C_Map and C_Map.GetMapInfo then
-            local ok, info = pcall(C_Map.GetMapInfo, tonumber(key:sub(2)))
-            label = ok and type(info) == "table" and info.name or nil
-        end
-    else
-        local fronts = Overlord.Fronts
-        local front = fronts and fronts.GetFront and fronts:GetFront(key)
-        label = front and GetFrontActivityDisplayName(front) or nil
-    end
-    if type(label) ~= "string" or label == "" or label == "?" or not Overlord.PrintNotification then return false end
+    local label = self:FightLabel(key)
+    if not label or not Overlord.PrintNotification then return false end
     -- The lines of the last hour, oldest first: over either limit, nothing is said (and nothing
     -- is remembered of this bracket: the fight is said once there is room, if it still runs).
     local recent, inWindow = {}, 0
@@ -1297,7 +1310,11 @@ function FA:MaybeAnnounceFight(key, bracket, now)
     fightLines[#fightLines + 1] = now
     local L = Overlord.L
     local text = (L and L.FIGHT_ALERT) or "Battle at %s: %d+ honorable kills in 5 min"
-    Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. string.format(text, label, step))
+    text = "|cFFFFD100[Overlord]|r " .. string.format(text, label, step)
+    local function say(line) Overlord:PrintNotification(line) end
+    -- (LayerGate: the layer an ally fights on there, and "Join".)
+    local gate = Overlord.LayerGate
+    if gate then gate:TellFight(key, text, say) else say(text) end
     return true
 end
 

@@ -1419,7 +1419,7 @@ local function ClampMapModeButtonShares(btn, container, fx, fy)
 end
 
 -- A map addon can move the map's own close button into the scroll area's top right corner
--- (Leatrix Maps without the map border puts it there at frame level 5000), right over our
+-- (one that hides the map border puts it there at frame level 5000), right over our
 -- corner: that button, when its centre sits within 60 units of the corner, inside the map.
 local function MapCornerTakenBy(container)
     local candidates = {

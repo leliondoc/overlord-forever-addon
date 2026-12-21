@@ -283,6 +283,95 @@ do
 end
 
 -- ---------------------------------------------------------------------------
+-- 1b. A group that starts is told in the chat, with a link that signs up
+-- ---------------------------------------------------------------------------
+do
+    reset()
+    local function lines(c) local n = 0 for _, t in ipairs(c.printed) do if t:find("is recruiting", 1, true) then n = n + 1 end end return n end
+    local alice, dora = newClient("Alice Smith", "Alliance"), newClient("Dora Hill", "Alliance")
+    local bob = newClient("Bob Stone", "Alliance")
+    local low = newClient("Low Reed", "Alliance", { level = 12 })
+    local off = newClient("Off Reed", "Alliance", { db = { config = { groupAlerts = false } } })
+    local busy = newClient("Busy Reed", "Alliance")
+    local horde = newClient("Gor Mash", "Horde")
+    busy.group = { size = 2, raid = false, leader = true, members = {} }
+    local shown = 0
+    bob.env.Overlord.GroupFinderUI = { Show = function() shown = shown + 1 end, IsShown = function() return shown > 0 end }
+    -- (Groups already there at the login: on the board, never in the chat.)
+    local old = {}
+    for i = 1, 20 do
+        old[i] = "Old" .. string.char(96 + i) .. " Lead"
+        for _, c in ipairs({ bob, busy }) do c.GF:OnListing("L:1:A:h:w::10:3:0:1:2:60:600", old[i]) end
+    end
+    advance(200)
+    assert(bob.GF.boardCount == 20 and lines(bob) == 0, "the groups of before the login were told")
+    assert(alice.GF:Publish(spec({ minLevel = 40 })))
+    advance(6)
+    assert(lines(bob) == 1, "a group that starts was told " .. lines(bob) .. " times")
+    local text = bob.printed[#bob.printed]
+    assert(text:find("Alice Smith is recruiting (1/40). Attack: Stromgarde (Arathi).", 1, true), "the line: " .. text)
+    assert(lines(alice) == 0 and lines(low) == 0 and lines(off) == 0 and lines(busy) == 0 and lines(horde) == 0,
+        "told to its own leader, or to a player who cannot join or wants none")
+    -- (Its re-sends say nothing more; a second group waits its turn, and is not lost.)
+    assert(dora.GF:Publish(spec({ target = "ash_outpost_east", intent = "d" })))
+    advance(280)
+    assert(lines(bob) == 1, "two lines within five minutes")
+    advance(30)
+    assert(lines(bob) == 2 and bob.printed[#bob.printed]:find("Dora Hill", 1, true), "the second group was lost")
+    -- The busy player leaves his group: a group that started minutes ago is told to him then.
+    busy.group = { size = 0, raid = false, leader = false, members = {} }
+    advance(6)
+    assert(lines(busy) == 1, "a player free again hears of no group")
+    advance(310)
+    assert(lines(busy) == 2, "the busy player: " .. lines(busy))
+    advance(2400)
+    assert(alice.GF.own and dora.GF.own, "fixture: the listings are gone")
+    assert(lines(bob) == 2, "a group was told again by its re-sends: " .. lines(bob))
+    assert(lines(busy) == 2, "the busy player: " .. lines(busy))
+    -- The link signs up, and the window shows the answer; a group gone is said.
+    assert(bob.GF:OnAnnounceLink(1) and shown == 1, "the link does not sign up")
+    deliver()
+    assert(bob.GF:GetApplyStatus(key(alice)) == "pending" and #alice.GF.pending == 1, "the sign-up did not reach the leader")
+    dora.GF:Unpublish("user"); advance(2); deliver()
+    assert(not bob.GF:OnAnnounceLink(2) and bob.printed[#bob.printed]:find("no longer recruiting", 1, true), "a group gone is not said")
+    assert(not bob.GF:OnAnnounceLink(99))
+    -- With the window open nothing is written: the group is on it.
+    local eve = newClient("Eve Lund", "Alliance")
+    advance(130)
+    assert(eve.GF:Publish(spec()))
+    local n = lines(bob)
+    advance(130)
+    assert(lines(bob) == n, "a line for a group the open window shows")
+    -- Passed on by somebody else: only a leader this client knows of; and by hand a listing may be a
+    -- quarter of an hour old when we first hear it.
+    reset()
+    local known = {}
+    local gus = newClient("Gus Reed", "Alliance")
+    gus.env.Overlord.Shard = { RunsOverlord = function(_, name) return known[name] or false end }
+    advance(gus.GF.ANNOUNCE_DEAF_HANDS + 10)
+    local function heard(name, hand)
+        gus.GF:OnListing("L:1:A:h:w::10:3:0:1:2:60:600", name)
+        local entry = gus.GF.board[gus.GF:SenderKey(name)]
+        entry.via, entry.firstHand = "hand", hand
+        return entry
+    end
+    heard("Madeup Name")
+    gus.GF:AnnounceNew(now)
+    assert(lines(gus) == 0, "a name nobody knows of was written in the chat")
+    known["Madeup Name"] = true
+    gus.GF:AnnounceNew(now)
+    assert(lines(gus) == 1, "a leader known since then")
+    advance(310)
+    heard("Real Lead", true)
+    gus.GF:AnnounceNew(now)
+    assert(lines(gus) == 2, "heard from the leader himself")
+    -- (The row expires and comes back: no new group.)
+    gus.GF:RemoveEntry(gus.GF:SenderKey("Real Lead")); advance(310); heard("Real Lead", true)
+    gus.GF:AnnounceNew(now)
+    assert(lines(gus) == 2, "a row that comes back is told as a new group")
+end
+
+-- ---------------------------------------------------------------------------
 -- 2. Cadence: 60 s alone, slower as the board grows, never critical
 -- ---------------------------------------------------------------------------
 do

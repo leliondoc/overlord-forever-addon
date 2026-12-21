@@ -114,6 +114,8 @@ local function Reason(key, arg)
     return text
 end
 
+GFUI.ReasonText = Reason
+
 local function Color(fontString, name, alpha)
     local c = P[name] or P.text
     fontString:SetTextColor(c[1], c[2], c[3], alpha or 1)

@@ -538,8 +538,13 @@ local function RememberShownPersisted(key, serverNow)
     OverlordDB.guildKillAlertSeen = seen
 end
 
-local function Show(text, ally)
-    Overlord:PrintNotification((ally and "|cFF00FF00[Overlord]|r " or "|cFFFF4444[Overlord]|r ") .. text)
+-- (LayerGate: the layer an ally fights on there, one of that guild first, and "Join".)
+local function Show(text, ally, zoneRef, guildName)
+    text = (ally and "|cFF00FF00[Overlord]|r " or "|cFFFF4444[Overlord]|r ") .. text
+    local function say(line) Overlord:PrintNotification(line) end
+    local gate, fa = Overlord.LayerGate, Overlord.FrontActivity
+    local key = gate and zoneRef and fa and fa.FightKey and not GKA._simulating and fa:FightKey(zoneRef)
+    if key then gate:TellFight(key, text, say, ally and guildName or nil) else say(text) end
 end
 
 -- Appele apres toutes les validations d'un K recu (Sync:OnReceiveKill) et pour nos
@@ -576,6 +581,9 @@ function GKA:OnLiveKill(playerName, faction, guildName, totalKills, zoneId, scor
         local sync = Overlord.Sync
         local feed = sync and sync._leaderboardFeed
         if feed and feed.noteZone then pcall(feed.noteZone, playerName, zoneId) end
+        -- (Who fights there, for "Join" on a battle's line.)
+        local gate = Overlord.LayerGate
+        if gate and not self._simulating then pcall(gate.NoteKill, gate, playerName, faction, zoneId) end
     end
     if delta <= 0 or not hasGuild then return end
 
@@ -601,6 +609,9 @@ function GKA:OnFedKill(playerName, totalKills, zoneRef, scoreEpoch)
     local delta = FightDelta(playerName:lower(), math.floor(total), scoreEpoch, Now(), nil)
     local fa = Overlord.FrontActivity
     if delta > 0 and fa and fa.RecordKills then pcall(fa.RecordKills, fa, zoneRef, delta) end
+    local gate, lb = Overlord.LayerGate, Overlord.Leaderboard
+    local info = gate and delta > 0 and lb and lb.playerInfo and lb.playerInfo[playerName]
+    if info then pcall(gate.NoteKill, gate, playerName, info.faction, zoneRef) end
 end
 
 function GKA:Evaluate(guild, now)
@@ -635,7 +646,7 @@ function GKA:Evaluate(guild, now)
         if enemyOn and not Recent(guild.localShownAt, now) then
             guild.localShownAt, guild.shownAt = now, now
             RememberShownPersisted(seenKey, ServerNow())
-            Show(self:BuildAlertText(guild.name, guild.faction, kills, members, zoneRef, shard))
+            Show(self:BuildAlertText(guild.name, guild.faction, kills, members, zoneRef, shard), nil, zoneRef)
         end
     elseif allyOn and not Recent(guild.shownAt, now, ALLY_ALERT_COOLDOWN)
         and not AlreadyShownPersisted(seenKey, ServerNow()) then
@@ -643,7 +654,7 @@ function GKA:Evaluate(guild, now)
         -- ou GW recu, le premier des deux).
         guild.localShownAt, guild.shownAt = now, now
         RememberShownPersisted(seenKey, ServerNow())
-        Show(self:BuildAlertText(guild.name, guild.faction, kills, members, zoneRef, shard, true), true)
+        Show(self:BuildAlertText(guild.name, guild.faction, kills, members, zoneRef, shard, true), true, zoneRef, guild.name)
     end
     -- L'envoi pour l'autre faction reste lie a l'alerte ennemie (comme avant).
     if not self._simulating and enemyOn then
@@ -787,7 +798,8 @@ function GKA:OnReceiveNetworkAlert(payload, sender, channel)
     networkShownAt[#networkShownAt + 1] = now
     guild.shownAt = now
     RememberShownPersisted(seenKey, serverNow)
-    Show(self:BuildAlertText(guildName, faction, kills, members, zoneRef ~= "" and zoneRef or nil, shard, ally), ally)
+    Show(self:BuildAlertText(guildName, faction, kills, members, zoneRef ~= "" and zoneRef or nil, shard, ally), ally,
+        zoneRef ~= "" and zoneRef or nil, guildName)
     return true
 end
 

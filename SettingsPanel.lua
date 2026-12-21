@@ -635,6 +635,33 @@ local ROWS = {
             OverlordDB.config = OverlordDB.config or {}
             OverlordDB.config.fightAlerts = value == true
         end },
+    -- A chat line for a PvP group that starts, with a link to sign up (GroupFinder:AnnounceNew).
+    { kind = "checkbox", var = "Overlord_GroupAlerts", label = "GROUP_ALERTS_LABEL",
+        fallback = "PvP group alerts", tooltip = "GROUP_ALERTS_TOOLTIP",
+        default = true,
+        get = function()
+            local cfg = OverlordDB and OverlordDB.config
+            return not (cfg ~= nil and cfg.groupAlerts == false)
+        end,
+        set = function(value)
+            if not OverlordDB then return end
+            OverlordDB.config = OverlordDB.config or {}
+            OverlordDB.config.groupAlerts = value == true
+        end },
+
+    -- An ally who wants our layer to reach a capture is invited without a click (CallAnswer:HelpsLayers).
+    { kind = "checkbox", var = "Overlord_JoinLayers", label = "JOIN_LAYERS_LABEL",
+        fallback = "Lend my layer", tooltip = "JOIN_LAYERS_TOOLTIP",
+        default = true,
+        get = function()
+            local cfg = OverlordDB and OverlordDB.config
+            return not (cfg ~= nil and cfg.joinLayers == false)
+        end,
+        set = function(value)
+            if not OverlordDB then return end
+            OverlordDB.config = OverlordDB.config or {}
+            OverlordDB.config.joinLayers = value == true
+        end },
 
     -- 2.5.0: the author's logo and the top ranks in front of what such a player says (RankProof).
     { kind = "checkbox", var = "Overlord_ChatBadges", label = "CHAT_BADGES_LABEL",

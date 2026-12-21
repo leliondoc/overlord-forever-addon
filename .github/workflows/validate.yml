@@ -192,6 +192,7 @@ jobs:
           lua5.1 tests/forever_lifetime_board.test.lua
           lua5.1 tests/forever_lifetime_window.test.lua
           lua5.1 tests/forever_call_answer.test.lua
+          lua5.1 tests/forever_layer_gate.test.lua
           lua5.1 tests/forever_redrawn_front.test.lua
           lua5.1 tests/forever_prereq_mismatch_rounds.test.lua
           lua5.1 tests/forever_za_page_headroom.test.lua

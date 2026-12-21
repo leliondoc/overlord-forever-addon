@@ -396,7 +396,7 @@ playerMap = 1421
 sync:OnReceiveMining("elemgorge:H", "Enemy Miner")
 assert(take("MINING") == 1, "The continent setting hid a mine of the continent")
 -- 2.7.0 (Layers OL): the mark written by the miner's client is shown by its code, in plain text
--- (nothing to click: no way to another layer is offered); a mark without a number shows nothing.
+-- (nothing to click on a mine's line); a mark without a number shows nothing.
 do
     minePriv.mineAlertLast = {}
     sync:OnReceiveMining("elemgorge:H:606846", "Enemy Miner")

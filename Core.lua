@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.9.2"
+Overlord.Version = "2.10.0"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -601,7 +601,8 @@ end
 --     mark seen meanwhile is only noted as our layer, and taken once the capture is over.
 --   * The mark is dropped on anything that may be a layer change (joining a group, a phase
 --     change, a loading screen, another front), and our peers are told at once (SH 0).
--- Nothing here moves a player to another layer, nor helps to.
+-- Nothing here moves a player to another layer. (Reaching the layer of a capture, by joining the
+-- group of somebody who is on it: LayerGate.lua and CallAnswer.lua, on the player's own click.)
 -- ============================================================
 Overlord.Shard = {
     currentShardID = nil,        -- our mark (nil: none yet)
@@ -627,6 +628,8 @@ Overlord.Shard = {
     sight = {},                  -- [player GUID] = { name, at, checkedAt }: players seen lately
     sightCount = 0,
     aliases = {},                -- [tag] = GetTime(): tags proven on our layer that lost to ours
+    greeted = {},                -- [player] = { at, tag, epoch }: allies in sight we told our mark
+    greetedCount = 0,
     layerEpoch = 0,              -- +1 at each sign of a layer change (ZoneControl, ZoneDefense)
 }
 
@@ -643,17 +646,23 @@ local MARK_BASE = 1000 -- mark = tag * MARK_BASE + number
 -- long after its player came into sight (a word sent before, still on its way, does not).
 -- FRESH: a mark heard longer ago is not merged with. CREATE_WAIT: before making a mark of
 -- our own, time to take one from a player in sight. HOP_QUIET: after joining a group, nothing
--- is believed (the game moves us a few seconds later). RELEASE_SEC: a numbered mark nobody
+-- is believed (the game moves us a few seconds later, or much later: SHARD_TRANSFER says when,
+-- and MOVE_QUIET lets the nameplates of the layer we left go). RELEASE_SEC: a numbered mark nobody
 -- confirmed for that long is dropped (its number goes back to the pool). BROADCAST_GAP:
 -- between two SH after changes. SAY_GAP: between two SH said because a player whose mark is
 -- not ours came into sight (never in a large event: the minute's SH does there).
 -- ALIAS_SEC: how long a tag proven on our layer under another mark stays "our layer".
 -- PIN_SEC: how long after a line of our own capture our mark cannot change.
+-- SEEN_AGAIN: a player not shown for that long is a new sighting, he may have changed layer meanwhile.
+-- GREET_*: telling our mark to an ally in sight (Greet): between two of them, to the same one again
+-- (MOVED: our mark changed since), after a refused whisper, and how long his answer is awaited.
 local MARK = {
     TAG_MIN = 100, TAG_MAX = 999999, NUMBER_MAX = 999,
     SIGHT_SEC = 25, RECHECK = 5, SIGHT_MAX = 96, FRESH = 90, GUARD = 6,
-    CREATE_WAIT = 6, HOP_QUIET = 10, RELEASE_SEC = 900,
+    CREATE_WAIT = 6, HOP_QUIET = 10, MOVE_QUIET = 2, RELEASE_SEC = 900,
     BROADCAST_GAP = 10, SAY_GAP = 20, PIN_SEC = 60, ALIAS_SEC = 180, ALIAS_MAX = 64, TICK = 5, GROUP_SCAN = 10, GONE_GAP = 5,
+    GREET_GAP = 5, GREET_GAP_LARGE = 20, GREET_AGAIN = 300, GREET_MOVED = 30, GREET_REFUSED = 60, GREET_ANSWER = 15, GREET_MAX = 200,
+    SEEN_NOW = 6, SEEN_BEFORE = 12, SEEN_AGAIN = 15,
     raid = {}, party = { "party1", "party2", "party3", "party4" },
 }
 for i = 1, 40 do MARK.raid[i] = "raid" .. i end
@@ -741,6 +750,7 @@ function Overlord.Shard:ClearSight(quiet)
     for k in pairs(self.sight) do self.sight[k] = nil end
     for k in pairs(self.aliases) do self.aliases[k] = nil end
     self.sightCount = 0
+    if Overlord.LayerGate then Overlord.LayerGate:ForgetMet() end
     self._markConfirmedAt, self._markBornAt, self._markDue, self._markSayAt = nil, nil, nil, nil
     self._markPinnedUntil = nil
     local now = GetTime()
@@ -904,6 +914,13 @@ local function ReadSeenPlayerGuid(unit)
     return guid
 end
 
+-- (Run in a pcall: the value may be protected.)
+local function IsEnemySide(unit)
+    local side = UnitFactionGroup(unit)
+    if side ~= "Alliance" and side ~= "Horde" then return nil end
+    return side ~= Overlord.PlayerFaction
+end
+
 -- (Named function: no closure per plate on every pass.)
 local function ReadPlateToken(plate)
     return plate.namePlateUnitToken
@@ -919,13 +936,18 @@ end
 
 -- A unit the game shows us (nameplate, target, mouseover, a group mate in range): if it is a
 -- player, it is on our layer. Its name is read once per player; its mark at most every RECHECK.
-function Overlord.Shard:NoteSeenUnit(unit, now)
+-- (appeared: his nameplate has just come up, so it had gone. Our own word to him waits from there
+-- (row.shown: Greet, SeesNow settled): we may just have changed layer, both of us, the game not
+-- having told us yet. What he says counts from row.since: nameplates blink all the time in a fight.)
+function Overlord.Shard:NoteSeenUnit(unit, now, appeared)
     now = now or GetTime()
     if now < (tonumber(self._markQuietUntil) or 0) then return false end
     local ok, guid = pcall(ReadSeenPlayerGuid, unit)
     if not ok or not guid then return false end
     local row = self.sight[guid]
     if row then
+        if now - row.at > MARK.SEEN_AGAIN then row.since, row.shown = now, now end
+        if appeared then row.shown = now end
         row.at = now
         if now - row.checkedAt < MARK.RECHECK then return true end
     else
@@ -940,9 +962,13 @@ function Overlord.Shard:NoteSeenUnit(unit, now)
         if not (sync and sync.CanonicalForeverNameFromUnit) then return false end
         local okName, name = pcall(sync.CanonicalForeverNameFromUnit, sync, unit)
         if not okName or type(name) ~= "string" or name == "" then return false end
-        row = { name = name, at = now, since = now, checkedAt = now }
+        -- (enemy: read once per sighting. LayerGate: who sees an enemy capturer is on his layer.)
+        local okSide, foe = pcall(IsEnemySide, unit)
+        row = { name = name, at = now, since = now, shown = now, checkedAt = now,
+            enemy = okSide and foe or nil, ally = okSide and foe == false or nil }
         self.sight[guid] = row
         self.sightCount = self.sightCount + 1
+        if row.enemy and Overlord.LayerGate then pcall(Overlord.LayerGate.Meet, Overlord.LayerGate, name) end
         -- An Overlord player we heard of comes into sight under another mark than ours (or
         -- none): ours is said a few seconds from now, when it counts for that player (GUARD);
         -- its own word, said the same way, then counts for us. One SH for all the players of
@@ -957,11 +983,138 @@ function Overlord.Shard:NoteSeenUnit(unit, now)
                 self._markSayAt = now + MARK.GUARD + 1
             end
         end
+        self:Greet(row, now)
         return true
     end
     row.checkedAt = now
+    if row.enemy and Overlord.LayerGate then pcall(Overlord.LayerGate.Meet, Overlord.LayerGate, row.name) end
     self:MeetPlayer(row, now)
+    self:Greet(row, now)
     return true
+end
+
+-- The players still in sight: a nameplate tells us once, when it appears, and two players who
+-- stand together for minutes must go on counting as in sight.
+function Overlord.Shard:LookAround(now)
+    self._sightScanAt = now
+    if C_NamePlate and C_NamePlate.GetNamePlates then
+        local ok, plates = pcall(C_NamePlate.GetNamePlates)
+        if ok and type(plates) == "table" then
+            for i = 1, #plates do
+                local readable, unit = pcall(ReadPlateToken, plates[i])
+                if readable and unit then self:NoteSeenUnit(unit, now) end
+            end
+        end
+    end
+    self:NoteSeenUnit("target", now)
+    -- Group mates in range: seen without a nameplate (friendly plates are often off).
+    if IsInGroup and IsInGroup() then
+        local raid = IsInRaid and IsInRaid()
+        local units = raid and MARK.raid or MARK.party
+        local count = raid and math.min(GetNumGroupMembers and GetNumGroupMembers() or 0, #units) or #units
+        for i = 1, count do self:NoteSeenUnit(units[i], now) end
+    end
+end
+
+-- 2026-12-21: one code sooner. A player in sight is on our layer, but his mark only came with his
+-- next SH, up to a minute later and hardly ever without the channel: most players had no number
+-- before a capture. We tell him ours at once, by one addon whisper (CallAnswer.lua, "M"): our game
+-- shows him to us, so he may take it without seeing us (friendly nameplates are often off). He
+-- answers ("N") only when his own mark is the one that stays.
+-- (GUARD, as for every mark: the nameplates of a new layer may show before the game says that we
+-- moved, and our mark would still be the old layer's. Twice GUARD: one who has just arrived hears
+-- no greeting for about ten seconds, and would not be told again for minutes.)
+-- To an ally who runs Overlord, never one whose mark is already ours; GREET_GAP apart.
+function Overlord.Shard:RunsOverlord(name)
+    if self:ResolveKnownShardPlayer(name, true) then return true end
+    local lb, directory = Overlord.Leaderboard, Overlord.ChannelDirectory
+    if lb and lb.kills and lb.kills[name] then return true end
+    return directory ~= nil and directory.Known ~= nil and directory:Known(name) and true or false
+end
+
+function Overlord.Shard:TellMark(word, name)
+    local CA = Overlord.CallAnswer
+    local mark = CoerceMark(self.currentShardID)
+    if not mark or not (CA and CA.Whisper) or self.localContextKey == "" then return false end
+    -- (Two players on this layer now: the mark has a number.)
+    mark = self:EnsureMarkNumber()
+    return CA:Whisper(name, word .. ":" .. string.format("%d", mark) .. ":" .. self.localContextKey, true)
+end
+
+function Overlord.Shard:Greet(row, now)
+    local mine = CoerceMark(self.currentShardID)
+    if not row.ally or not mine or now < (tonumber(self._greetAt) or 0) or now < row.shown + 2 * MARK.GUARD then return false end
+    local tag, held = MarkTag(mine), self.greeted[row.name]
+    if held and now - held.at < (held.tag == tag and MARK.GREET_AGAIN or MARK.GREET_MOVED) then return false end
+    local theirs = CoerceMark(self:GetKnownPlayerShard(row.name))
+    if (theirs and MarkTag(theirs) == tag) or not self:RunsOverlord(row.name) then return false end
+    local sync = Overlord.Sync
+    local large = sync and sync.IsLargeEvent and sync:IsLargeEvent()
+    self._greetAt = now + (large and MARK.GREET_GAP_LARGE or MARK.GREET_GAP)
+    if self.greetedCount >= MARK.GREET_MAX then self.greeted, self.greetedCount = {}, 0 end
+    if not self:TellMark("M", row.name) then
+        self._greetAt = now + MARK.GREET_REFUSED
+        return false
+    end
+    if not self.greeted[row.name] then self.greetedCount = self.greetedCount + 1 end
+    self.greeted[row.name] = { at = now, tag = tag, epoch = self.layerEpoch }
+    return true
+end
+
+-- An ally's whisper (CallAnswer): his game shows him our character now, or answers ours.
+-- place: his front or outpost, the same as ours or nothing is believed. Nor is anything for
+-- CREATE_WAIT seconds after whatever may have changed our layer (ClearSight): the whisper may have
+-- been on its way before. A greeting only from a player we know to run Overlord.
+function Overlord.Shard:HearGreeting(word, name, mark, place)
+    local theirs, now = CoerceMark(mark), GetTime()
+    if not theirs or theirs % MARK_BASE < 1 or not (Overlord.IsShardHelperActive and Overlord:IsShardHelperActive()) then return false end
+    -- (First: it may be what notices that our front has just changed.)
+    if not self:SyncLocalContext()
+        or now < math.max(tonumber(self._markQuietUntil) or 0, tonumber(self._markCreateAt) or 0)
+        or (word == "M" and not self:RunsOverlord(name))
+        or place ~= self.localContextKey then return false end
+    local held = self.greeted[name]
+    if word == "N" and not (held and now - held.at <= MARK.GREET_ANSWER and held.epoch == self.layerEpoch) then return false end
+    self:SetPlayerShard(name, theirs, true)
+    self:MeetMark(theirs, now)
+    if word == "M" and not self:SameLayer(theirs, self.currentShardID) and now >= (tonumber(self._greetAnswerAt) or 0) then
+        self._greetAnswerAt = now + 1
+        self:TellMark("N", name)
+    end
+    return true
+end
+
+-- An ally said at saidAt that he had this enemy on his screen, and his mark then (LayerGate LW). We
+-- had the same enemy on ours, from well before until now: one player is on one layer, so are we.
+-- (SEEN_BEFORE is longer than the age of what the ally may tell: SEEN_NOW.)
+function Overlord.Shard:RowInSight(name)
+    for _, row in pairs(self.sight) do if row.name == name then return row end end
+end
+
+-- settled: only if in sight for GUARD seconds, long enough to say our mark for that layer.
+function Overlord.Shard:SeesNow(name, settled)
+    local now = GetTime()
+    if now < (tonumber(self._markQuietUntil) or 0) then return nil end
+    self:LookAround(now)
+    local row = self:RowInSight(name)
+    return row ~= nil and now - row.at <= MARK.SEEN_NOW and (not settled or now >= row.shown + MARK.GUARD) and row or nil
+end
+
+-- (saidAt is a whole second of the ally's clock: two seconds of margin, looked at again once.)
+function Overlord.Shard:MeetBySight(name, mark, saidAt, again)
+    if not CoerceMark(mark) or not (Overlord.IsShardHelperActive and Overlord:IsShardHelperActive()) then return false end
+    local row, now = self:RowInSight(name), GetTime()
+    if not row or row.since + MARK.SEEN_BEFORE > saidAt then return false end
+    if now < saidAt + 2 then
+        if again or not (C_Timer and C_Timer.After) then return false end
+        C_Timer.After(saidAt + 3 - now, function()
+            if not Overlord.InstanceSuspended then Overlord.Shard:MeetBySight(name, mark, saidAt, true) end
+        end)
+        return false
+    end
+    row = self:SeesNow(name)
+    if not row or row.since + MARK.SEEN_BEFORE > saidAt or row.at < saidAt + 2 then return false end
+    return self:MeetMark(mark, now)
 end
 
 function Overlord.Shard:UpdateNow()
@@ -978,28 +1131,7 @@ function Overlord.Shard:UpdateNow()
     local now = GetTime()
     self.lastScanAttemptAt = now
     if now >= (tonumber(self._markQuietUntil) or 0) then
-        if now - (tonumber(self._sightScanAt) or -1e9) >= MARK.GROUP_SCAN then
-            self._sightScanAt = now
-            -- The players still in sight: a nameplate tells us once, when it appears, and two
-            -- players who stand together for minutes must go on counting as in sight.
-            if C_NamePlate and C_NamePlate.GetNamePlates then
-                local ok, plates = pcall(C_NamePlate.GetNamePlates)
-                if ok and type(plates) == "table" then
-                    for i = 1, #plates do
-                        local readable, unit = pcall(ReadPlateToken, plates[i])
-                        if readable and unit then self:NoteSeenUnit(unit, now) end
-                    end
-                end
-            end
-            self:NoteSeenUnit("target", now)
-            -- Group mates in range: seen without a nameplate (friendly plates are often off).
-            if IsInGroup and IsInGroup() then
-                local raid = IsInRaid and IsInRaid()
-                local units = raid and MARK.raid or MARK.party
-                local count = raid and math.min(GetNumGroupMembers and GetNumGroupMembers() or 0, #units) or #units
-                for i = 1, count do self:NoteSeenUnit(units[i], now) end
-            end
-        end
+        if now - (tonumber(self._sightScanAt) or -1e9) >= MARK.GROUP_SCAN then self:LookAround(now) end
         -- A player the game no longer shows is out of sight: seen again, it starts anew. (Marks
         -- are only read above, at the moment the game shows their player.)
         for guid, row in pairs(self.sight) do
@@ -1363,6 +1495,7 @@ function Overlord.Shard:RefreshLocalContext(contextKey, skipScan)
     self.lastScanAttemptAt = 0
     self.keepShardRequest = nil
     self:ClearSight()
+    if Overlord.LayerGate then Overlord.LayerGate:Moved() end
     if StopShardScanMaintenance then StopShardScanMaintenance() end
     if not skipScan and contextKey ~= "" and Overlord.IsShardHelperActive
         and Overlord:IsShardHelperActive() then
@@ -1404,6 +1537,7 @@ function Overlord.Shard:InvalidateLocalContext(zoneOnly)
     self.lastScanAttemptAt = 0
     self.keepShardRequest = nil
     self:ClearSight()
+    if Overlord.LayerGate then Overlord.LayerGate:Moved() end
     if StopShardScanMaintenance then StopShardScanMaintenance() end
 end
 
@@ -1637,10 +1771,21 @@ local function HandleShardPulseEvent(_, event, unit)
     if Overlord.InstanceSuspended then return end
     local shard = Overlord.Shard
     if event == "GROUP_JOINED" then
-        -- (The game moves the player who was invited, not the one who invites: during our own
-        -- capture, the leader of the new group keeps the code its alert named.)
-        if shard:IsMarkPinned() and UnitIsGroupLeader and UnitIsGroupLeader("player") then return end
+        -- (The game mostly moves the player who was invited, not the one who invites: during our own
+        -- capture, or with a player who came for our layer, the leader of the new group keeps his
+        -- code. Should the game move him all the same, SHARD_TRANSFER says so.)
+        local CA = Overlord.CallAnswer
+        if (shard:IsMarkPinned() or (CA and CA.guests and next(CA.guests))) and UnitIsGroupLeader and UnitIsGroupLeader("player") then return end
         shard:NoteHop(MARK.HOP_QUIET)
+        return
+    end
+    -- 2026-12-21: the move itself. Since November 2026 the game may move a player up to half an
+    -- hour after he joined a group (SHARD_TRANSFER_IMMINENT and its refresh button): the quiet of
+    -- GROUP_JOINED was long over by then, and the mark of the layer he left went on living on the
+    -- new one: one code on two layers, "(yours)" on a capture that was not.
+    if event == "SHARD_TRANSFER" then
+        shard:NoteHop(MARK.MOVE_QUIET)
+        shard:InvalidateLocalContext()
         return
     end
     if not (Overlord.IsShardHelperActive and Overlord:IsShardHelperActive()) then return end
@@ -1649,18 +1794,19 @@ local function HandleShardPulseEvent(_, event, unit)
     elseif event == "UPDATE_MOUSEOVER_UNIT" then
         unit = "mouseover"
     end
-    if unit then shard:NoteSeenUnit(unit) end
+    if unit then shard:NoteSeenUnit(unit, nil, event == "NAME_PLATE_UNIT_ADDED") end
     if not shardTickTimer then ArmShardTick() end
 end
 
 Overlord.Shard.PULSE_EVENTS = { "UPDATE_MOUSEOVER_UNIT", "PLAYER_TARGET_CHANGED", "NAME_PLATE_UNIT_ADDED",
-    "GROUP_JOINED" }
+    "GROUP_JOINED", "SHARD_TRANSFER" }
 -- 2.6.0: in an instance the pulse leaves the event stream (its handler returned at once there,
 -- after the game had called it for every nameplate and mouseover of a battleground).
 function Overlord.Shard:SetPulseEvents(on)
     if not shardPulseFrame then return end
     for _, event in ipairs(self.PULSE_EVENTS) do
-        if on then shardPulseFrame:RegisterEvent(event) else shardPulseFrame:UnregisterEvent(event) end
+        -- (pcall: an event the game does not know raises, and the ones after it would be lost.)
+        pcall(on and shardPulseFrame.RegisterEvent or shardPulseFrame.UnregisterEvent, shardPulseFrame, event)
     end
 end
 
@@ -2145,6 +2291,7 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.CaptorSpot and Overlord.CaptorSpot.OnInstanceResume then
         pcall(Overlord.CaptorSpot.OnInstanceResume, Overlord.CaptorSpot)
     end
+    if Overlord.LayerGate then pcall(Overlord.LayerGate.OnInstanceResume, Overlord.LayerGate) end
     -- Un loading survenu avant l'initialisation de Sync conserve le ZR au lieu de
     -- marquer la vague comme relachee sans transport. Le rejouer avant la rotation.
     if Overlord.FlushDeferredCaptureRelease then
@@ -2341,6 +2488,8 @@ function Overlord:SuspendForInstance()
     if self.CaptorSpot and self.CaptorSpot.OnInstanceSuspend then
         pcall(self.CaptorSpot.OnInstanceSuspend, self.CaptorSpot)
     end
+    -- Reaching a capture's layer: nothing listed, offered nor announced.
+    if self.LayerGate then pcall(self.LayerGate.OnInstanceSuspend, self.LayerGate) end
     if self.MostWanted and self.MostWanted.OnInstanceSuspend then
         pcall(self.MostWanted.OnInstanceSuspend, self.MostWanted)
     end

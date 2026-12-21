@@ -942,6 +942,11 @@ dir.GP_COVER_SEC, dir.GP_PER_MIN = 55, 4
 -- ARENA_REFUSAL_HOLD: after any refused whisper the arena whispers nothing for that long.
 dir.ARENA_SPARE_MAX, dir.ARENA_PER_MIN, dir.ARENA_COVER_SEC, dir.ARENA_FAN = 3, 2, 360, 3
 dir.ARENA_REFUSAL_HOLD = 60
+-- An ally who sees an enemy capturer (LayerGate LW): in the relay's queue the arena's last place, but
+-- on the member list the spare alone reached 3 players in 23 on whole clients. It takes the
+-- fights' fan from the bucket, but only above SIGHT_RESERVE: what our kill total needs to leave at
+-- once, and the fights. Its own minute: LW_PER_MIN passed on, LW_OWN_PER_MIN of our own.
+dir.LW_PER_MIN, dir.LW_OWN_PER_MIN, dir.SIGHT_RESERVE = 2, 3, 26
 -- Our own kill total (K) also goes to RAMPAGE_COLLECTORS guild mates (the same ones for the whole
 -- guild: the lowest hash of guild and name among the mates reached directly), inside the K fan.
 -- A rampage (GuildKillAlert) needs one client to hear five members of a guild; with the totals
@@ -1010,9 +1015,10 @@ function dir:KnowsZone(zoneId)
 end
 dir.FACT_SKEW = 900
 
--- The module behind a kind sent as the arena's: a capture of the pit, a city leader slain (2.9.0).
+-- The module behind a kind sent as the arena's: a capture of the pit, a city leader slain (2.9.0),
+-- an ally who sees an enemy capturer.
 function dir.ArenaModule(kind)
-    return kind == "AC" and addon.Arena or kind == "BC" and addon.CityBosses or nil
+    return kind == "AC" and addon.Arena or kind == "BC" and addon.CityBosses or kind == "LW" and addon.LayerGate or nil
 end
 
 -- What the chain does with a broadcast: "fact", "start" (a siege starting; zone, wave), "release"
@@ -1032,7 +1038,7 @@ local function chainShape(p)
     end
     if kind == "K" then return #p.path == 1 and "rank" or nil end
     -- Gurubashi Arena capture (Arena.lua AC): last of all (the bucket's spare, ARENA_PER_MIN).
-    if kind == "AC" or kind == "BC" then
+    if kind == "AC" or kind == "BC" or kind == "LW" then
         local arena = dir.ArenaModule(kind)
         return arena and arena.ChainKey and arena:ChainKey(payload) and "fact" or nil
     end
@@ -1435,7 +1441,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         key, window = addon.GuildKillAlert:ChainCoverKey(p.payload), self.GW_COVER_SEC
         if not key then return nil end
     end
-    local arena = p.kind == "AC" or p.kind == "BC"
+    local arena = p.kind == "AC" or p.kind == "BC" or p.kind == "LW"
     local arenaWaiting
     if arena then
         key, arenaWaiting = self.ArenaModule(p.kind):ChainKey(p.payload)
@@ -1752,7 +1758,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         end
     end
     local granted
-    local minuteKey = rampage and "gwMinute" or (arena and "acMinute") or "fkMinute"
+    local sight = p.kind == "LW"
+    local minuteKey = rampage and "gwMinute" or (sight and "lwMinute") or (arena and "acMinute") or "fkMinute"
     if fight then
         local fk = chain[minuteKey]
         if not fk or at - fk.at >= 60 then
@@ -1761,7 +1768,12 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         end
         -- (The minute cap is for the fights we pass on: our own front's fight always leaves,
         -- paced by Recent activity itself; before, a busy evening's forwards silenced it.)
-        if not own and fk.count >= (rampage and self.GW_PER_MIN or (arena and self.ARENA_PER_MIN) or self.FK_PER_MIN) then
+        if not own and not sight
+            and fk.count >= (rampage and self.GW_PER_MIN or (arena and self.ARENA_PER_MIN) or self.FK_PER_MIN) then
+            stats.chainCapped = stats.chainCapped + 1
+            return nil
+        end
+        if sight and ((own and (fk.own or 0) >= self.LW_OWN_PER_MIN) or (not own and fk.count >= self.LW_PER_MIN)) then
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
@@ -1778,9 +1790,10 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     local frags = math.max(1, tonumber(fragmentCount) or 1)
     -- Refill tokens once without spending yet (allows deferred commit on queue admission).
     takeTokens(0, 1)
-    local avail = (arena and (self:ArenaMayWhisper() and chain.arenaSpare or 0)) or (reserve and math.max(0, chain.tokens - reserve)) or chain.tokens
+    local avail = (sight and (self:SightMayWhisper() and chain.tokens - self.SIGHT_RESERVE or 0))
+        or (arena and (self:ArenaMayWhisper() and chain.arenaSpare or 0)) or (reserve and math.max(0, chain.tokens - reserve)) or chain.tokens
     granted = math.min(total, math.floor(avail / frags))
-    if arena then granted = math.min(granted, self.ARENA_FAN) end
+    if arena and not sight then granted = math.min(granted, self.ARENA_FAN) end
     if granted == 0 then
         chain.pendingIntake = nil
         stats.chainCapped = stats.chainCapped + 1
@@ -1813,11 +1826,14 @@ end
 
 -- (SyncRelay: an arena copy lost whole, none of its whispers sent.) row: the cover that copy wrote;
 -- a later copy's cover (another row) stays, and an earlier copy's cover it replaced comes back
--- unless that copy was lost too (dead). spent: the spare it took, given back.
-function dir:UncoverArena(key, row, spent)
+-- unless that copy was lost too (dead). spent: the spare it took, given back (shared: it was paid
+-- with the bucket's own tokens, LW).
+function dir:UncoverArena(key, row, spent, shared)
     local chain = self.chain
     spent = tonumber(spent)
-    if spent and spent > 0 then
+    if spent and spent > 0 and shared then
+        chain.tokens = math.min(self.CHAIN_BURST, chain.tokens + spent)
+    elseif spent and spent > 0 then
         chain.arenaSpare = math.min(self.ARENA_SPARE_MAX, (chain.arenaSpare or 0) + spent)
     end
     if type(key) ~= "string" or row == nil then return end
@@ -1852,6 +1868,14 @@ function dir:ArenaMayWhisper()
     return chain.tokens >= self.CHAIN_BURST and now() >= (chain.arenaHold or 0)
 end
 
+-- The same for who sees an enemy capturer (LW): above the tokens our kill total takes (RANK_RESERVE
+-- + RANK_FAN), so that it is never the one to wait.
+function dir:SightMayWhisper()
+    takeTokens(0, 1)
+    local chain = self.chain
+    return chain.tokens > self.SIGHT_RESERVE and now() >= (chain.arenaHold or 0)
+end
+
 -- (Sync SendAddonChecked: a whisper refused.) Everything waits for the bucket to refill, unless the
 -- refused whisper was the arena's: then the arena alone stops (its spare, ARENA_REFUSAL_HOLD) and
 -- the others' bucket stays as it was (their own refusal empties it if the server really throttles).
@@ -1870,13 +1894,16 @@ function dir:CommitChain(plan)
     local p, shape, own, at = plan.p, plan.shape, plan.own, plan.at
     local granted, frags, targets = plan.granted, plan.frags, plan.targets
     takeTokens(0, 1)
-    if self.ArenaModule(p.kind) then
+    if self.ArenaModule(p.kind) and p.kind ~= "LW" then
         chain.arenaSpare = math.max(0, (chain.arenaSpare or 0) - granted * frags)
     else
         chain.tokens = math.max(0, chain.tokens - granted * frags)
     end
     if plan.fight and not own and granted > 0 and chain[plan.minuteKey] then
-        chain[plan.minuteKey].count = chain[plan.minuteKey].count + 1
+        local minute = chain[plan.minuteKey]
+        minute.count = minute.count + 1
+    elseif own and p.kind == "LW" and granted > 0 and chain.lwMinute then
+        chain.lwMinute.own = (chain.lwMinute.own or 0) + 1
     end
     if plan.beat and not own and granted > 0 and chain.gpMinute then
         chain.gpMinute.count = chain.gpMinute.count + 1

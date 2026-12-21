@@ -1451,6 +1451,17 @@ do
         return slot
     end
 end
+Overlord.Sync._OpMarkSlot = OpMarkSlot
+
+-- "Join" on an enemy assault: an ally who sees the assailant is asked (LayerGate, CallAnswer).
+local function OutpostJoinTail(st, siteKey)
+    local sync = Overlord.Sync
+    local priv = sync and sync.GetPriv and sync:GetPriv()
+    local who = st and NormalizeOpCapturerName(st.opRelayCapturerName or st.opOfficialCapturerName)
+    local shown = type(who) == "string" and sync.CanonicalForeverName and sync:CanonicalForeverName(who) or nil
+    if not shown or type(siteKey) ~= "string" or not (priv and priv.JoinTail) then return "" end
+    return priv.JoinTail("o", siteKey, shown, true, sync:CaptureMarkFor("o", siteKey, shown))
+end
 
 -- 2.5.0: who is capturing a keep or an outpost and on which layer, when both are known:
 -- " (Name, layer #OL37)". 2026-12-07 (KuYaMafY: a guild rode to its Tanaris keep, the assailants
@@ -1534,14 +1545,15 @@ local function TryPrintOutpostDefenderAlert(siteKey, stBefore, stAfter)
     if not isOwnGuild then
         if L.OUTPOST_ALLIED_UNDER_ATTACK then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. L.OUTPOST_ALLIED_UNDER_ATTACK,
-                whereLabel, heldGuild, facLabel) .. OutpostCapturerTail(stAfter, siteKey))
+                whereLabel, heldGuild, facLabel) .. OutpostCapturerTail(stAfter, siteKey) .. OutpostJoinTail(stAfter, siteKey))
         end
     else
         local generic = string.format(L.OUTPOST_DEFENDER_UNDER_ATTACK, whereLabel, facLabel)
         local text = (rGuild ~= "" and L.OUTPOST_DEFENDER_UNDER_ATTACK_BY)
             and string.format(L.OUTPOST_DEFENDER_UNDER_ATTACK_BY, whereLabel, rGuild, facLabel)
             or generic
-        Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. text .. OutpostCapturerTail(stAfter, siteKey))
+        Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. Overlord:EnemyFactionChatIcon() .. text .. OutpostCapturerTail(stAfter, siteKey)
+            .. OutpostJoinTail(stAfter, siteKey))
         -- Mid-screen: only an assault our map adopted, and never the guild name the
         -- network sent (site and faction only).
         if not localOnlyAlert then Overlord.Sync:WarnOwnSiteAttacked(siteKey, generic) end
@@ -1641,10 +1653,10 @@ local function TryPrintOutpostAssaultAlert(siteKey, stBefore, stAfter)
     else
         if holder and L.OUTPOST_ENEMY_ASSAULT_VS then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. L.OUTPOST_ENEMY_ASSAULT_VS,
-                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey))
+                whereLabel, attacker, holder) .. OutpostCapturerTail(stAfter, siteKey) .. OutpostJoinTail(stAfter, siteKey))
         elseif L.OUTPOST_ENEMY_ASSAULT then
             Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. L.OUTPOST_ENEMY_ASSAULT,
-                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey))
+                whereLabel, attacker) .. OutpostCapturerTail(stAfter, siteKey) .. OutpostJoinTail(stAfter, siteKey))
         end
     end
 end
@@ -1966,6 +1978,11 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
         end
     end
     local objective = Overlord.OutpostSites[siteKey]
+    -- (The captures of the moment, LayerGate.lua: a client that sees the assailant may say so.)
+    if status == "in_progress" and relayCapturer and relayCapturer ~= "" then
+        local gatePriv = self.GetPriv and self:GetPriv()
+        if gatePriv and gatePriv.NoteGate then gatePriv.NoteGate("o." .. siteKey, remoteFac, relayCapturer, false, remoteTs) end
+    end
     if status == "in_progress" and objective and objective.id and relayCapturer ~= ""
         and ownerSourceVerified and self.RecordCaptureCreditProgressEvidence then
         self:RecordCaptureCreditProgressEvidence(

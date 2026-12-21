@@ -8,12 +8,13 @@ local sync = addon.Sync
 local net = { peers = {}, stats = { sent = 0, received = 0, dropped = 0 } }
 addon.Relay = net
 local allowed = {}
-for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GW GE GP GX GD GM AC AQ AL BC SQ SL"):gmatch("%S+") do
+for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GW GE GP GX GD GM AC AQ AL BC SQ SL LW"):gmatch("%S+") do
     allowed[kind] = true
 end
 -- AC/AQ/AL: the Gurubashi Arena (Arena.lua), a capture broadcast and its point-to-point catch-up.
 -- BC/SQ/SL (2.9.0): city leaders slain (CityBosses.lua), and the catch-up it shares with the
 -- all-time board (SideBoards.lua). Everything said of the arena below holds for them (ARENA.kinds).
+-- LW: an ally whose game shows an enemy capturer (LayerGate.lua), sent as they are; own faction only.
 -- ZD (2.4.0: defenders a capturer cannot see, ZoneDefense.lua) is read and passed on only while
 -- ZoneDefense.HOLDS_CAPTURES is on: off, it means nothing, and nobody's relay pays for it. A relay
 -- before 2.4.0 neither reads nor passes it on.
@@ -272,11 +273,14 @@ end
 -- Its refusals, drops and expiries have their own counters (net.stats.arena*, the arena line of
 -- /ov network), never the relay's: a refusal by design does not turn the network light yellow.
 -- The arena's catch-up fills the gaps.
+-- (LW, who sees an enemy capturer, waits here like the arena, with two differences: its author may put
+-- it on the channel, and its member-list whispers are paid from the bucket itself, only while it is
+-- nearly full, SyncDirectory SIGHT_RESERVE.)
 -- (One table: the main chunk is at Lua 5.1's 200 locals.)
-local ARENA = { kinds = { AC = true, AQ = true, AL = true, BC = true, SQ = true, SL = true }, admitBelow = 8, queueMax = 4,
+local ARENA = { kinds = { AC = true, AQ = true, AL = true, LW = true, BC = true, SQ = true, SL = true }, admitBelow = 8, queueMax = 4,
     -- (2.9.0: among themselves: the arena, then the city leaders, then the boards' catch-up, whose long
-    -- pages hold two places at most and give one up to the others.)
-    side = { SQ = true, SL = true }, sideMax = 2,
+    -- pages hold two places at most and give one up to the others. LW with them: it goes last.)
+    side = { SQ = true, SL = true, LW = true }, sideMax = 2,
     bytes = 500, byteCap = 500, byteRate = 150 }
 local function isArena(p) return p ~= nil and ARENA.kinds[p.kind] == true end
 -- An arena copy lost on any path: its own counter, never the relay's (see above).
@@ -301,7 +305,7 @@ function ARENA.uncover(item)
     local dir = addon.ChannelDirectory
     -- (A refusal since its commit: the spare it took is not given back, see ARENA.epoch.)
     if dir and dir.UncoverArena then
-        dir:UncoverArena(p.chainCover, p.chainCoverRow, p.chainEpoch == ARENA.epoch() and p.chainSpent or nil)
+        dir:UncoverArena(p.chainCover, p.chainCoverRow, p.chainEpoch == ARENA.epoch() and p.chainSpent or nil, p.kind == "LW")
     end
     p.chainCover, p.chainCoverRow, p.chainSpent, p.chainEpoch = nil, nil, nil, nil
 end
@@ -327,11 +331,12 @@ ARENA.routed, ARENA.routedOrder, ARENA.ROUTED_SEC = {}, {}, 360
 local function notArena(p) return not isArena(p) end
 function ARENA.isFirst(p) return isArena(p) and not ARENA.side[p.kind] and p.kind ~= "BC" end
 function ARENA.isLeader(p) return p.kind == "BC" end
-function ARENA.sideCount()
+-- pagesOnly: without the witness lines (LW), which never take a page's place.
+function ARENA.sideCount(pagesOnly)
     local count = 0
     for i = bulkLane.head, #bulkLane.items do
         local item = bulkLane.items[i]
-        if item and ARENA.side[item.p.kind] then count = count + 1 end
+        if item and ARENA.side[item.p.kind] and not (pagesOnly and item.p.kind == "LW") then count = count + 1 end
     end
     return count
 end
@@ -523,20 +528,23 @@ end
 -- An arena packet (see isArena), started or not, whose next copy is not leaving right now:
 -- given up before anything else.
 local function waitingArenaIndex()
-    local first
+    local first, page
     for i = bulkLane.head, #bulkLane.items do
         local item = bulkLane.items[i]
         local task = item and item.tasks[item.index]
         if item and isArena(item.p) and not (task and task.sending) then
-            if ARENA.side[item.p.kind] then return i end
+            if item.p.kind == "LW" then return i end
+            if ARENA.side[item.p.kind] then page = page or i end
             first = first or i
         end
     end
-    return first
+    return page or first
 end
-local function dropWaitingArena(sideOnly)
+-- sideOnly: for a capture, a side packet; forPage: for a page, a witness line only.
+local function dropWaitingArena(sideOnly, forPage)
     local i = waitingArenaIndex()
-    if not i or (sideOnly and not ARENA.side[bulkLane.items[i].p.kind]) then return false end
+    if not i or (sideOnly and not ARENA.side[bulkLane.items[i].p.kind])
+        or (forPage and bulkLane.items[i].p.kind ~= "LW") then return false end
     local item = table.remove(bulkLane.items, i)
     dedup.abandon(item.tasks, item.index)
     ARENA.uncover(item)
@@ -2191,7 +2199,8 @@ local function tasksFor(p, wire)
         -- faction's bridges dropped it after spending budget and a channel slot.
         -- 2.0.1: map news (a small partial map, see Sync:QueueMapNews) tells our faction
         -- what the other one already knows: no copy goes back there.
-        local ownFactionOnly = p.kind == "FC" or net.IsMapNews(p)
+        -- LW names an ally who can be joined: nothing for the other faction.
+        local ownFactionOnly = p.kind == "FC" or p.kind == "LW" or net.IsMapNews(p)
         -- A capture (C, or ZS in progress / captured) is only ever accepted from its
         -- author: relayed for someone else, the side that made it already has it, and
         -- a copy sent back there over Battle.net only burnt the bridge's budget.
@@ -2358,7 +2367,7 @@ local function tasksFor(p, wire)
 end
 -- What an arena copy needs before it leaves (see ARENA): the relay's shared byte bucket full, its
 -- own bytes, and for a whisper a full member-list bucket. false: it waits; "drop": lost, nothing sent
--- (a member-list whisper paid before a refusal). Nothing of the others' is spent.
+-- (a member-list whisper paid before a refusal).
 function ARENA.gate(task)
     local at = GetTime()
     tokens = math.min(500, tokens + math.max(0, at - budgetAt) * 1000)
@@ -2371,7 +2380,10 @@ function ARENA.gate(task)
     if task.transport == "WHISPER" and dir and dir.ArenaMayWhisper then
         if task.chain then
             if task.arenaEpoch ~= ARENA.epoch() then return "drop" end
-            if not dir:ArenaMayWhisper() then return false end
+            if task.packetKind == "LW" then
+                -- (Paid at the commit, above the others' reserve.)
+                if GetTime() < (dir.chain.arenaHold or 0) then return false end
+            elseif not dir:ArenaMayWhisper() then return false end
         elseif not dir:TakeArenaSpare(1) then
             return false
         end
@@ -2524,8 +2536,8 @@ function net:Queue(p, immediate)
     if isArena(p) then
         local side = ARENA.side[p.kind]
         -- (The pages of the side boards waiting here never close the door to a capture.)
-        if queuedCount() - (side and 0 or ARENA.sideCount()) >= ARENA.admitBelow or (side and ARENA.sideCount() >= ARENA.sideMax)
-            or (queuedArenaCount() >= ARENA.queueMax and (side or not dropWaitingArena(true))) then
+        if queuedCount() - (side and 0 or ARENA.sideCount()) >= ARENA.admitBelow or (side and ARENA.sideCount(p.kind ~= "LW") >= ARENA.sideMax)
+            or (queuedArenaCount() >= ARENA.queueMax and (p.kind == "LW" or not dropWaitingArena(true, side))) then
             return rejectAdmission(p)
         end
     end
@@ -2983,7 +2995,7 @@ pump = function()
             if isArena(item.p) then
                 ARENA.lost(item.p, "arenaDropped")
                 -- (A page of the side boards goes to one player: a piece short, the rest is no use.)
-                if ARENA.side[item.p.kind] then item.index = #item.tasks + 1 end
+                if ARENA.side[item.p.kind] and item.p.kind ~= "LW" then item.index = #item.tasks + 1 end
             elseif task.retries <= 3 and ARENA.room(retryLane, item.p) then
                 retryLane.items[#retryLane.items + 1] = {
                     p = item.p, tasks = { task }, index = 1, protected = item.protected, queuedAt = item.queuedAt,
@@ -3556,10 +3568,12 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
             end
         end
         local routineBook, routineOrder, routineMax = routineForwarded, routineForwardedOrder, 250
-        if not routineKey and (p.kind == "AC" or p.kind == "BC") and p.target == "*" then
-            local ts, capturer = p.payload:match("^1:[^:]*:(%d+):[^:]*:([^:]*):")
+        if not routineKey and (p.kind == "AC" or p.kind == "BC" or p.kind == "LW") and p.target == "*" then
+            local ts, capturer, place = p.payload:match("^1:[^:]*:(%d+):[^:]*:([^:]*):([^:]*)")
             if ts then
                 routineKey, routineWindow = p.kind .. "|" .. ts .. "|" .. capturer:lower(), ARENA.ROUTED_SEC
+                -- (One witness may name two places within one second.)
+                if p.kind == "LW" then routineKey = routineKey .. "|" .. place end
                 routineBook, routineOrder, routineMax = ARENA.routed, ARENA.routedOrder, 64
                 p.arenaRouted = routineKey
             end
