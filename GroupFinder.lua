@@ -2384,7 +2384,7 @@ function GF:SignUp(key)
     local msg = string.format("J:%s:%s:%s:%s:%s:%d:%d", self.VERSION, faction, entry.intent,
         entry.kind, entry.target, self:PlayerClassIndex(), self:PlayerLevel())
     if not self:Whisper(entry.name, msg) then return false, "GF_ERR_SEND" end
-    if Overlord.LayerGate and Overlord.LayerGate.Unfollow then Overlord.LayerGate:Unfollow(key) end
+    if Overlord.LayerGate and Overlord.LayerGate.Unfollow then Overlord.LayerGate:Unfollow(key, entry.name) end
     local apply = { key = key, name = entry.name, at = GetTime(), sentAt = GetTime(), status = "sent", rev = entry.rev }
     self.apply = apply
     self:EnsureTicker()

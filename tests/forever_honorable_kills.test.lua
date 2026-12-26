@@ -428,4 +428,139 @@ Overlord.Combat:SetDebugKill(true)
 Overlord.Combat:SetDebugKill(false)
 assert(not registeredEvents.CHAT_MSG_COMBAT_HONOR_GAIN, "/debugkill off kept the honor gain line")
 print = realPrint
+
+-- 2.10.1: a victim of our own side (a free-for-all, the Gurubashi pit) gives nothing, if the game's
+-- counter rises for it; the kills of enemies around it all count.
+do
+    local own = Overlord.PlayerFaction
+    local foe = own == "Horde" and "Alliance" or "Horde"
+    local races = { [own] = own == "Horde" and "Orc" or "Human", [foe] = foe == "Horde" and "Orc" or "Human" }
+    GetPlayerInfoByGUID = function(guid)
+        local race = guid:find("MATE") and races[own] or guid:find("SKY") and "Skyborne" or guid:find("FOE") and races[foe] or nil
+        if not race then return nil end
+        return "Mage", "MAGE", race, race, 2, "Some One", ""
+    end
+    UnitTokenFromGUID = function(guid) return guid:find("SKYM") and "nameplate1" or guid:find("SKYF") and "nameplate2" or nil end
+    local realFaction = UnitFactionGroup
+    UnitFactionGroup = function(unit) return unit == "nameplate1" and own or unit == "nameplate2" and foe or realFaction(unit) end
+    local realKB, ownBlows, honors = Overlord.KillingBlows, 0, 0
+    Overlord.KillingBlows = { NoteOwnBlow = function() ownBlows = ownBlows + 1 end, ResetPairing = function() end,
+        NoteOwnHonorable = function(_, n) honors = honors + n end, Waiting = function() return 0 end }
+    local ffa = true
+    UnitIsPVPFreeForAll = function() return ffa end
+    honorableKills = 1000
+    Overlord.Combat:OnPVPKillsChanged("player")
+    advance(200)
+    local base
+    local function start() advance(30) base, ownBlows, honors = score(), 0, 0 end
+    local function blow(guid) Overlord.Combat:OnPartyKillEvent("Player-1-LOCAL", "Player-2-" .. guid) end
+    local function rise(n) honorableKills = honorableKills + (n or 1) Overlord.Combat:OnPVPKillsChanged("player") end
+    start() blow("MATE1") rise() advance(5)
+    assert(score() == base and ownBlows == 0 and honors == 0, "a kill of our own side counted")
+    start() rise() advance(0.5) blow("MATE2") advance(5)
+    assert(score() == base, "a kill of our own side told after the counter counted")
+    start() blow("FOE1") rise() advance(5)
+    assert(score() == base + 1 and ownBlows == 1 and honors == 1, "an enemy killed in the pit was lost")
+    start() blow("MATE3") blow("FOE2") rise() rise() advance(5)
+    assert(score() == base + 1, "one enemy and one of ours: " .. score() - base)
+    -- (The game counts no kill of our side: the enemy's still does.)
+    start() blow("MATE4") blow("FOE3") rise() advance(5)
+    assert(score() == base + 1, "an enemy's kill paid for one of ours the game never counted")
+    -- (An enemy already counted explains nothing any more.)
+    start() blow("FOE4") rise() advance(2) blow("MATE5") rise() advance(5)
+    assert(score() == base + 1, "an enemy killed before let one of ours count")
+    start() blow("MATE6") advance(7) rise() advance(5)
+    assert(score() == base + 1, "a blow too old took an honorable kill away")
+    start() rise(3) advance(5)
+    assert(score() == base + 3, "honorable kills nobody's blow explains were lost")
+    -- Skyborne play on both sides: the character on screen tells; unknown: counted as before.
+    start() blow("SKYM1") rise() advance(5)
+    assert(score() == base, "a Skyborne of our side counted")
+    start() blow("SKYF1") blow("SKYX1") rise(2) advance(5)
+    assert(score() == base + 2, "a Skyborne enemy or unknown was lost")
+    -- Outside a free-for-all: at once, as before.
+    ffa = false
+    start() blow("FOE5") rise()
+    assert(score() == base + 1, "an ordinary honorable kill waits")
+    -- A mate's blow in the group counts for the filter too, and an instance forgets everything.
+    ffa = true
+    start() Overlord.Combat:OnPartyKillEvent("Player-9-MATEKILLER", "Player-2-MATE7") rise() advance(5)
+    assert(score() == base, "a raid mate's kill of our own side counted for us")
+    start() rise(2)
+    assert(Overlord.Combat:HeldHonor() == 2 and score() == base, "held")
+    Overlord.Combat:Suspend()
+    assert(Overlord.Combat:HeldHonor() == 0, "an instance keeps honorable kills held")
+    advance(5) Overlord.Combat:Resume() advance(130)
+    ffa = false
+    Overlord.KillingBlows, UnitFactionGroup = realKB, realFaction
+    GetPlayerInfoByGUID, UnitTokenFromGUID, UnitIsPVPFreeForAll = nil, nil, nil
+end
+
+-- 2.10.1, its audit: a pet's blow, a hidden victim, two rises in one hold, nothing outside a
+-- free-for-all, a counter that ignores our own side, a /reload during the hold.
+do
+    local own = Overlord.PlayerFaction
+    local mate, foe = own == "Horde" and "Orc" or "Human", own == "Horde" and "Human" or "Orc"
+    GetPlayerInfoByGUID = function(guid)
+        local race = guid:find("MATE") and mate or guid:find("FOE") and foe or nil
+        if race then return "x", "MAGE", "local", race, 2, "Some One", "" end
+    end
+    local realKB, honorAt, credited, blowsSeen = Overlord.KillingBlows, nil, 0, 0
+    Overlord.KillingBlows = { NoteOwnBlow = function() blowsSeen = blowsSeen + 1 end, ResetPairing = function() end, Waiting = function() return 0 end,
+        NoteOwnHonorable = function(_, _, at) honorAt = at end, CreditOwn = function(_, n) credited = credited + n end }
+    local ffa = true
+    UnitIsPVPFreeForAll = function() return ffa end
+    honorableKills = honorableKills + 100
+    Overlord.Combat:OnPVPKillsChanged("player")
+    advance(200)
+    local base
+    local function start() advance(30) base = score() end
+    local function blow(guid, from) Overlord.Combat:OnPartyKillEvent(from or "Player-1-LOCAL", guid) end
+    local function rise(n) honorableKills = honorableKills + (n or 1) Overlord.Combat:OnPVPKillsChanged("player") end
+    start() blow("Player-2-MATE1", "Pet-0-1") rise() advance(5)
+    assert(score() == base, "a pet's kill of our own side counted")
+    start() blow("Player-2-MATE2") blow("Player-2-FOE1", "Pet-0-1") rise() advance(5)
+    assert(score() == base + 1, "an enemy killed by a pet paid for one of ours")
+    local realAccess = canaccessvalue
+    canaccessvalue = function(v) return v ~= "SECRET" end
+    start() blow("Player-2-MATE3") blow("SECRET", "Player-9-FAR") rise() advance(5)
+    assert(score() == base + 1, "a hidden victim paid for one of ours")
+    canaccessvalue = realAccess
+    start() local at = GetTime() rise() advance(1) rise() advance(5)
+    assert(score() == base + 2, "a second rise in the same hold was lost")
+    assert(honorAt == at, "a held honorable kill lost its time")
+    start() blow("Player-2-MATE4") advance(4) rise() advance(5)
+    assert(score() == base + 1, "a counter that ignores our own side cost a later kill")
+    start() blow("Player-2-MATE8") rise() advance(1.6) rise() advance(5)
+    assert(score() == base + 1, "one blow took two honorable kills away")
+    -- Outside a free-for-all: a mate under mind control, a raid mate in the pit. Nothing taken away.
+    ffa, blowsSeen = false, 0
+    start() blow("Player-2-MATE5") blow("Player-2-MATE6", "Player-9-FAR") rise()
+    assert(score() == base + 1, "a kill outside a free-for-all was taken away")
+    advance(5)
+    assert(blowsSeen == 1, "a killing blow outside a free-for-all was dropped")
+    -- A /reload during the hold: what will count is counted after it, our own side is not.
+    ffa = true
+    GetPVPLifetimeStats = function() return honorableKills end
+    honorableKills = honorableKills + 5000
+    Overlord.Combat:Initialize()
+    advance(200)
+    start() blow("Player-2-MATE7") rise(3)
+    assert(Overlord.Combat:HeldHonor() == 2, "held: " .. Overlord.Combat:HeldHonor())
+    Overlord.Combat:SaveReloadBaseline()
+    local saved = OverlordDB.reloadKills
+    assert(saved and saved.held == 2 and saved.total == honorableKills, "a hold is not saved")
+    Overlord.Combat:NoteReloadBaseline()
+    assert(Overlord.Combat._reloadBaseline.total == honorableKills - 2, "the kills held are lost by a /reload")
+    Overlord.Combat._reloadBaseline, OverlordDB.reloadKills = nil, nil
+    advance(5)
+    start() rise(2)
+    Overlord.Combat:Suspend()
+    advance(5)
+    assert(score() == base, "kills held came back in an instance")
+    Overlord.Combat:Resume() advance(130)
+    ffa = false
+    Overlord.KillingBlows = realKB
+    GetPlayerInfoByGUID, UnitIsPVPFreeForAll, GetPVPLifetimeStats = nil, nil, nil
+end
 print("Forever HK: exact Blizzard deltas, all roles, no KB/death/x2 additions, batching, counters, instances, optional chat line and killing blow inputs OK")

@@ -392,6 +392,9 @@ function Gate:NoteKill(name, faction, zoneRef)
     end
     table.insert(list, 1, { key = name:lower(), name = name, at = now })
     list[self.FIGHTERS_MAX + 1] = nil
+    -- (A click waits for somebody who fights there: a member of a raid only shows by his kills.)
+    local CA = Overlord.CallAnswer
+    if CA and CA.wish then pcall(CA.OnWitness, CA, "b." .. key) end
 end
 
 -- Who to ask for that battle: an ally who said he is there, the same guild's first, else one whose
@@ -631,26 +634,46 @@ end
 -- Several players may be asked in a row: each keeps what he was asked for, and only the one whose
 -- group is joined counts. A guild mate whose horn was answered is a group we chose, whatever else
 -- was clicked around it.
-function Gate:Follow(name, key, leave, enemyKey, place)
+-- via: named to us by the ally we asked (he passed our request on): his group, only with that ally in it.
+function Gate:Follow(name, key, leave, enemyKey, place, via)
     local now, follow = GetTime(), self.follow
     if not follow or follow.joined or now - follow.at > self.ASKED_SEC then
-        follow = { names = {} }
+        local names, CA = {}, Overlord.CallAnswer
+        -- (A request passed on waits as long as its line does.)
+        for id, asked in pairs(follow and not follow.joined and follow.names or {}) do
+            if asked.via and now - asked.at < CA.CALL_SEC then names[id] = asked end
+        end
+        -- (Signed up to a PvP group already: his group first, whoever of it is asked now.)
+        local apply = Overlord.GroupFinder and Overlord.GroupFinder.apply
+        if apply and apply.key and CA and CA.SigningUp and CA:SigningUp() then
+            names[apply.key] = { name = apply.name or apply.key, key = apply.key, leave = false, signed = true, at = now }
+        end
+        follow = { names = names }
         self.follow = follow
     end
     follow.at, follow.last = now, name
     if not key then return end
     -- (Signed up to that player's PvP group as well: a group he chose.)
     local CA = Overlord.CallAnswer
-    if CA and CA.SigningUp and CA:SigningUp(key) then leave = false end
+    local signing = CA and CA.SigningUp and CA:SigningUp(key)
+    if signing then leave = false end
+    -- (Sign-ups that came to nothing.)
+    for id, row in pairs(follow.names) do
+        if row.signed and not (CA and CA.SigningUp and CA:SigningUp(id)) then follow.names[id] = nil end
+    end
     local asked = follow.names[key]
-    follow.names[key] = { name = name, key = key, enemy = enemyKey, place = place,
-        leave = leave == true and (asked == nil or asked.leave) }
+    if asked and not asked.via then via = nil end
+    follow.names[key] = { name = name, key = key, enemy = enemyKey, place = place, via = via, at = now,
+        signed = signing or nil, leave = leave == true and (asked == nil or asked.leave) }
 end
 
--- He signs up to that player's PvP group (GroupFinder): from now on a group he chose.
-function Gate:Unfollow(key)
+-- He signs up to that player's PvP group (GroupFinder): from now on a group he chose, whoever else
+-- in it was asked for a layer.
+function Gate:Unfollow(key, name)
     local follow = self.follow
-    if follow and not follow.joined and key then follow.names[key] = nil end
+    if follow and not follow.joined and key then
+        follow.names[key] = { name = name or key, key = key, leave = false, signed = true, at = GetTime() }
+    end
 end
 
 function Gate:EndFollow()
@@ -685,6 +708,8 @@ function Gate:NoteInvite(name, otherLayer)
     follow.inviter = key
     local asked = follow.names[key]
     if not asked then return false end
+    -- (Our request waits for his click as long as his line does: his answer, however late.)
+    if asked.via and GetTime() - asked.at < Overlord.CallAnswer.CALL_SEC then follow.at = GetTime() end
     -- (From far away the answer says nothing of the place we are going to.)
     if type(otherLayer) == "boolean" then asked.same = not otherLayer and self:AtPlace(asked.place) end
     return true
@@ -699,6 +724,8 @@ local function IsMember(name)
     return sync ~= nil and sync.IsGroupMember ~= nil and sync:IsGroupMember(name)
 end
 
+local function IsHost(asked) return IsMember(asked.name) and (asked.via == nil or IsMember(asked.via)) end
+
 -- Whose group we are in, among those we asked, found once: the one who invited us, else one of them
 -- who is in it (his leader may have invited for him). Nil in a group of somebody else.
 function Gate:Host(follow)
@@ -706,11 +733,11 @@ function Gate:Host(follow)
     -- (We lead: that ally came to us.)
     if Overlord.GroupFinder:IsLeader() then return nil end
     local host = follow.inviter and follow.names[follow.inviter]
-    if host and not IsMember(host.name) then host = nil end
+    if host and not IsHost(host) then host = nil end
     -- (One of them whose group we chose is in it: his group first, whoever invited.)
     if not host or host.leave then
         for _, asked in pairs(follow.names) do
-            if (not host or not asked.leave) and IsMember(asked.name) then host = asked end
+            if (not host or not asked.leave) and IsHost(asked) then host = asked end
         end
     end
     follow.host = host
@@ -733,7 +760,8 @@ function Gate:IsPasser(name)
     if not follow then return false end
     local host = self:Host(follow)
     if host then return host.leave and IsMember(canon) end
-    return follow.names[key] ~= nil and follow.names[key].leave
+    local asked = follow.names[key]
+    return asked ~= nil and asked.leave and not asked.via
 end
 
 function Gate:FollowName(follow)
@@ -750,6 +778,7 @@ function Gate:LeaveHost(follow, text)
     if not Overlord.GroupFinder:IsGrouped() then self:EndFollow() return false end
     follow.leaving = true
     self.leftAt, self.leftKey = follow.moved and GetTime() or nil, host.key
+    self.leftVia = host.via and KeyOf(host.via) or nil
     Tell(text and string.format(text, host.name))
     pcall(leave, LE_PARTY_CATEGORY_HOME)
     -- (Refused by the game, in a fight for one: again, for five minutes.)
@@ -906,7 +935,10 @@ function Gate:OnEvent(event, category)
         if not group and self.leftAt and GetTime() - self.leftAt <= self.BACK_SEC then
             Tell(L.GATE_BACK)
             local CA = Overlord.CallAnswer
-            if CA and CA.AskAgain then CA:AskAgain(self.leftKey) end
+            if CA and CA.AskAgain then
+                CA:AskAgain(self.leftKey)
+                if self.leftVia then CA:AskAgain(self.leftVia) end
+            end
         end
         self.leftAt = nil
         -- (Between the click and the group, the request goes on.)
