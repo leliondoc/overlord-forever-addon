@@ -1,7 +1,8 @@
 -- CombatTracker.lua - Detection des kills ennemis et des morts du joueur
 -- WoW 12.0 (Midnight) : COMBAT_LOG_EVENT_UNFILTERED supprime pour les addons.
 -- Detection multi-source :
---   1) PARTY_KILL : preuve nommee pour contrats et activite, jamais un score VH
+--   1) PARTY_KILL : preuve nommee pour contrats et activite, jamais un score VH (en melee generale,
+--      une victime de notre faction en retire une)
 --   2) PLAYER_PVP_KILLS_CHANGED : seul compteur de victoires honorables Blizzard
 --   3) CHAT_MSG_COMBAT_HONOR_GAIN : diagnostic localise, jamais une attribution
 --   4) PLAYER_DEAD : activite de front, sans attribuer de score a une cible supposee
@@ -425,6 +426,8 @@ function Overlord.Combat:SaveReloadBaseline()
     local total = honorableKillCounterSource == "lifetime" and previousSessionHonorableKills
     OverlordDB.reloadKills = name and name ~= "" and total and total > 0
         and { name = name, total = total, at = GetServerTime and GetServerTime() or time(),
+            -- (Held in a free-for-all, not counted yet: counted after the /reload.)
+            held = self:HeldHonor(),
             blows = math.max(previousKillingBlows, GetKillingBlows()),
             waiting = Overlord.KillingBlows and Overlord.KillingBlows.Waiting and Overlord.KillingBlows:Waiting() or 0 } or nil
 end
@@ -437,7 +440,7 @@ function Overlord.Combat:NoteReloadBaseline()
     if not total or total <= 0 or age < 0 or age > self.RELOAD_SEC then return end
     local current, source = GetSessionHonorableKills()
     if source ~= "lifetime" then return end
-    self._reloadBaseline = { name = saved.name, total = math.max(total, current or 0),
+    self._reloadBaseline = { name = saved.name, total = math.max(total, current or 0) - (tonumber(saved.held) or 0),
         blows = tonumber(saved.blows) or 0, waiting = tonumber(saved.waiting) or 0 }
 end
 
@@ -461,7 +464,11 @@ function Overlord.Combat:Initialize()
             if Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then return end
             Overlord.Combat:OnPVPKillsChanged("player")
             if blows > 0 and Overlord.KillingBlows and Overlord.KillingBlows.CreditOwn then
-                Overlord.KillingBlows:CreditOwn(blows)
+                -- (Never above our honorable kills: after those a free-for-all holds.)
+                if Overlord.Combat:HeldHonor() == 0 then return Overlord.KillingBlows:CreditOwn(blows) end
+                C_Timer.After(Overlord.Combat.OWN_SIDE_HOLD + 0.1, function()
+                    if not Overlord.InstanceSuspended then Overlord.KillingBlows:CreditOwn(blows) end
+                end)
             end
         end)
     end
@@ -814,6 +821,97 @@ function Overlord.Combat:OnHonorGain(message, _, _, _, playerName2)
     dbg("  victime observee sans attribution locale:", victimName)
 end
 
+-- A victim of our own side, in a free-for-all (the Gurubashi pit): no honorable kill for Overlord,
+-- whatever the game's counter says of it. The counter names nobody, so the group's blows tell: one on
+-- our side takes away the counter's next rise, within OWN_SIDE_SEC, unless a blow on an enemy explains
+-- that rise. There a rise waits OWN_SIDE_HOLD before it counts, the time for a blow told after it to
+-- arrive. Outside a free-for-all nothing of this runs: every rise counts at once.
+Overlord.Combat.OWN_SIDE_SEC = 3
+Overlord.Combat.ENEMY_BLOW_SEC = 6
+Overlord.Combat.OWN_SIDE_HOLD = 1.5
+local SIDE_BLOWS_MAX = 80
+local RACE_SIDE = {
+    Human = "Alliance", Dwarf = "Alliance", NightElf = "Alliance", Gnome = "Alliance",
+    Orc = "Horde", Scourge = "Horde", Undead = "Horde", Tauren = "Horde", Troll = "Horde",
+}
+local sideBlows = { own = {}, enemy = {} }
+local heldHonor = nil
+
+local function InFreeForAll()
+    if not UnitIsPVPFreeForAll then return false end
+    local ok, flagged = pcall(UnitIsPVPFreeForAll, "player")
+    if canaccessvalue and not canaccessvalue(flagged) then return false end
+    return ok and flagged == true
+end
+
+-- "own" only when the game says so; else "enemy" (a hidden name, a Skyborne out of sight: they play
+-- on both sides), so that the kill counts as before. Nil: not a player.
+local function VictimSide(guid)
+    if not guid then return "enemy" end
+    if type(guid) ~= "string" or not guid:match("^Player%-") then return nil end
+    local side
+    if GetPlayerInfoByGUID then
+        local ok, _, _, _, race = pcall(GetPlayerInfoByGUID, guid)
+        side = ok and RACE_SIDE[SafeAccessibleString(race) or ""] or nil
+    end
+    if not side and UnitTokenFromGUID then
+        local ok, unit = pcall(UnitTokenFromGUID, guid)
+        if ok and unit then side = SafeAccessibleString(UnitFactionGroup(unit)) end
+    end
+    return side ~= nil and side == Overlord.PlayerFaction and "own" or "enemy"
+end
+
+local function PruneBlows(queue, before)
+    while queue[1] and queue[1] < before do table.remove(queue, 1) end
+end
+
+local function NoteSideBlow(side, at)
+    local queue = sideBlows[side]
+    PruneBlows(queue, at - Overlord.Combat.ENEMY_BLOW_SEC)
+    if #queue >= SIDE_BLOWS_MAX then table.remove(queue, 1) end
+    queue[#queue + 1] = at
+end
+
+-- How many of these honorable kills, risen at `at`, are kills of our own side. used: the blows that
+-- explain them explain nothing else.
+local function OwnSideKills(count, at, used)
+    local own, enemy = sideBlows.own, sideBlows.enemy
+    PruneBlows(own, at - Overlord.Combat.OWN_SIDE_SEC)
+    PruneBlows(enemy, at - Overlord.Combat.ENEMY_BLOW_SEC)
+    local foes = math.min(count, #enemy)
+    local mates = math.min(count - foes, #own)
+    if used then
+        for _ = 1, foes do table.remove(enemy, 1) end
+        for _ = 1, mates do table.remove(own, 1) end
+    end
+    return mates
+end
+
+local function ReleaseHonor(held)
+    if heldHonor ~= held then return end
+    heldHonor = nil
+    local count = held.count - OwnSideKills(held.count, held.at, true)
+    dbg("free-for-all: VH", held.count, "comptees", count)
+    if count > 0 then Overlord.Combat:CreditHonorableKills(count, held.catchUp, held.at) end
+end
+
+-- Honorable kills held now that will count.
+function Overlord.Combat:HeldHonor()
+    return heldHonor and heldHonor.count - OwnSideKills(heldHonor.count, heldHonor.at) or 0
+end
+
+function Overlord.Combat:TakeHonorableKills(count, catchUp)
+    if heldHonor then
+        heldHonor.count, heldHonor.catchUp = heldHonor.count + count, heldHonor.catchUp or catchUp
+    elseif InFreeForAll() then
+        local held = { count = count, catchUp = catchUp, at = GetTime() }
+        heldHonor = held
+        C_Timer.After(self.OWN_SIDE_HOLD, function() ReleaseHonor(held) end)
+    else
+        self:CreditHonorableKills(count, catchUp)
+    end
+end
+
 -- PARTY_KILL : backup, fire quand un membre du groupe/raid fait le killing blow.
 -- En 12.0 les args peuvent etre (attackerGUID, targetGUID) OU le format legacy (unitTarget).
 -- On gere les deux cas pour robustesse.
@@ -824,6 +922,9 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
     local eventAt = GetTime()
 
     dbg("PARTY_KILL event fired")
+    -- (Whoever dealt it, a pet too: PARTY_KILL only tells our group's blows.)
+    local side = arg2 ~= nil and InFreeForAll() and VictimSide(SafeGUID(arg2)) or nil
+    if side then NoteSideBlow(side, eventAt) end
 
     -- Detection du format : si arg1 ressemble a un GUID ("Player-xxx"), nouveau format
     -- Sinon c'est un unit token ("target", "nameplate3") ou nil = ancien format
@@ -935,6 +1036,12 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
         end
     end
 
+    -- (A victim of our own side, in a free-for-all: no killing blow, no bounty, nothing of a war.)
+    if side == "own" then
+        dbg("  victime de notre faction, ignoree")
+        return
+    end
+
     dbg("  isOurKill:", tostring(isOurKill), "killerName:", tostring(killerName))
 
     if not isOurKill then return end
@@ -956,8 +1063,8 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
 end
 
 -- Une augmentation du compteur VH officiel vaut exactement autant de credits.
--- Aucun bonus x2 ni credit de coup fatal ne modifie ce total.
-function Overlord.Combat:CreditHonorableKills(count, catchUp)
+-- Aucun bonus x2 ni credit de coup fatal ne modifie ce total. riseAt : heure de la hausse, si elle a attendu.
+function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
     count = math.floor(tonumber(count) or 0)
     if count <= 0
         or not IsKillScoringActive() or not Overlord.Leaderboard then return 0 end
@@ -987,7 +1094,7 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp)
     -- 2.5.2: a killing blow of ours waiting for its honorable kill (KillingBlows). Never with
     -- a counter catching up (the first jump after login, after an instance): those honorable
     -- kills are minutes old, any blow of ours now has nothing to do with them.
-    if Overlord.KillingBlows and not catchUp then Overlord.KillingBlows:NoteOwnHonorable(count) end
+    if Overlord.KillingBlows and not catchUp then Overlord.KillingBlows:NoteOwnHonorable(count, riseAt) end
     -- Ligne de chat par VH : desactivee par defaut depuis 1.7.3 (Blizzard l'annonce
     -- deja, le total est dans le classement) ; option "Ligne de chat a chaque VH".
     local cfg = OverlordDB and OverlordDB.config
@@ -1050,7 +1157,7 @@ function Overlord.Combat:OnPVPKillsChanged(unitTarget)
         end
     end
     dbg("PLAYER_PVP_KILLS_CHANGED: VH Blizzard +", delta)
-    self:CreditHonorableKills(delta, catchUp)
+    self:TakeHonorableKills(delta, catchUp)
 end
 
 -- Cherche le nom d'un membre du groupe par son GUID
@@ -1444,6 +1551,7 @@ end
 
 function Overlord.Combat:Suspend()
     ResetPvpKillReconciliation()
+    heldHonor, sideBlows.own, sideBlows.enemy = nil, {}, {}
     if Overlord.KillingBlows then Overlord.KillingBlows:ResetPairing() end
     if rosterRefreshTimer then
         rosterRefreshTimer:Cancel()

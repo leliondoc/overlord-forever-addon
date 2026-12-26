@@ -807,4 +807,240 @@ do
     end
 end
 
+
+-- 19. The ally asked is an ordinary member of a raid: his leader has the request, the asker knows it.
+local function raidOf(leader, member)
+    for _, c in ipairs({ leader, member }) do
+        c.group = { size = 12, raid = true, leader = c == leader, leaderName = leader.name,
+            members = { [leader.name] = true, [member.name] = true }, units = { raid1 = leader.name, raid2 = member.name } }
+        c.group.members[c.name] = nil
+    end
+end
+local lead, memb, ask
+local function battle(near, map)
+    reset()
+    lead, memb, ask = newClient("Lea Header"), newClient("Wes Watcher"), newClient("Bob Rider")
+    local here = map or "arathi"
+    ask.here, ask.O.InActiveFront = "#1453", false
+    for _, c in ipairs({ lead, memb }) do c.here = here if map then c.O.InActiveFront = false end end
+    for _, c in ipairs(clients) do c.Gate:NoteFight(here) end
+    memb.Gate:NoteKill(memb.name, "Alliance", map or "stromgarde")
+    raidOf(lead, memb)
+    memb.env.UnitIsVisible = function() return near == "seen" end
+    memb.env.UnitIsConnected = function() return near ~= "offline" end
+    memb.env.C_Map = { GetBestMapForUnit = function(unit) return (unit == "player" or near ~= "away") and 1457 or 1411 end }
+    ask.Gate.fighters, ask.Gate.witnesses = {}, {}
+    ask.Gate:NoteKill(memb.name, "Alliance", map or "stromgarde")
+    click(ask, linkOf(ask.CA:FightLink(here), "j")); advance(1)
+end
+for _, near in ipairs({ "seen", "samemap" }) do
+    for _, map in ipairs({ false, "#1457" }) do
+        battle(near, map or nil)
+        assert(whispers(memb, "^F:Bob Rider:b%.") == 1, "the leader was not told (" .. near .. ")")
+        assert(said(lead, "Bob Rider") and linkOf(last(lead), "i"), "the leader has no Invite link")
+        assert(whispers(memb, "^R:l:Lea Header$") == 1 and said(ask, "Lea Header"), "the asker does not know who has his request")
+        assert(#memb.invites == 0 and #lead.invites == 0, "somebody was invited without the leader's click")
+    end
+end
+-- The leader has the time to click: no other ally is asked meanwhile, and his click invites.
+ask.Gate:NoteKill("Zoe Fighter", "Alliance", "#1457")
+advance(20)
+assert(whispers(ask, "^J:b:") == 1, "another ally was asked while the leader decides")
+click(lead, linkOf(last(lead), "i")); advance(1)
+assert(lead.invites[1] == "Bob Rider", "the leader's click did not invite")
+-- His invitation is one we asked for: the group is left once moved.
+assert(ask.Gate:NoteInvite("Lea Header", true) == true, "the leader's invitation is a stranger's")
+assert(ask.Gate.follow.names["lea header"].leave, "the leader's raid would be kept")
+-- Nobody clicks: the next ally is asked after ANSWER_SEC; a second member of the same raid does not
+-- start the wait, nor the line, again.
+battle("seen")
+ask.Gate:NoteKill("Zoe Fighter", "Alliance", "stromgarde")
+advance(26)
+assert(whispers(ask, "^J:b:") == 2, "the next ally was not asked")
+local lines = #ask.printed
+ask.CA:OnMessage("R:l:Lea Header", "WHISPER", "Zoe Fighter")
+assert(#ask.printed == lines, "the same leader was named twice")
+-- Only the ally asked is believed, and once.
+battle("seen")
+lines = #ask.printed
+ask.CA.ask.leader = nil
+ask.CA:OnMessage("R:l:Mal Liar", "WHISPER", "Zed Stranger")
+assert(#ask.printed == lines and not ask.CA.ask.leader, "a stranger named a leader")
+ask.CA.ask.leader = "lea header"
+ask.CA:OnMessage("R:l:Mal Liar", "WHISPER", "Wes Watcher")
+ask.CA:OnMessage("R:l", "WHISPER", "Wes Watcher")
+assert(#ask.printed == lines and not ask.Gate.follow.names["mal liar"], "somebody else's word was taken")
+-- His leader is elsewhere or offline: nothing leaves, his raid would not lead here.
+for _, near in ipairs({ "away", "offline" }) do
+    battle(near)
+    assert(whispers(memb, "^F:") == 0 and whispers(memb, "^R:") == 0 and #lead.printed == 0, "a leader " .. near .. " was told")
+end
+-- The option off, or no place left: his leader is not disturbed; a full raid is said.
+battle("seen"); raidOf(lead, memb)
+memb.env.OverlordDB.config = { joinLayers = false }
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Zed Stranger"); advance(1)
+assert(whispers(memb, "^F:Zed") == 0, "the option is not read by a member")
+memb.env.OverlordDB.config, memb.group.size = nil, 40
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Yan Stranger"); advance(1)
+assert(whispers(memb, "^F:Yan") == 0 and whispers(memb, "^R:f$") == 1, "a full raid")
+-- A witness (an enemy captures) who is an ordinary member: the same way.
+reset()
+lead, memb, ask = newClient("Lea Header"), newClient("Wes Watcher"), newClient("Bob Rider")
+memb.Gate:NoteCapture(PLACE, "Horde", "Gor Mash"); memb.Gate:Meet("Gor Mash")
+raidOf(lead, memb)
+memb.env.UnitIsVisible = function() return true end
+memb.CA:OnMessage("J:w:z.stromgarde:Gor Mash", "WHISPER", "Zed Stranger"); advance(1)
+assert(whispers(memb, "^F:Zed Stranger:z%.stromgarde$") == 1 and said(lead, "Zed Stranger"), "a witness in a raid kept the request for himself")
+
+
+-- 20. The audit of 2.10.1. Nobody clicks: the line names the one who has the request.
+battle("seen")
+advance(26)
+assert(last(ask):find("Lea Header has not answered", 1, true), "the wrong player has not answered: " .. last(ask))
+-- A leader who answers late, his line still there: the group is left once moved all the same.
+battle("seen")
+advance(200)
+assert(ask.Gate:NoteInvite("Lea Header", true) == true, "a late invitation is a stranger's")
+ask.group = { size = 13, raid = true, leader = false, leaderName = "Lea Header",
+    members = { ["Lea Header"] = true, ["Wes Watcher"] = true }, units = {} }
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(ask.Gate.follow and ask.Gate.follow.joined and ask.Gate:Host(ask.Gate.follow).leave, "a late invitation keeps us in the raid")
+-- A leader named to us counts only with the ally who named him in the group.
+battle("seen")
+ask.Gate:NoteInvite("Lea Header", true)
+ask.group = { size = 13, raid = true, leader = false, leaderName = "Lea Header", members = { ["Lea Header"] = true }, units = {} }
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(not ask.Gate:Host(ask.Gate.follow) and not ask.Gate:IsPasser("Lea Header"), "a name given by somebody else makes us leave a group")
+-- We sign up to the leader's PvP group: a group we chose, whoever of it was asked before.
+battle("seen")
+ask.Gate:Unfollow("lea header")
+ask.group = { size = 13, raid = true, leader = false, leaderName = "Lea Header",
+    members = { ["Lea Header"] = true, ["Wes Watcher"] = true }, units = {} }
+ask.Gate:NoteInvite("Lea Header", true)
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(ask.Gate:Host(ask.Gate.follow).leave == false, "a PvP group we signed up to would be left")
+-- A second click minutes later: the member still tells who has it; the same line is not shown twice.
+battle("seen")
+local shown = #lead.printed
+advance(150)
+ask.CA.wish, ask.CA.ask = nil, nil
+for _, c in ipairs(clients) do c.Gate:NoteFight("arathi") end
+memb.Gate:NoteKill(memb.name, "Alliance", "stromgarde")
+ask.Gate:NoteKill(memb.name, "Alliance", "stromgarde")
+local before = #ask.printed
+click(ask, linkOf(ask.CA:FightLink("arathi"), "j")); advance(1)
+assert(whispers(memb, "^F:") == 2 and whispers(memb, "^R:l:Lea Header$") == 2 and #lead.printed == shown, "a second click: asked twice or silent")
+assert(#ask.printed > before and last(ask):find("Lea Header", 1, true), "a second click says nothing")
+-- The leader invited him already: the next request, for another place, is a new line.
+click(lead, linkOf(last(lead), "i"))
+local lines2 = #lead.printed
+lead.CA:OnMessage("F:Bob Rider:b.arathi", "WHISPER", "Wes Watcher")
+assert(#lead.printed == lines2 + 1, "a player invited once is never shown again")
+lead.CA:OnMessage("F:Bob Rider:b.arathi", "WHISPER", "Wes Watcher")
+assert(#lead.printed == lines2 + 1, "the same request shown twice")
+-- A front point (nobody else to ask): the same name when nobody clicks.
+battle("seen")
+ask.CA.wish, ask.CA.ask, ask.CA.askedAt = nil, nil, {}
+local point = { kind = "z", name = "Wes Watcher", gate = "z.stromgarde", place = { zoneId = "stromgarde" }, at = clock }
+ask.CA:Ask(point, "Wes Watcher", "J:z:stromgarde")
+ask.CA:OnMessage("R:l:Lea Header", "WHISPER", "Wes Watcher")
+advance(26)
+assert(last(ask):find("Lea Header has not answered", 1, true), "a front point names the wrong player: " .. last(ask))
+-- A member passes on no more requests for a layer than his leader shows.
+battle("seen")
+for i, who in ipairs({ "Cat Rider", "Dan Rider", "Eve Rider", "Fay Rider" }) do memb.CA:OnMessage("J:b:arathi", "WHISPER", who) end
+advance(1)
+assert(whispers(memb, "^F:") == 3 and whispers(memb, "^R:l:") == 3, "passed on: " .. whispers(memb, "^F:"))
+-- A leader without Overlord: an assistant who runs it, else the leader, and nothing is promised.
+for _, helper in ipairs({ true, false }) do
+    battle("seen")
+    memb.O.Shard.RunsOverlord = function(_, name) return helper and name == "Ana Helper" end
+    memb.group.units.raid3 = "Ana Helper"
+    memb.env.UnitIsGroupAssistant = function(unit) return unit == "raid3" end
+    memb.CA:OnMessage("J:b:arathi", "WHISPER", "Cat Rider"); advance(1)
+    assert(whispers(memb, "^F:Cat Rider") == 1, "not passed on")
+    assert(whispers(memb, "^R:l:Ana Helper$") == (helper and 1 or 0), "assistant")
+    assert(whispers(memb, "^R:l:Lea Header$") == 1, "a leader who cannot see it is promised")
+end
+-- Nobody known in that battle at the click: the first member of a raid heard killing there is asked.
+battle("seen")
+reset()
+ask = newClient("Bob Rider")
+ask.here, ask.O.InActiveFront = "#1453", false
+ask.Gate:NoteFight("arathi")
+click(ask, linkOf(ask.CA:FightLink("arathi"), "j")); advance(5)
+assert(whispers(ask, "^J:b:") == 0 and ask.CA.wish, "fixture: somebody was known")
+ask.Gate:NoteKill("Zoe Fighter", "Alliance", "stromgarde")
+assert(whispers(ask, "^J:b:arathi$") == 1, "a fighter heard after the click is not asked")
+
+-- 21. The second reading. Invited, moved, gone: the next click brings a new line to the leader.
+battle("seen")
+click(lead, linkOf(last(lead), "i"))
+shown = #lead.printed
+advance(30)
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(1)
+assert(#lead.printed == shown + 1 and linkOf(last(lead), "i"), "asked again: the leader sees nothing")
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(12)
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(1)
+assert(whispers(memb, "^F:Bob Rider") == 2, "a request at every click reaches the leader")
+-- The game refuses the whisper while kills are heard: one line, the search goes on.
+reset()
+ask = newClient("Bob Rider")
+ask.here, ask.O.InActiveFront = "#1453", false
+ask.Gate:NoteFight("arathi")
+click(ask, linkOf(ask.CA:FightLink("arathi"), "j")); advance(5)
+local whisper = ask.CA.Whisper
+ask.CA.Whisper = function() return false end
+before = #ask.printed
+for i = 1, 12 do ask.Gate:NoteKill("Zoe Fighter", "Alliance", "stromgarde") advance(6) end
+assert(#ask.printed == before + 1 and ask.CA.wish, "a refused whisper: " .. (#ask.printed - before) .. " lines")
+ask.CA.Whisper = whisper
+ask.Gate:NoteKill("Zoe Fighter", "Alliance", "stromgarde")
+assert(whispers(ask, "^J:b:arathi$") == 1, "the search is burnt by refused whispers")
+-- Passed on, then another ally is asked two minutes later: the first leader's late click still counts.
+battle("seen")
+advance(130)
+ask.CA.ask, ask.CA.wish = nil, nil
+ask.Gate:Follow("Zoe Fighter", "zoe fighter", true, nil, "b.arathi")
+assert(ask.Gate:NoteInvite("Lea Header", true) == true, "the first leader is forgotten")
+-- Signed up to Dan's PvP group first, then Join asks Bob's friend in it: Dan's group is kept.
+reset()
+ask = newClient("Bob Rider")
+ask.O.GroupFinder.apply = { status = "sent", key = "dan leader", name = "Dan Leader" }
+ask.Gate:Follow("Wes Watcher", "wes watcher", true, nil, "b.arathi")
+ask.group = { size = 5, raid = false, leader = false, leaderName = "Dan Leader",
+    members = { ["Dan Leader"] = true, ["Wes Watcher"] = true }, units = {} }
+ask.Gate:NoteInvite("Dan Leader", true)
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(ask.Gate:Host(ask.Gate.follow).name == "Dan Leader" and not ask.Gate:Host(ask.Gate.follow).leave, "the PvP group signed up to first would be left")
+-- A sign-up that came to nothing: a layer asked of the same player later is given back.
+reset()
+ask = newClient("Bob Rider")
+ask.Gate:Follow("Wes Watcher", "wes watcher", true, nil, "b.arathi")
+ask.Gate:Unfollow("wes watcher", "Wes Watcher")
+assert(ask.Gate.follow.names["wes watcher"].leave == false and ask.Gate.follow.names["wes watcher"].name == "Wes Watcher")
+ask.Gate:Follow("Wes Watcher", "wes watcher", true, nil, "b.arathi")
+assert(ask.Gate.follow.names["wes watcher"].leave == true, "a dead sign-up keeps us in his group")
+
+-- The PvP group declined us, then Join asks an assistant of the same raid: the group is given back.
+reset()
+ask = newClient("Bob Rider")
+ask.O.GroupFinder.apply = { status = "sent", key = "dan leader", name = "Dan Leader" }
+ask.Gate:Follow("Zoe Fighter", "zoe fighter", true, nil, "b.arathi")
+ask.O.GroupFinder.apply.status = "declined"
+ask.Gate:Follow("Wes Watcher", "wes watcher", true, nil, "b.arathi")
+ask.group = { size = 12, raid = true, leader = false, leaderName = "Dan Leader",
+    members = { ["Dan Leader"] = true, ["Wes Watcher"] = true }, units = {} }
+ask.Gate:NoteInvite("Wes Watcher", true)
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(ask.Gate:Host(ask.Gate.follow).leave, "a declined sign-up keeps us in the raid")
+-- The leader changed meanwhile: the new one has the request at once.
+battle("seen")
+memb.O.Shard.RunsOverlord = function(_, name) return name == "Ana Helper" end
+memb.group.units.raid3 = "Ana Helper"
+memb.env.UnitIsGroupAssistant = function(unit) return unit == "raid3" end
+advance(12)
+memb.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(1)
+assert(whispers(memb, "^F:Bob Rider") == 2 and whispers(memb, "^R:l:Ana Helper$") == 1, "the new one never got the request")
+
 print("OK: Join towards the layer of a capture, ally or enemy")

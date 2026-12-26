@@ -160,11 +160,13 @@ function KB:NoteOwnBlow(blowAt)
     end
 end
 
--- Honorable kills Blizzard just credited us (CombatTracker CreditHonorableKills).
-function KB:NoteOwnHonorable(count)
+-- Honorable kills Blizzard just credited us (CombatTracker CreditHonorableKills). riseAt: when the
+-- counter rose, for those a free-for-all held a moment.
+function KB:NoteOwnHonorable(count, riseAt)
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return end
-    local at, credit = now(), 0
+    local credit, at = 0, now()
+    at = math.min(tonumber(riseAt) or at, at)
     prune(blows, at, self.PAIR_SEC)
     prune(honors, at, self.HONOR_FIRST_SEC)
     for _ = 1, math.min(count, self.QUEUE_MAX) do
