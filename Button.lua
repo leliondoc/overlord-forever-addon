@@ -4,24 +4,11 @@ Overlord.Button = {}
 
 local L = Overlord.L
 
-local BTN_SIZE = 36
-
 local btnFrame = nil
 local generalBtnFrame = nil
 local cdFrame = nil
 local cdTicker = nil
 local cdSwipeExpireAt = nil -- fin du swipe CooldownFrame (GetTime() session)
-
-local FACTION_ICON = {
-    Alliance = "Interface\\Icons\\INV_BannerPVP_02",
-    Horde    = "Interface\\Icons\\INV_BannerPVP_01",
-}
-
--- Grille panneau principal : meme disposition icone+texte que les autres boutons WC3.
-local GENERAL_GRID_ICON = "Interface\\Icons\\Ability_Warrior_RallyingCry"
-
--- Agrandissement panneau sans SetTexCoord (incompatible avec SetAtlas en retail)
-local PANEL_BADGE_SCALE = 1.5
 
 local function GetGeneralTooltipTitle()
     if Overlord.PlayerFaction == "Horde" then
@@ -29,19 +16,6 @@ local function GetGeneralTooltipTitle()
     end
     return L.GENERAL_TOOLTIP_TITLE_ALLIANCE
 end
-
--- Palette WC3 (alignee sur UI.lua)
-local C_ALLIANCE = {
-    gold = { 0.85, 0.68, 0.20 },
-    bg   = { 0.12, 0.12, 0.18 },
-    white = { 0.925, 0.937, 0.969 },
-}
-local C_HORDE = {
-    gold = { 0.82, 0.22, 0.12 },
-    bg   = { 0.14, 0.08, 0.06 },
-    white = { 0.941, 0.878, 0.753 },
-}
-local C = C_ALLIANCE
 
 local function GetCooldownRemaining()
     if Overlord.Sync and Overlord.Sync.GetFactionCallCooldownRemaining then
@@ -76,108 +50,6 @@ local function FormatCooldown(sec)
 end
 
 
-
-local function GetRedChrome()
-    if Overlord.UI and Overlord.UI.GetWC3RedButtonChrome then
-        return Overlord.UI.GetWC3RedButtonChrome()
-    end
-    return nil
-end
-
-local function IsGridActionButton(btn)
-    return btn and (btn == btnFrame or (btn == generalBtnFrame and btn._olGridIcon))
-end
-
-local function ApplyButtonBackdrop(btn, borderAlpha)
-    if not btn then return end
-    if IsGridActionButton(btn) and Overlord.UI and Overlord.UI.ApplyWC3ButtonChrome then
-        local active = btn._olActiveChrome and true or false
-        Overlord.UI.ApplyWC3ButtonChrome(btn, active, { gold = C.gold, white = C.white })
-        return
-    end
-    borderAlpha = borderAlpha or 0.6
-    if btn._olHover then borderAlpha = 1 end
-    btn:SetBackdropColor(C.bg[1], C.bg[2], C.bg[3], 0.92)
-    btn:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], borderAlpha)
-end
-
-local function ApplyGeneralGridIconLayout(btn)
-    if not btn or not btn.icon or not btn.label then return end
-    local h = btn:GetHeight() or 28
-    local iconSize = h - 8
-    local layoutKey = tostring(iconSize)
-    if btn._olGridIconLayoutKey == layoutKey then return end
-    btn._olGridIconLayoutKey = layoutKey
-    btn.icon:ClearAllPoints()
-    btn.icon:SetSize(iconSize, iconSize)
-    btn.label:ClearAllPoints()
-    btn.label:SetPoint("CENTER", btn, "CENTER", iconSize / 2 + 2, 0)
-    btn.icon:SetPoint("RIGHT", btn.label, "LEFT", -4, 0)
-end
-
-local function ApplyGeneralGridIconTexture(icon)
-    if not icon then return end
-    if icon.SetAtlas then
-        pcall(icon.SetAtlas, icon, nil)
-    end
-    icon:SetTexture(GENERAL_GRID_ICON)
-    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    icon:Show()
-end
-
-local function ApplyGeneralPanelIconLayout(tex, btn)
-    if not tex or not btn then return end
-    local size = btn._olPanelBadgeSize
-    if not size then
-        size = math.floor((btn:GetHeight() or BTN_SIZE) * (btn._olPanelBadgeScale or PANEL_BADGE_SCALE))
-    end
-    local layoutKey = tostring(size)
-    if tex._olPanelLayoutKey == layoutKey then return end
-    tex._olPanelLayoutKey = layoutKey
-    tex:ClearAllPoints()
-    tex:SetSize(size, size)
-    tex:SetPoint("CENTER", btn, "CENTER", 0, 0)
-end
-
-local function ApplyGeneralFactionIcon(tex, faction)
-    if not tex then return end
-    faction = faction or Overlord.PlayerFaction or UnitFactionGroup("player")
-    local atlas
-    if Overlord.General and type(Overlord.General.GetFactionBadgeAtlas) == "function" then
-        atlas = Overlord.General:GetFactionBadgeAtlas(faction)
-    end
-    if not atlas or type(tex.SetAtlas) ~= "function" then return end
-
-    local panelKey = faction .. ":" .. atlas
-    if tex._olPanelKey == panelKey then return end
-    tex._olPanelKey = panelKey
-
-    if generalBtnFrame and generalBtnFrame._olPanelBadge ~= false then
-        ApplyGeneralPanelIconLayout(tex, generalBtnFrame)
-    end
-
-    if type(tex.SetTexture) == "function" then
-        pcall(tex.SetTexture, tex, nil)
-    end
-    if type(tex.SetTexCoord) == "function" then
-        tex:SetTexCoord(0, 1, 0, 1)
-    end
-    -- Meme methode que GeneralMap.lua (pas useAtlasSize : la taille du bouton prime)
-    pcall(tex.SetAtlas, tex, atlas)
-    tex:Show()
-end
-
-local function ApplyTheme()
-    C = (Overlord.PlayerFaction == "Horde") and C_HORDE or C_ALLIANCE
-    if btnFrame then
-        ApplyButtonBackdrop(btnFrame)
-        if btnFrame.icon then
-            local tex = FACTION_ICON[Overlord.PlayerFaction] or FACTION_ICON.Alliance
-            btnFrame.icon:SetTexture(tex)
-        end
-    end
-end
-
 local function UpdateCooldownVisual()
     if not btnFrame or not cdFrame then return end
     local rem = GetCooldownRemaining()
@@ -191,17 +63,16 @@ local function UpdateCooldownVisual()
             cdSwipeExpireAt = now + rem
             cdFrame:SetCooldown(now, rem)
         end
-        -- Le chrono remplace le libelle : pose sur l'icone, il debordait sur le texte.
-        if btnFrame.label then btnFrame.label:SetText(FormatCooldown(rem)) end
+        btnFrame.status:SetText(FormatCooldown(rem))
         btnFrame.icon:SetDesaturated(true)
         btnFrame.icon:SetAlpha(0.45)
     else
         cdSwipeExpireAt = nil
         cdFrame:Clear()
-        if btnFrame.label and L.FACTION_CALL_BUTTON then btnFrame.label:SetText(L.FACTION_CALL_BUTTON) end
+        btnFrame.status:SetText("")
         if not guildReady and (rem > 0 or not Overlord.InActiveFront) then
             btnFrame.icon:SetDesaturated(true)
-            btnFrame.icon:SetAlpha(0.35)
+            btnFrame.icon:SetAlpha(0.5)
         else
             btnFrame.icon:SetDesaturated(false)
             btnFrame.icon:SetAlpha(1)
@@ -226,7 +97,6 @@ end
 
 function Overlord.Button:RefreshGeneralButton()
     if not generalBtnFrame or not generalBtnFrame.icon then return end
-    if generalBtnFrame._olUnavailable then return end
     local icon = generalBtnFrame.icon
     local gen = Overlord.General
     local active = gen and gen.IsLocalHolder and gen:IsLocalHolder()
@@ -240,45 +110,32 @@ function Overlord.Button:RefreshGeneralButton()
         or not IsGeneralFrontContext()
     )
 
-    local faction = Overlord.PlayerFaction or UnitFactionGroup("player")
-    if generalBtnFrame._olGridIcon then
-        ApplyGeneralGridIconLayout(generalBtnFrame)
-        if generalBtnFrame._olAtlasKey ~= "grid" then
-            generalBtnFrame._olAtlasKey = "grid"
-            ApplyButtonBackdrop(generalBtnFrame)
-            ApplyGeneralGridIconTexture(icon)
-        end
-    else
-        local atlasKey = faction
-        if gen and gen.GetFactionBadgeAtlas then
-            atlasKey = faction .. ":" .. (gen:GetFactionBadgeAtlas(faction) or "")
-        end
-        if generalBtnFrame._olAtlasKey ~= atlasKey then
-            generalBtnFrame._olAtlasKey = atlasKey
-            ApplyButtonBackdrop(generalBtnFrame)
-            ApplyGeneralFactionIcon(icon, faction)
-        end
-    end
+    -- Who commands, or what greys the row; what the role is when it can be taken.
+    local line = L.TOOLS_GENERAL_DESC
+    if active then line = L.TOOLS_GENERAL_YOU
+    elseif slotHolder then line = string.format(L.TOOLS_GENERAL_HOLDER or "%s", slotHolder)
+    elseif Overlord.InstanceSuspended then line = L.TOOLS_GENERAL_DESC
+    elseif not canLead then line = L.TOOLS_GENERAL_LEADER
+    elseif not IsGeneralFrontContext() then line = L.TOOLS_GENERAL_FRONT end
 
-    local stateKey = (active and "1" or "0") .. (disabled and "1" or "0")
-        .. (generalBtnFrame._olHover and "1" or "0")
+    local stateKey = (active and "1" or "0") .. (disabled and "1" or "0") .. (line or "")
     if generalBtnFrame._olStateKey == stateKey then return end
     generalBtnFrame._olStateKey = stateKey
+    if generalBtnFrame.line then generalBtnFrame.line:SetText(line or "") end
 
     if active then
         icon:SetDesaturated(false)
         icon:SetAlpha(1)
     elseif disabled then
         icon:SetDesaturated(true)
-        icon:SetAlpha(0.35)
+        icon:SetAlpha(0.5)
     else
         icon:SetDesaturated(false)
         icon:SetAlpha(0.85)
     end
 
-    if generalBtnFrame._olGridIcon and Overlord.UI and Overlord.UI.ApplyWC3ButtonChrome then
-        Overlord.UI.ApplyWC3ButtonChrome(generalBtnFrame, active, { gold = C.gold, white = C.white })
-    end
+    -- (Its frame stays lit while the player is the General.)
+    generalBtnFrame:SetActive(active)
 end
 
 local function StopCooldownTicker()
@@ -289,11 +146,10 @@ local function StopCooldownTicker()
 end
 
 local function CooldownTickerWanted()
-    return not Overlord.InstanceSuspended and Overlord.UI and Overlord.UI.IsVisible
-        and Overlord.UI:IsVisible() and true or false
+    return not Overlord.InstanceSuspended and btnFrame ~= nil and btnFrame:IsVisible() and true or false
 end
 
--- The countdown only ticks while the panel shows it: opening the panel runs
+-- The countdown only ticks while the Tools flap shows it: opening that flap runs
 -- Button:Show -> Refresh, which repaints the true remaining time and restarts it.
 -- A ready guild horn is what the button shows: the faction countdown under it changes nothing
 -- on screen, so no 1 s repaint for its 4 h (the tick that sees the guild delay end still repaints).
@@ -317,7 +173,33 @@ local function StartCooldownTicker()
     end)
 end
 
-local function WireFactionCallGridButton(btn)
+-- (On the outer side of the Tools flap, clear of the panels.)
+local function TipBeside(row)
+    GameTooltip:SetOwner(row, Overlord.ToolsUI and Overlord.ToolsUI.onRight and "ANCHOR_RIGHT" or "ANCHOR_LEFT")
+end
+
+-- Those who answered our call and are not in the group yet, by name.
+local COMING_NAMES = 10
+local function AddComing(t)
+    local CA = Overlord.CallAnswer
+    if not CA then return end
+    local list, open = CA:Arriving()
+    if not list[1] then return end
+    GameTooltip:AddLine(" ")
+    for i = 1, math.min(#list, COMING_NAMES) do
+        local name = list[i].name:match("^(.-)%-") or list[i].name
+        if list[i].asked then name = string.format(L.TOOLS_HORN_INVITED or "%s", name) end
+        GameTooltip:AddLine(name, t.BODY[1], t.BODY[2], t.BODY[3])
+    end
+    if #list > COMING_NAMES then
+        GameTooltip:AddLine("+" .. (#list - COMING_NAMES), t.BODY[1], t.BODY[2], t.BODY[3])
+    end
+    if open > 0 then
+        GameTooltip:AddLine(L.TOOLS_HORN_INVITE_TIP or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+    end
+end
+
+local function WireFactionCallRow(btn)
     if not btn or not btn.icon then return end
     btnFrame = btn
 
@@ -329,25 +211,19 @@ local function WireFactionCallGridButton(btn)
         cdFrame:EnableMouse(false)
     end
 
-
-    btn:SetScript("OnClick", function()
+    -- (Right click: those who answered our call, invited at once.)
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:SetScript("OnClick", function(row, button)
+        local CA = Overlord.CallAnswer
+        if button == "RightButton" and CA and CA:InviteComing() then
+            -- (Its tooltip tells who is invited now.)
+            if GameTooltip and GameTooltip:GetOwner() == row then row:GetScript("OnEnter")(row) end
+            return
+        end
         Overlord.Button:OnClick()
     end)
-    btn:SetScript("OnEnter", function(self)
-        self._fcHover = true
-        local r = GetRedChrome()
-        if self._olActiveChrome and r then
-            self:SetBackdropColor(r.bgHover[1], r.bgHover[2], r.bgHover[3], 1)
-            self:SetBackdropBorderColor(r.borderHover[1], r.borderHover[2], r.borderHover[3], 1)
-        else
-            self:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 1)
-        end
-        if self.label then
-            self.label:SetTextColor(C.white[1], C.white[2], C.white[3])
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_NONE")
-        GameTooltip:ClearAllPoints()
-        GameTooltip:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 8)
+    btn:HookScript("OnEnter", function(self)
+        TipBeside(self)
         local t = Overlord.UI.TooltipPalette()
         GameTooltip:AddLine(L.FACTION_CALL_BUTTON, t.HL[1], t.HL[2], t.HL[3])
         GameTooltip:AddLine(L.FACTION_CALL_TOOLTIP, t.BODY[1], t.BODY[2], t.BODY[3], true)
@@ -369,46 +245,19 @@ local function WireFactionCallGridButton(btn)
                 GameTooltip:AddLine(L.GUILD_CALL_TOOLTIP_SHARED, t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
             end
         end
+        AddComing(t)
         GameTooltip:Show()
-    end)
-    btn:SetScript("OnLeave", function(self)
-        self._fcHover = false
-        ApplyButtonBackdrop(self)
-        if self.label and self.baseTextColor then
-            self.label:SetTextColor(self.baseTextColor[1], self.baseTextColor[2], self.baseTextColor[3])
-        end
-        GameTooltip:Hide()
     end)
 end
 
-local function WireGeneralGridButton(btn)
+local function WireGeneralRow(btn)
     if not btn or not btn.icon then return end
     generalBtnFrame = btn
-    generalBtnFrame._olPanelBadge = false
-    generalBtnFrame._olGridIcon = true
-    btn.icon._olPanelLayoutKey = nil
-    btn.icon._olPanelKey = nil
-    ApplyGeneralGridIconTexture(btn.icon)
-    ApplyGeneralGridIconLayout(btn)
-
     btn:SetScript("OnClick", function()
         Overlord.Button:OnGeneralClick()
     end)
-    btn:SetScript("OnEnter", function(self)
-        self._olHover = true
-        local r = GetRedChrome()
-        if self._olActiveChrome and r then
-            self:SetBackdropColor(r.bgHover[1], r.bgHover[2], r.bgHover[3], 1)
-            self:SetBackdropBorderColor(r.borderHover[1], r.borderHover[2], r.borderHover[3], 1)
-        else
-            self:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 1)
-        end
-        if self.label then
-            self.label:SetTextColor(C.white[1], C.white[2], C.white[3])
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_NONE")
-        GameTooltip:ClearAllPoints()
-        GameTooltip:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 8)
+    btn:HookScript("OnEnter", function(self)
+        TipBeside(self)
         local t = Overlord.UI.TooltipPalette()
         GameTooltip:AddLine(GetGeneralTooltipTitle(), t.HL[1], t.HL[2], t.HL[3])
         GameTooltip:AddLine(L.GENERAL_TOOLTIP or "", t.BODY[1], t.BODY[2], t.BODY[3], true)
@@ -419,42 +268,29 @@ local function WireGeneralGridButton(btn)
             GameTooltip:AddLine(L.GENERAL_TOOLTIP_RELEASE or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         elseif Overlord.InstanceSuspended then
             GameTooltip:AddLine(L.GENERAL_INSTANCE or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
-        elseif gen and gen.IsRaidLeader and not gen:IsRaidLeader() then
-            GameTooltip:AddLine(L.GENERAL_NOT_LEADER or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         elseif slotHolder then
             GameTooltip:AddLine(string.format(L.GENERAL_SLOT_TAKEN or "%s", slotHolder), t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
-        elseif not Overlord.InActiveFront then
+        elseif gen and gen.IsRaidLeader and not gen:IsRaidLeader() then
+            GameTooltip:AddLine(L.GENERAL_NOT_LEADER or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+        elseif not IsGeneralFrontContext() then
             GameTooltip:AddLine(L.GENERAL_NOT_ON_FRONT or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         end
         GameTooltip:Show()
     end)
-    btn:SetScript("OnLeave", function(self)
-        self._olHover = false
-        Overlord.Button:RefreshGeneralButton()
-        if self.label and self.baseTextColor then
-            self.label:SetTextColor(self.baseTextColor[1], self.baseTextColor[2], self.baseTextColor[3])
-        end
-        GameTooltip:Hide()
-    end)
 end
 
-function Overlord.Button:AttachActionGridButtons(factionBtn, generalBtn)
-    ApplyTheme()
-    WireFactionCallGridButton(factionBtn)
-    WireGeneralGridButton(generalBtn)
-    if Overlord.UI and Overlord.UI.ApplyWC3ButtonChrome then
-        local opts = { gold = C.gold, white = C.white }
-        Overlord.UI.ApplyWC3ButtonChrome(factionBtn, false, opts)
-        Overlord.UI.ApplyWC3ButtonChrome(generalBtn, false, opts)
-    end
-    self:Refresh()
-    if Overlord.UI and Overlord.UI.ScheduleActionGridActiveRefresh then
-        Overlord.UI:ScheduleActionGridActiveRefresh()
-    end
+-- The two rows of the Tools flap (ToolsUI.lua): icon, status at the right end, SetActive.
+function Overlord.Button:AttachToolRows(factionBtn, generalBtn)
+    WireFactionCallRow(factionBtn)
+    WireGeneralRow(generalBtn)
 end
 
 function Overlord.Button:Refresh()
-    ApplyTheme()
+    -- (Tools flap folded or panel hidden: nothing to paint, opening it repaints everything.)
+    if btnFrame and not btnFrame:IsVisible() then
+        StopCooldownTicker()
+        return
+    end
     UpdateCooldownVisual()
     self:RefreshGeneralButton()
     if AnyCooldownRunning() then
@@ -464,14 +300,8 @@ function Overlord.Button:Refresh()
     end
 end
 
--- Libelle du bouton de la grille : chrono pendant le cooldown, sinon "Call to Arms".
-function Overlord.Button:RefreshFactionCallLabel()
-    UpdateCooldownVisual()
-end
-
 function Overlord.Button:Show()
     if Overlord.InstanceSuspended then return end
-    self:EnsureCreated()
     self:Refresh()
 end
 
@@ -757,33 +587,6 @@ function Overlord.Button:OnGeneralClick()
     end
 end
 
-local parentShowHooked = false
-
-local function EnsureParentHooks(parent)
-    if parentShowHooked or not parent then return end
-    parentShowHooked = true
-    parent:HookScript("OnShow", function()
-        if Overlord.Button then Overlord.Button:Show() end
-    end)
-    parent:HookScript("OnHide", function()
-        if Overlord.Button then Overlord.Button:Hide() end
-    end)
-end
-
-function Overlord.Button:EnsureCreated()
-    local parent = _G.OverlordMainFrame
-    if not parent then return false end
-    EnsureParentHooks(parent)
-    return btnFrame ~= nil or generalBtnFrame ~= nil
-end
-
-function Overlord.Button:Initialize()
-    C_Timer.After(0, function()
-        if Overlord.InstanceSuspended then return end
-        Overlord.Button:EnsureCreated()
-    end)
-end
-
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Button.lua"] = function() return { BTN_SIZE = BTN_SIZE, btnFrame = btnFrame, generalBtnFrame = generalBtnFrame, cdFrame = cdFrame, cdTicker = cdTicker, cdSwipeExpireAt = cdSwipeExpireAt, FACTION_ICON = FACTION_ICON, GENERAL_GRID_ICON = GENERAL_GRID_ICON, PANEL_BADGE_SCALE = PANEL_BADGE_SCALE, C_ALLIANCE = C_ALLIANCE, C_HORDE = C_HORDE, C = C, CALL_PROMPT_ICON = CALL_PROMPT_ICON, CALL_PROMPT_DECO = CALL_PROMPT_DECO, CALL_PROMPT_ARM_DELAY = CALL_PROMPT_ARM_DELAY, CALL_PROMPT_TIMEOUT = CALL_PROMPT_TIMEOUT, GUILD_CALL_ICON = GUILD_CALL_ICON, CALL_PROMPT_GAP = CALL_PROMPT_GAP, CALL_HORNS = CALL_HORNS, callPrompt = callPrompt, parentShowHooked = parentShowHooked } end
+Overlord.MemoryParts["Button.lua"] = function() return { btnFrame = btnFrame, generalBtnFrame = generalBtnFrame, cdFrame = cdFrame, cdTicker = cdTicker, cdSwipeExpireAt = cdSwipeExpireAt, CALL_PROMPT_ICON = CALL_PROMPT_ICON, CALL_PROMPT_DECO = CALL_PROMPT_DECO, CALL_PROMPT_ARM_DELAY = CALL_PROMPT_ARM_DELAY, CALL_PROMPT_TIMEOUT = CALL_PROMPT_TIMEOUT, GUILD_CALL_ICON = GUILD_CALL_ICON, CALL_PROMPT_GAP = CALL_PROMPT_GAP, CALL_HORNS = CALL_HORNS, callPrompt = callPrompt } end

@@ -234,6 +234,41 @@ Overlord.Arena = { MAP_SITE = { mapID = 1434, center = { 30.6, 47.3 } }, Fold = 
 -- 2a. Right now: threats first our guild's site, then our points; openings wait 5 minutes online.
 WR._loadAt = now
 local nowView = WR:BuildNow()
+do
+    -- The Tools flap's reading: the same captures against us, nothing else, and the first to end.
+    local list, first = WR:AgainstUs()
+    assert(#list == 2 and list[1].left == 10 and first == 10 and #WR:BuildNow(true).chances <= #nowView.chances, "against us: " .. #list .. ", " .. tostring(first))
+    for _, row in ipairs(WR:BuildNow(true).chances) do assert(row.kind ~= "front", "the quiet fronts read for nothing") end
+    -- (A neutral point the enemy takes is a threat, not a capture against us.)
+    local refuge = zonesByFront.arathi[1]
+    refuge.owner, refuge.status, refuge.holdTimeElapsed, refuge.holdTimeRequired = "Horde", "in_progress", 119, 120
+    list, first = WR:AgainstUs()
+    assert(#WR:BuildNow(true).threats == 3 and #list == 2 and first == 10, "a neutral grab counts against us")
+    refuge.owner, refuge.status, refuge.holdTimeElapsed, refuge.holdTimeRequired = "Alliance", "captured", nil, nil
+    local kept = Overlord.Outpost.GetState
+    Overlord.Outpost.GetState = function(o, k) local st = {} for a, b in pairs(kept(o, k)) do st[a] = b end st.isContested = true return st end
+    local held = WR:AgainstUs()
+    assert(held[1].left == nil and held[1].pct == 90, "a time on a contested capture")
+    Overlord.Outpost.GetState = kept
+    -- (Told 4 s ago and seen from afar: the same percentage, the time runs on; ours to hold: as it is.)
+    local mine, server = zonesByFront.arathi[2], Overlord.ServerNow
+    Overlord.ServerNow = function() return 5000 end
+    mine.updatedAt = 4996
+    list = WR:AgainstUs()
+    assert(list[2].name == "Mine" and list[2].pct == 50 and list[2].left == 56, "the mine: " .. tostring(list[2].left))
+    mine.isContested = true
+    assert(WR:AgainstUs()[2].left == nil, "a time on a contested point")
+    mine.isContested, mine._restoredInProgress = nil, true
+    assert(WR:AgainstUs()[2].left == nil, "a time nobody confirmed since login")
+    mine._restoredInProgress, mine._remoteCaptureLease = nil, { rising = false }
+    assert(WR:AgainstUs()[2].left == nil, "a time on a capture that goes back")
+    mine._remoteCaptureLease = { rising = true }
+    assert(WR:AgainstUs()[2].left == 56)
+    mine._remoteCaptureLease = nil
+    mine.updatedAt = 4000
+    assert(WR:AgainstUs()[2].left == nil, "a time below zero")
+    mine.updatedAt, Overlord.ServerNow = nil, server
+end
 assert(#nowView.threats == 2, "two enemy captures expected: " .. #nowView.threats)
 local t1, t2 = nowView.threats[1], nowView.threats[2]
 assert(t1.kind == "site" and t1.siteKey == "silverpine" and t1.ours and t1.pct == 90
@@ -501,13 +536,31 @@ local function rowsShown(list)
 end
 local pane = f.warPane
 assert(rowsShown(pane.threats.rows) == 2 and not pane.threats.empty.shown, "two threats painted")
-assert(pane.threats.rows[1].cells[2].text == "90%", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].cells[2].text))
+assert(pane.threats.rows[1].cells[2].text == "90%  0:10", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].cells[2].text))
 local vic = pane.victories.rows
 assert(rowsShown(vic) == 2, "one victory row per front")
 tipLines = {}
 vic[1].scripts.OnEnter(vic[1])
 assert(table.concat(tipLines, "\n"):find("1h00", 1, true), "the next win in 1h00: " .. table.concat(tipLines, " / "))
 pane.threats.rows[1].scripts.OnEnter(pane.threats.rows[1])
+do
+    -- A row of the recent activity: a front as here, "#mapID" its map, said when combat forbids it.
+    local opened, said, asked = {}, 0, {}
+    local realMap, realFront, realSay, realCombat = rawget(_G, "OpenWorldMap"), WR.ActivateNowRow, Overlord.PrintNotification, rawget(_G, "InCombatLockdown")
+    OpenWorldMap = function(id) opened[#opened + 1] = id end
+    InCombatLockdown = function() return said == 1 end
+    WR.ActivateNowRow = function(_, d, button) asked[#asked + 1] = d.kind .. d.frontId .. tostring(button) end
+    Overlord.PrintNotification = function() said = said + 1 end
+    WR:OpenActivity("arathi", "RightButton")
+    WR:OpenActivity("#1434", "LeftButton")
+    WR:OpenActivity("#1434", "RightButton")
+    WR:OpenActivity(nil, "LeftButton")
+    assert(asked[1] == "frontarathiRightButton" and #asked == 1 and #opened == 1 and opened[1] == 1434 and said == 0)
+    said = 1
+    WR:OpenActivity("#1434", "LeftButton")
+    assert(#opened == 1 and said == 2, "the map asked for in combat")
+    OpenWorldMap, WR.ActivateNowRow, Overlord.PrintNotification, InCombatLockdown = realMap, realFront, realSay, realCombat
+end
 assert(#tipLines > 4, "tooltips filled")
 pane.threats.rows[1].scripts.OnClick(pane.threats.rows[1], "LeftButton")
 assert(waypoints == 1, "a click on a site sets its waypoint")

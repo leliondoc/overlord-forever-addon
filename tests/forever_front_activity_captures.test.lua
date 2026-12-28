@@ -112,6 +112,12 @@ assert(FA:GetRecentCaptureCount("durotar") == 1, "victory restamp counted as "
     .. FA:GetRecentCaptureCount("durotar") .. " captures")
 dur[2].capturedTime = serverNow - 2 -- a real capture after the victory still counts
 assert(FA:GetRecentCaptureCount("durotar") == 2)
+-- (The recap of a battle reads the same captures by name: the victory once, for the whole front.)
+local told = FA:CapturesBetween("durotar", serverNow - 60, serverNow)
+table.sort(told, function(x, y) return x.at < y.at end)
+assert(#told == 2 and told[1].all and told[1].faction == "Horde" and told[1].at == victoryTs, "the victory in a recap")
+assert(told[2].zone == dur[2].id and not told[2].all and told[2].at == serverNow - 2, "the capture in a recap")
+assert(#FA:CapturesBetween("durotar", serverNow - 3, serverNow) == 1 and #FA:CapturesBetween("#1519", 0, serverNow) == 0)
 
 -- After 5 minutes the captures expire and the row goes quiet (brackets expire too).
 serverNow = serverNow + 400

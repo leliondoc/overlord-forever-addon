@@ -1095,6 +1095,8 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
     -- a counter catching up (the first jump after login, after an instance): those honorable
     -- kills are minutes old, any blow of ours now has nothing to do with them.
     if Overlord.KillingBlows and not catchUp then Overlord.KillingBlows:NoteOwnHonorable(count, riseAt) end
+    -- 2.11.0: the recap of the battle under way (local, nothing sent), under the same rule.
+    if Overlord.BattleReport and not catchUp then pcall(Overlord.BattleReport.NoteHonor, Overlord.BattleReport, count) end
     -- Ligne de chat par VH : desactivee par defaut depuis 1.7.3 (Blizzard l'annonce
     -- deja, le total est dans le classement) ; option "Ligne de chat a chaque VH".
     local cfg = OverlordDB and OverlordDB.config
@@ -1288,6 +1290,9 @@ function Overlord.Combat:ProcessKill(killerGUID, killerName, victimGUID, victimN
     if playerFullName and not proofOnly and Overlord.GuildHall and Overlord.GuildHall.NoteOwnBlow then
         pcall(Overlord.GuildHall.NoteOwnBlow, Overlord.GuildHall, enrichedVictimName or victimName, victimGUID)
     end
+    if playerFullName and not proofOnly and Overlord.BattleReport then
+        pcall(Overlord.BattleReport.NoteBlow, Overlord.BattleReport, enrichedVictimName or victimName)
+    end
     -- (Personal feats: the proof a General's fall was our blow.)
     if playerFullName and not proofOnly and Overlord.PersonalFeats and Overlord.PersonalFeats.NoteOwnBlowOn then
         pcall(Overlord.PersonalFeats.NoteOwnBlowOn, Overlord.PersonalFeats, enrichedVictimName or victimName)
@@ -1370,6 +1375,9 @@ function Overlord.Combat:OnPlayerDead()
         return
     end
     lastDeathTime = now
+    if Overlord.BattleReport then
+        pcall(Overlord.BattleReport.NoteDeath, Overlord.BattleReport, killerValid and killerName or nil)
+    end
 
     if not killerValid then
         dbg("  aucun tueur identifie (ou nom Unknown non resolu)")

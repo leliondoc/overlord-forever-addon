@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.10.1"
+Overlord.Version = "2.11.0"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -2356,9 +2356,6 @@ local function CompleteResumeFromInstance(reason)
         and Overlord.MapMarkers and Overlord.MapMarkers._updateFrame then
         Overlord.MapMarkers._updateFrame:Show()
     end
-    if Overlord.Button and Overlord.Button.EnsureCreated then
-        Overlord.Button:EnsureCreated()
-    end
     SchedulePostInstanceWorldRecovery()
     Overlord:StartStrategicSiteLoop()
     if Overlord._loginFactionChangeDeferred and Overlord.RequestFactionChangeReconcile then
@@ -2480,7 +2477,7 @@ function Overlord:SuspendForInstance()
         pcall(self.WarRoom.OnInstanceSuspend, self.WarRoom)
     end
     -- 2.9.2: the guild window closes, its notes stop (sent and read).
-    for _, name in ipairs({ "GuildHall", "GuildHallUI" }) do
+    for _, name in ipairs({ "GuildHall", "GuildHallUI", "BattleReport" }) do
         local module = self[name]
         if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
@@ -3967,13 +3964,6 @@ function Overlord:Initialize()
             end
         end)
 
-        -- Le bouton d'appel conserve sa frame dediee.
-        if Overlord.Button then
-            AddLoginInitStage("Button", function()
-                Overlord.Button:Initialize()
-            end)
-        end
-
         local loginInitStageIndex = 0
         local RunNextLoginInitStage
         RunNextLoginInitStage = function()
@@ -3997,6 +3987,7 @@ function Overlord:Initialize()
                     Overlord.Zones:FinalizeRestoredInProgressAfterReload()
                 end
             end
+            if Overlord.BattleReport then pcall(Overlord.BattleReport.Resume, Overlord.BattleReport) end
             if Overlord._loginWeeklyResetDeferred then
                 Overlord._loginWeeklyResetDeferred = nil
                 C_Timer.After(0, function()

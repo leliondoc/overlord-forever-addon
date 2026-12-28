@@ -272,7 +272,7 @@ function f.activityScroll:SetVerticalScroll(value) self.scroll = value end
 function f.activityScroll:RefreshCleanRail() self.railShown = self._overlordHasOverflow end
 local smallMain = box(500, 1000)
 Overlord.UI.GetMainFrame = function() return smallMain end
-Overlord.UI.actionsCard = box(169)
+Overlord.UI.actionsCard = box(138)
 Overlord.UI.activeZoneFrame = nil
 local firstArt
 for _, height in ipairs({ 650, 480, 420, 350, 650 }) do
@@ -357,4 +357,42 @@ assert(hud:IsShown() and bar:IsShown(), 'The automatic refresh hid the floating 
 OverlordDB.config.showFloatingObjective = false
 indicator:RefreshHud()
 assert(not hud:IsShown() and not bar:IsShown(), 'Capture window stayed after the option was turned off')
+-- A click on a row of the recent activity leads to the fight: the key of the row now painted, a front
+-- or "#mapID"; what the click does is under the mouse.
+do
+    local L, tip, went = Overlord.L, {}, {}
+    L.FA_CLICK_ZONE, L.WR_CLICK_FRONT = 'open the map', 'show the front'
+    Overlord.UI.TooltipPalette = function() return { HL = { 1, 1, 1 }, BODY = { 1, 1, 1 }, MUTED = { 1, 1, 1 } } end
+    GameTooltip = setmetatable({}, { __index = function(_, k)
+        return k == 'AddLine' and function(_, text) tip[#tip + 1] = text end or k == 'SetOwner' and function() tip = {} end or function() end
+    end })
+    local made, scripts = CreateFrame, {}
+    CreateFrame = function(kind)
+        local w = widget()
+        w.kind = kind
+        w.SetScript = function(self, name, fn) if kind == 'Button' then scripts[name] = fn end end
+        w.GetScript = function(_, name) return scripts[name] end
+        w.RegisterForClicks = function(_, ...) scripts.clicks = table.concat({ ... }, ' ') end
+        w.CreateTexture, w.CreateFontString = widget, function() local fs = widget() fs.GetStringWidth = function() return 40 end return fs end
+        return w
+    end
+    local row = Overlord.Popups.CreateFeaturedFrontActivityRowForTest(widget())
+    CreateFrame = made
+    Overlord.WarRoom = { OpenActivity = function(_, key, button) went[#went + 1] = key .. button end }
+    scripts.OnEnter(row)
+    assert(#tip == 0, 'a row never painted speaks')
+    local paint = Overlord.Popups.SetFeaturedFrontActivityRowForTest
+    paint(row, 'arathi', 'Arathi', true, 30, false, 20, 0)
+    scripts.OnClick(row, 'LeftButton')
+    scripts.OnEnter(row)
+    assert(went[1] == 'arathiLeftButton' and tip[1] == 'Arathi' and tip[2] == 'show the front')
+    paint(row, '#1434', 'Stranglethorn', true, 30, false, 20, 0)
+    scripts.OnClick(row, 'LeftButton')
+    scripts.OnEnter(row)
+    assert(went[2] == '#1434LeftButton' and tip[1] == 'Stranglethorn' and tip[2] == 'open the map', 'the row painted before answers the click')
+    assert(scripts.clicks:find('RightButtonUp', 1, true))
+    GameTooltip = { GetOwner = function() return row end, SetOwner = function() tip = {} end, AddLine = function(_, text) tip[#tip + 1] = text end, Show = function() end }
+    paint(row, 'tanaris', 'Tanaris', true, 30, false, 20, 0)
+    assert(tip[1] == 'Tanaris', 'the tooltip tells of the row that was there before')
+end
 print('Next objective layout: 45 short/tall/long-text/activity cases; normal image + five-row viewport, no overlap, cached idle OK')

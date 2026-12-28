@@ -20,6 +20,12 @@ MW.alertedAt = MW.alertedAt or {}
 MW.BOUNTY = 10
 MW.BOUNTY_PER_PLAYER_SEC = 1800
 MW.bountyAt = MW.bountyAt or {}
+-- 2.11.0: the enemies the player marks, kept with the character (OverlordCharDB.enemyMarks, names,
+-- oldest first) and told to nobody. The same place on the nameplate and the same line of chat as a
+-- Nemesis, with their own icon; apart from the five: no bounty, no skull in the ranking, nothing
+-- erased at the weekly reset, and heard even with the Nemesis alerts off.
+MW.MARKS_MAX = 20
+MW.markByKey = MW.markByKey or {}
 
 local function T(key, fallback)
     local L = Overlord.L
@@ -39,6 +45,8 @@ local function EnemyFaction()
     if mine == "Horde" then return "Alliance" end
     return nil
 end
+
+local function Say(text) Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
 
 local function InInstance()
     if Overlord.InstanceSuspended then return true end
@@ -81,7 +89,7 @@ function MW:Refresh(force)
     if not current then
         self.list, self.byKey = {}, {}
         self._shortWalkList = nil
-        self:HideAllSkulls()
+        self:RefreshPlates()
         local stale = type(cache) == "table" and type(cache.sortedKills) == "table"
             and #cache.sortedKills > 0
         local gap = stale and 60 or 600
@@ -130,7 +138,7 @@ function MW:ResetForCampaign()
     self.list, self.byKey, self.alertedAt, self.bountyAt = {}, {}, {}, {}
     self._refreshedAt, self._ensureAt, self._lastAlertAt = nil, nil, nil
     self._shortWalkList = nil
-    if self.HideAllSkulls then self:HideAllSkulls() end
+    self:RefreshPlates()
 end
 
 -- Lecture seule pour le classement (aucun recalcul pendant le dessin des lignes).
@@ -175,6 +183,8 @@ end
 MW.SKULL_SIZE = 16
 MW.skulls = MW.skulls or {}
 local SKULL_TEXTURE = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull"
+local MARK_TEXTURE = "Interface\\Icons\\Ability_Hunter_MarkedForDeath"
+local MARK_MARKUP = "|T" .. MARK_TEXTURE .. ":14:14:0:0:64:64:5:59:5:59|t"
 -- Meme image dans une ligne de texte (chat, classement, tutoriel) : taille en parametre.
 local skullMarkup = {}
 function MW.SkullMarkup(size)
@@ -195,7 +205,7 @@ function MW:HideAllSkulls()
     for _, skull in pairs(self.skulls) do skull:Hide() end
 end
 
-function MW:ShowSkull(unit)
+function MW:ShowSkull(unit, marked)
     local plate = C_NamePlate and C_NamePlate.GetNamePlateForUnit and C_NamePlate.GetNamePlateForUnit(unit)
     local parent = plate and (plate.UnitFrame or plate)
     if not parent or not CreateFrame then return end
@@ -206,8 +216,13 @@ function MW:ShowSkull(unit)
         skull:SetSize(self.SKULL_SIZE, self.SKULL_SIZE)
         skull.icon = skull:CreateTexture(nil, "OVERLAY")
         skull.icon:SetAllPoints()
-        skull.icon:SetTexture(SKULL_TEXTURE)
         self.skulls[unit] = skull
+    end
+    marked = marked == true
+    if skull._marked ~= marked then
+        skull._marked = marked
+        skull.icon:SetTexture(marked and MARK_TEXTURE or SKULL_TEXTURE)
+        if marked then skull.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else skull.icon:SetTexCoord(0, 1, 0, 1) end
     end
     if skull:GetParent() ~= parent or skull._anchor ~= anchor then
         skull:SetParent(parent)
@@ -218,33 +233,48 @@ function MW:ShowSkull(unit)
     skull:Show()
 end
 
--- Le Most Wanted affiche sur cette barre de nom, ou nil.
-local function WantedEntryForUnit(unit)
+-- Anybody to look for on the nameplates? (The cheapest test, first in every event.)
+function MW:Watching()
+    return next(self.markByKey) ~= nil or next(self.byKey) ~= nil and self:AlertsEnabled()
+end
+
+-- The name of an enemy player and its key, or nil.
+local function EnemyPlayer(unit)
     if not unit or not UnitExists(unit) or not UnitIsPlayer(unit) then return nil end
     local enemy = EnemyFaction()
     if not enemy or UnitFactionGroup(unit) ~= enemy then return nil end
     local name = Overlord.SafeGetUnitName and Overlord:SafeGetUnitName(unit, true)
-    local key = KeyOf(name)
-    return key and MW.byKey[key] or nil
+    if canaccessvalue and not canaccessvalue(name) then return nil end
+    return name, KeyOf(name)
+end
+
+-- Le Most Wanted affiche sur cette barre de nom, ou l'ennemi marque par le joueur, ou nil.
+local function WantedEntryForUnit(unit)
+    local _, key = EnemyPlayer(unit)
+    if not key then return nil end
+    return MW:AlertsEnabled() and MW.byKey[key] or MW.markByKey[key]
 end
 
 -- Liste changee (toutes les 60 s au plus) : repeindre les barres de nom deja visibles.
 function MW:RefreshPlates()
     self:HideAllSkulls()
-    if InInstance() or not self:AlertsEnabled() or not next(self.byKey) then return end
+    if InInstance() or not self:Watching() then return end
     if not (C_NamePlate and C_NamePlate.GetNamePlates) then return end
     for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
         local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
-        if unit and WantedEntryForUnit(unit) then self:ShowSkull(unit) end
+        local entry = unit and WantedEntryForUnit(unit)
+        if entry then self:ShowSkull(unit, entry.mark) end
     end
 end
 
 function MW:OnNameplateAdded(unit)
     self:HideSkull(unit)
-    if InInstance() or not self:AlertsEnabled() or not next(self.byKey) then return end
+    if InInstance() or not self:Watching() then return end
     local entry = WantedEntryForUnit(unit)
     if not entry then return end
-    self:ShowSkull(unit)
+    self:ShowSkull(unit, entry.mark)
+    -- (On a flight path nothing can be done about it: no line, and the next meeting still tells.)
+    if UnitOnTaxi and UnitOnTaxi("player") then return end
     local key = entry.key
     local now = GetTime()
     if now - (self._lastAlertAt or -1e9) < self.ALERT_GLOBAL_GAP then return end
@@ -256,6 +286,11 @@ function MW:OnNameplateAdded(unit)
     end
     if count >= self.ALERT_MEMORY_MAX then return end
     self.alertedAt[key] = now
+    if entry.mark then
+        Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. MARK_MARKUP .. " "
+            .. string.format(T("MW_MARK_ALERT", "Marked enemy nearby: %s!"), ShortName(entry.name)))
+        return
+    end
     local factionName = Overlord.Zones and Overlord.Zones.GetEnemyFactionName
         and Overlord.Zones:GetEnemyFactionName() or EnemyFaction() or "?"
     local text = string.format(T("MW_ALERT", "Nemesis nearby: %s (#%d %s, %d HK this week)!"),
@@ -263,6 +298,79 @@ function MW:OnNameplateAdded(unit)
     if Overlord.PrintNotification then
         Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. MW.SkullMarkup(14) .. " " .. text)
     end
+end
+
+-- ---------- The player's own marks ----------
+-- create: on a click of the player's (a new character has no saved table yet).
+local function StoredMarks(create)
+    if type(OverlordCharDB) ~= "table" then
+        if not create then return nil end
+        OverlordCharDB = {}
+    end
+    if type(OverlordCharDB.enemyMarks) ~= "table" then OverlordCharDB.enemyMarks = {} end
+    return OverlordCharDB.enemyMarks
+end
+
+function MW:LoadMarks()
+    local names = StoredMarks()
+    self.markByKey = {}
+    for i = #(names or {}), 1, -1 do
+        local key = KeyOf(names[i])
+        if key and not self.markByKey[key] then
+            self.markByKey[key] = { name = names[i], key = key, mark = true }
+        else
+            table.remove(names, i)
+        end
+    end
+end
+
+-- The names, oldest mark first.
+function MW:MarkNames()
+    local out = {}
+    for i, name in ipairs(StoredMarks() or {}) do out[i] = ShortName(name) end
+    return out
+end
+
+local function RemoveMark(names, key)
+    for i = #names, 1, -1 do
+        if KeyOf(names[i]) == key then table.remove(names, i) end
+    end
+    MW.markByKey[key] = nil
+end
+
+-- /ov mark, and the right click on the Nemesis choice of the Tools flap: the target marked, or its
+-- mark removed. typed: the mark of that name removed (who is out of sight cannot be targeted).
+function MW:HandleMark(typed)
+    if InInstance() then return Say(T("DISABLED_IN_INSTANCE", "Overlord is disabled in instances.")) end
+    local names = StoredMarks(true)
+    local name, key
+    if typed then
+        key = KeyOf(typed)
+        for _, stored in ipairs(names) do
+            if KeyOf(stored) == key or ShortName(stored):lower() == typed:lower() then name, key = stored, KeyOf(stored) end
+        end
+        if not name then return Say(string.format(T("MW_MARK_UNKNOWN", "%s is not marked."), typed)) end
+    else
+        name, key = EnemyPlayer("target")
+        if not key then return Say(T("MW_MARK_TARGET", "Target an enemy player first.")) end
+    end
+    if self.markByKey[key] then
+        RemoveMark(names, key)
+        Say(string.format(T("MW_MARK_OFF", "%s is no longer marked."), ShortName(name)))
+    else
+        local oldest = #names >= self.MARKS_MAX and names[1]
+        if oldest then RemoveMark(names, KeyOf(oldest)) end
+        names[#names + 1] = name
+        self.markByKey[key] = { name = name, key = key, mark = true }
+        -- (He is on screen: no alert for him at once.)
+        self.alertedAt[key] = GetTime()
+        Say(oldest and string.format(T("MW_MARK_OLDEST", "%s is marked. Your oldest mark, %s, is removed (%d at most)."),
+                ShortName(name), ShortName(oldest), self.MARKS_MAX)
+            or string.format(T("MW_MARK_ON", "%s is marked (%d of %d)."), ShortName(name), #names, self.MARKS_MAX))
+    end
+    self:RefreshPlates()
+    -- (The banner of a capturer in sight makes room for the mark, or takes its place back.)
+    if Overlord.CaptorSpot and Overlord.CaptorSpot.AskLook then Overlord.CaptorSpot:AskLook() end
 end
 
 -- Instance : plus aucun evenement lu (voir Overlord:SuspendForInstance).
@@ -300,11 +408,12 @@ if CreateFrame then
             -- Le plus courant et le moins cher d'abord ; jamais d'unite lue en instance.
             -- Une barre recyclee ne garde jamais le crane de l'unite precedente.
             if unit and MW.skulls[unit] then MW.skulls[unit]:Hide() end
-            if not next(MW.byKey) or not MW:AlertsEnabled() or InInstance() then return end
+            if not MW:Watching() or InInstance() then return end
             pcall(MW.OnNameplateAdded, MW, unit)
         elseif event == "NAME_PLATE_UNIT_REMOVED" then
             if unit and MW.skulls[unit] then MW.skulls[unit]:Hide() end
         elseif event == "PLAYER_ENTERING_WORLD" then
+            MW:LoadMarks()
             EnsureTicker()
             if not InInstance() and C_Timer and C_Timer.After then
                 C_Timer.After(10, function() pcall(MW.Refresh, MW, true) end)
@@ -315,4 +424,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Nemesis.lua"] = function() return { MW = MW, SKULL_TEXTURE = SKULL_TEXTURE, skullMarkup = skullMarkup } end
+Overlord.MemoryParts["Nemesis.lua"] = function() return { MW = MW, skullMarkup = skullMarkup } end

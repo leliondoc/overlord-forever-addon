@@ -228,6 +228,46 @@ end
 local function key(client) return client.name:lower() end
 
 -- ---------------------------------------------------------------------------
+-- 0. A planned group (2.11.0) by hand: passed on with its own version, at the cost of any other
+-- listing; a client of before neither lists it nor blames whoever passed it on
+-- ---------------------------------------------------------------------------
+do
+    local function chain(delay)
+        reset()
+        local alice, bob, carl, past = newClient("Alice Smith"), newClient("Bob Stone"), newClient("Carl Reed"), newClient("Past Reed")
+        past.GF.VERSIONS = { ["1"] = true }
+        link(alice, bob); link(bob, carl); link(bob, past)
+        assert(alice.GF:Publish(spec({ delay = delay })))
+        advance(30)
+        return #log, alice, bob, carl, past
+    end
+    local open = chain(0)
+    local cost, alice, bob, carl, past = chain(60)
+    assert(cost == open and cost > 1, "a planned listing costs " .. cost .. " messages, an open one " .. open)
+    local start = alice.GF.own.start
+    assert(start and bob.GF.board[key(alice)].start == start and carl.GF.board[key(alice)].start == start, "the start was lost on the way")
+    assert(#sent(bob, "^G:2:2:", carl) == 1 and #sent(bob, "^G:2:2:", past) == 1)
+    assert(past.GF.boardCount == 0 and past.GF.strikeCount == 0, "an older client blames a relay")
+    -- A pull: planned and open rows in messages of their own.
+    hear(bob, G(1, "Dora Hill", rev()), "Dora Hill")
+    local late, old = newClient("Late Reed"), newClient("Old Reed")
+    old.GF.VERSIONS = { ["1"] = true }
+    for _, asker in ipairs({ late, old }) do
+        link(asker, bob)
+        asker.GF._pull = nil
+        asker.GF:MaybePull()
+        hear(bob, "Q:1", asker.name)
+        deliver()
+    end
+    local kinds = {}
+    for _, msg in ipairs(sent(bob, "^B:", late)) do
+        kinds[msg.text:sub(3, 3)] = (kinds[msg.text:sub(3, 3)] or 0) + 1
+        assert((msg.text:sub(3, 3) == "2") == (msg.text:find("Alice Smith", 1, true) ~= nil), "a planned row under the wrong version")
+    end
+    assert(kinds["1"] == 1 and kinds["2"] == 1, "a planned row shares a message with an open one")
+end
+
+-- ---------------------------------------------------------------------------
 -- 1. Mode: waits without a contact, publishes by hand with one, never "unavailable"
 -- ---------------------------------------------------------------------------
 do

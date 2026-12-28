@@ -25,6 +25,11 @@
 -- of a small bucket of its own, and none while the directory's chain is short of tokens
 -- (captures first). With no contact yet the listing waits ("connecting").
 --
+-- Planned groups (2.11.0): a listing may carry its start, up to three hours ahead, on a quarter of
+-- an hour. Whoever signs up is kept on the leader's list ("booked") and invited when it starts.
+-- The start travels in the listing's flags (PackFlags): no message, field or re-send of its own,
+-- under PLAN_VERSION so that a client that does not know it leaves the listing alone.
+--
 -- Fully cut in instances: nothing sent, read or invited (Overlord:SuspendForInstance).
 Overlord = Overlord or {}
 local GF = Overlord.GroupFinder or {}
@@ -48,6 +53,13 @@ end
 
 GF.PREFIX = "OverlordGF"
 GF.VERSION = "1"
+GF.PLAN_VERSION = "2"
+GF.VERSIONS = { [GF.VERSION] = true, [GF.PLAN_VERSION] = true }
+GF.PLAN_DELAYS = { 0, 30, 60, 120, 180 } -- minutes from now, up to the next quarter of an hour
+GF.PLAN_STEP = 900
+GF.PLAN_AHEAD = 4 * 3600      -- a start further away is not one of ours
+GF.PLAN_REMIND = 600          -- leader and players are told that long before
+GF.PLAN_GRACE = 600           -- the leader away at the start: his group still opens that long after
 GF.MAX_MSG = 160
 GF.LEVEL_MAX = 80
 
@@ -171,7 +183,8 @@ GF.PULL_ANSWER_GAP = 60       -- one answer per asker a minute, PULL_ANSWERS_PER
 GF.PULL_HOLDERS = 8
 GF.PULL_ANSWERS_PER_MIN = 6
 
-GF.REPLY_STATUS = { i = "invited", p = "pending", d = "declined", f = "full", x = "gone", l = "level" }
+GF.REPLY_STATUS = { i = "invited", p = "pending", d = "declined", f = "full", x = "gone", l = "level",
+    b = "booked" }
 GF.UNPUBLISH_TEXT = {
     lead = { "GF_CHAT_LEAD", "Your listing was withdrawn: you no longer lead the group." },
     expired = { "GF_CHAT_EXPIRED", "Your listing expired after an hour without a new member." },
@@ -242,6 +255,42 @@ local function Int(text, lo, hi, digits)
     if not n or n < lo or n > hi then return nil end
     return n
 end
+
+-- The start of a planned group (server time), from a delay in minutes; nil = now.
+function GF.PlanStart(minutes, now)
+    minutes = tonumber(minutes) or 0
+    if minutes <= 0 then return nil end
+    return math.ceil(((now or ServerNow()) + minutes * 60) / GF.PLAN_STEP) * GF.PLAN_STEP
+end
+
+-- Flags on the wire: 1 automatic, 2 raid, then the quarter of the day it starts at (1 to 96, times
+-- four; none: open now).
+function GF.SlotOf(start) return start / GF.PLAN_STEP % 96 + 1 end
+
+function GF.PackFlags(auto, raid, start)
+    return (auto and 1 or 0) + (raid and 2 or 0) + (start and 4 * GF.SlotOf(start) or 0)
+end
+
+-- The start those flags carry: nil once past; false when it cannot be ours.
+function GF.UnpackStart(flags, now)
+    local slot = math.floor(flags / 4)
+    if slot == 0 then return nil end
+    now = now or ServerNow()
+    local quarter = math.floor(now / GF.PLAN_STEP)
+    local ahead = (slot - 1 - quarter) % 96
+    if ahead == 0 or ahead >= 48 then return nil end
+    local start = (quarter + ahead) * GF.PLAN_STEP
+    if start - now > GF.PLAN_AHEAD then return false end
+    return start
+end
+
+-- The start of a listing still ahead (our own, a row of the board, a booking), else nil.
+function GF.Ahead(listing)
+    local start = listing and listing.start
+    return start and start > ServerNow() and start or nil
+end
+
+function GF.Clock(start) return date("%H:%M", start) end
 
 -- Rev a is newer than rev b (both mod REV_MOD, half the circle ahead).
 local function RevNewer(a, b)
@@ -616,12 +665,38 @@ function GF:ScheduleSend(delay)
     end)
 end
 
+local function InOurGroup(app)
+    local sync = Overlord.Sync
+    return sync ~= nil and sync.SenderIsInOurGroup ~= nil and sync:SenderIsInOurGroup(app.raw) or false
+end
+
+-- The head count shown: the group, and those booked for the start, each one until he is in or
+-- his place is given up (otherwise the boards would say 1/40 while forty come in).
+function GF:OwnCount()
+    local own = self.own
+    if not own or not (own.start or own.planned) then return self:GroupSize() end
+    -- (Before the start the leader may be in somebody else's group.)
+    local lead = self:CanLead()
+    local count = lead and self:GroupSize() or 1
+    for _, app in ipairs(own.bookings or self.pending) do
+        if app.booked and not (lead and InOurGroup(app)) then count = count + 1 end
+    end
+    if own.planned then
+        for _, slot in pairs(self.outstanding) do
+            if slot.app and slot.app.booked and not InOurGroup(slot.app) then count = count + 1 end
+        end
+    end
+    return math.min(own.cap, count)
+end
+
+function GF:OwnVersion() return GF.Ahead(self.own) and self.PLAN_VERSION or self.VERSION end
+
 -- The listing's fields from the faction on (L and G share them).
 function GF:OwnBody(faction, count, raid, ttl)
     local own = self.own
     return string.format("%s:%s:%s:%s:%d:%d:%d:%d:%d:%d:%d", faction,
         own.intent, own.kind, own.target, own.cap, count, own.minLevel,
-        (own.auto and 1 or 0) + (raid and 2 or 0), self:PlayerClassIndex(), self:PlayerLevel(), ttl)
+        GF.PackFlags(own.auto, raid, GF.Ahead(own)), self:PlayerClassIndex(), self:PlayerLevel(), ttl)
 end
 
 function GF:TrySend()
@@ -633,8 +708,8 @@ function GF:TrySend()
     if mode ~= "channel" then return self:TrySpread(own, faction, mode) end
     local now = GetTime()
     local interval = self:HeartbeatInterval()
-    local count, raid = self:GroupSize(), self:IsRaid()
-    local msg = "L:" .. self.VERSION .. ":" .. self:OwnBody(faction, count, raid, math.floor(interval * 2 + 30))
+    local count, raid = self:OwnCount(), self:IsRaid()
+    local msg = "L:" .. self:OwnVersion() .. ":" .. self:OwnBody(faction, count, raid, math.floor(interval * 2 + 30))
     local ok, why = self:SendToChannel(msg)
     if ok then
         own.tries, own.polls, own.refusals = 0, 0, 0
@@ -678,10 +753,13 @@ function GF:TrySend()
     self:ScheduleSend(delay)
 end
 
-function GF:CheckPublish()
+function GF:CheckPublish(spec)
     if InInstance() then return false, "GF_ERR_INSTANCE" end
     if not self:FactionCode() or not self:PlayerName() then return false, "GF_ERR_NOT_READY" end
-    if not self:CanLead() then return false, "GF_ERR_NOT_LEADER" end
+    -- (A group planned for later is published from inside somebody else's: he leads his own then.)
+    if not self:CanLead() and not (spec and (GF.Ahead(spec) or (tonumber(spec.delay) or 0) > 0)) then
+        return false, "GF_ERR_NOT_LEADER"
+    end
     if self:ChannelState() == "closed" then return false, "GF_LIVE_CLOSED" end
     return true
 end
@@ -725,10 +803,34 @@ function GF:SaveOwn()
     db.form = { intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
         minLevel = own.minLevel, auto = own.auto }
     -- (The copies by hand too: after a reload their withdrawal still reaches who holds them.)
+    -- (Just started, with players still to invite: those come back too.)
+    local start, bookings = own.start, own.bookings
+    if own.openedStart and ServerNow() - own.openedStart <= self.PLAN_GRACE then
+        for _, app in ipairs(self.pending) do
+            if app.booked then
+                start, bookings = own.openedStart, bookings or {}
+                bookings[#bookings + 1] = app
+            end
+        end
+    end
     db.own = { intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
         minLevel = own.minLevel, auto = own.auto, by = self:PlayerName(), at = ServerNow(),
+        start = start, reminded = own.reminded, bookings = bookings,
         rev = own.spreadLive and own.rev or nil, heldLast = own.spreadLive and own.heldLast or nil,
         heldPrev = own.spreadLive and own.heldPrev or nil }
+end
+
+-- One listing is saved, for the character that plays; a group planned by another one waits aside.
+function GF:SwapPlans(db, me)
+    local plans, own = type(db.plans) == "table" and db.plans or {}, db.own
+    if type(own) == "table" and own.start and type(own.by) == "string" and own.by ~= me then
+        plans[own.by], db.own = own, nil
+    end
+    if db.own == nil and plans[me] then db.own, plans[me] = plans[me], nil end
+    for name, plan in pairs(plans) do
+        if type(plan) ~= "table" or ServerNow() - (tonumber(plan.start) or 0) > 86400 then plans[name] = nil end
+    end
+    db.plans = next(plans) and plans or nil
 end
 
 -- A saved list of holders, checked (the saved variables are only ours, but a bad edit must not
@@ -752,15 +854,32 @@ function GF:RestoreSpread(own, saved)
     if not self._lastRev or RevNewer(rev, self._lastRev) then self._lastRev = rev end
 end
 
--- spec = { intent, kind, target, cap, minLevel, auto }
+-- The players booked, saved: each one checked again.
+function GF:SavedBookings(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for _, app in ipairs(list) do
+        local key, canon = self:SenderKey(type(app) == "table" and app.raw or nil)
+        if key and #out < 39 and not out[key] then
+            out[#out + 1] = { key = key, name = canon, raw = app.raw, class = tonumber(app.class) or 0,
+                level = tonumber(app.level) or 1, booked = true, at = GetTime() }
+            out[key] = true
+        end
+    end
+    for index = 1, #out do out[out[index].key] = nil end
+    return out
+end
+
+-- spec = { intent, kind, target, cap, minLevel, auto, delay (minutes) }
 function GF:Publish(spec, restored)
-    local ok, err = self:CheckPublish()
+    local ok, err = self:CheckPublish(spec)
     if not ok then return false, err end
     if type(spec) ~= "table" or not self.INTENTS[spec.intent] or not self.KINDS[spec.kind]
         or not self.SIZE_OK[spec.cap] or not self:IsValidTarget(spec.kind, spec.target or "") then
         return false, "GF_ERR_FORM"
     end
-    if self:GroupSize() >= spec.cap then return false, "GF_ERR_GROUP_FULL" end
+    -- (A planned group put back keeps its players, whatever party its leader is in by now.)
+    if not (restored and spec.start) and self:CanLead() and self:GroupSize() >= spec.cap then return false, "GF_ERR_GROUP_FULL" end
     local minLevel = math.floor(tonumber(spec.minLevel) or 0)
     minLevel = math.max(0, math.min(self.LEVEL_MAX, minLevel))
     local now = GetTime()
@@ -770,8 +889,8 @@ function GF:Publish(spec, restored)
     -- second, see FarewellPending), never invited into it.
     if not old then
         self:ClearPending()
-    elseif old.intent ~= spec.intent or old.kind ~= spec.kind or old.target ~= (spec.target or "") then
-        self:FarewellPending()
+    elseif old.bookings or old.intent ~= spec.intent or old.kind ~= spec.kind or old.target ~= (spec.target or "") then
+        self:FarewellPending(old.bookings)
         self:ClearPending()
     end
     -- A listing that went from hand to hand and is replaced: its copies give way to the
@@ -780,6 +899,12 @@ function GF:Publish(spec, restored)
         minLevel = minLevel, auto = spec.auto == true, activityAt = now,
         seenCount = self:GroupSize(), state = "sending", tries = 0 }
     self.own.info = self:DescribeTarget(spec.kind, self.own.target)
+    -- (Put back after its start: still planned, the next tick opens it.)
+    if restored then self.own.start = tonumber(spec.start) else self.own.start = GF.PlanStart(spec.delay) end
+    if self.own.start then
+        self.own.bookings = restored and self:SavedBookings(spec.bookings) or {}
+        self.own.reminded = restored and spec.reminded or nil
+    end
     -- ... until the new copy has left: a withdrawal meanwhile still reaches the old copy's
     -- holders (kept across a replacement and, saved, across a reload).
     if old and old.spreadLive and old.rev then
@@ -793,6 +918,7 @@ function GF:Publish(spec, restored)
     self:SaveOwn()
     self:EnsureTicker()
     self:ScheduleSend(restored and 3 or 0.2)
+    if self.own.start then self:PlanChanged() end
     self:Touch()
     return true
 end
@@ -847,13 +973,18 @@ end
 -- The sign-ups still waiting when the listing goes (withdrawn, expired, replaced): each
 -- player is told "gone" once, FAREWELL_GAP apart, so that his window does not wait for an
 -- answer that will never come. One who signed up again meanwhile is left alone.
-function GF:FarewellPending()
+function GF:FarewellPending(bookings)
     local apps = {}
-    for i = 1, math.min(#self.pending, self.PENDING_MAX) do apps[i] = self.pending[i] end
+    for i, app in ipairs(self.pending) do apps[i] = app end
+    for _, app in ipairs(bookings or {}) do apps[#apps + 1] = app end
+    self:Farewell(apps, "x")
+end
+
+function GF:Farewell(apps, code)
     for i, app in ipairs(apps) do
         C_Timer.After(self.FAREWELL_GAP * i, function()
-            if InInstance() or GF.pendingByKey[app.key] or GF.outstanding[app.key] then return end
-            GF:Reply(app.name, "x", true)
+            if InInstance() or GF.pendingByKey[app.key] or GF.outstanding[app.key] or GF:FindBooking(app.key) then return end
+            GF:Reply(app.name, code, true)
         end)
     end
 end
@@ -876,7 +1007,7 @@ function GF:Unpublish(reason)
     self.own = nil
     self._sendGen = (self._sendGen or 0) + 1
     self._handHoldUntil = nil
-    self:FarewellPending()
+    self:FarewellPending(own.bookings)
     self:ClearPending()
     self:SaveOwn()
     -- 2.3.0: copies by hand and the channel carrying again before the next turn: the channel's
@@ -890,6 +1021,7 @@ function GF:Unpublish(reason)
         local me = self:PlayerName()
         if me then self:SendGuild("X:" .. self.VERSION .. ":" .. self.HANDS .. ":" .. me .. ":" .. own.rev) end
     end
+    if own.start then self:PlanChanged() end
     local text = self.UNPUBLISH_TEXT[reason]
     if text then Notify(T(text[1], text[2])) end
     self:Touch()
@@ -931,6 +1063,67 @@ function GF:ClearPending()
     end
     self.outstandingCount = kept
     self._inviteSlot = nil
+end
+
+-- Kept for the start of a planned group (OnSignup).
+function GF:FindBooking(key)
+    for index, app in ipairs(self.own and self.own.bookings or {}) do
+        if app.key == key then return index, app end
+    end
+end
+
+function GF:Book(key, canon, raw, class, level, now)
+    local own = self.own
+    if self:FindBooking(key) then return self:Reply(canon, "b") end
+    if self:OwnCount() >= own.cap then return self:Reply(canon, "f") end
+    local app = { key = key, name = canon, raw = raw, class = class, level = level, booked = true, at = now }
+    own.bookings[#own.bookings + 1] = app
+    self:Reply(canon, "b")
+    self:NotifyApplicant(app, now)
+    self:BookingsChanged()
+end
+
+function GF:Unbook(key)
+    local index, app = self:FindBooking(key)
+    if not index then return nil end
+    table.remove(self.own.bookings, index)
+    self:BookingsChanged()
+    return app
+end
+
+-- (The new head count leaves like a new member's: never at once, see OnRosterSettled.)
+function GF:BookingsChanged()
+    self:SaveOwn()
+    self:OnRosterSettled()
+end
+
+-- The start: the listing opens, and those booked are invited in the order they signed up,
+-- whatever the leader chose for the others (he had until now to refuse them).
+function GF:OpenPlan(now)
+    local own = self.own
+    if not self:CanLead() then return self:Unpublish("lead") end
+    local bookings, invited = own.bookings or {}, 0
+    own.openedStart, own.start, own.bookings, own.reminded = own.start, nil, nil, nil
+    -- (openKeys: one who was busy at the start asks once more, see OnSignup.)
+    own.openKeys = {}
+    for _, app in ipairs(bookings) do
+        if not self.pendingByKey[app.key] and not InOurGroup(app) then
+            app.at = now
+            self.pending[#self.pending + 1] = app
+            self.pendingByKey[app.key] = app
+            own.openKeys[app.key] = true
+            invited = invited + 1
+        end
+    end
+    own.planned, own.activityAt, own.forceSpread = true, now, true
+    own.seenCount = self:OwnCount()
+    Notify(invited > 0 and string.format(T("GF_CHAT_PLAN_OPEN", "Your planned group starts. Invitations: %d."), invited)
+        or T("GF_CHAT_PLAN_OPEN_NONE", "Your planned group starts: its listing is open to everyone."))
+    self:SaveOwn()
+    self:PlanChanged()
+    self:ScheduleSend(0.2)
+    self:DrainPending()
+    self:Touch()
 end
 
 -- Invited players leave the count once they are in the group, or after a minute.
@@ -1058,18 +1251,27 @@ function GF:Accept(key)
 end
 
 function GF:Decline(key)
-    local app = self:RemovePending(key)
+    local app, planned = self:RemovePending(key), nil
+    if not app then app, planned = self:Unbook(key), self.own and self.own.start end
     if not app then return false end
     local now = GetTime()
     if not self.muted[key] then
         self.muted, self.mutedCount = MakeRoom(self.muted, self.mutedCount, 128, GF.IsPast, now)
         self.mutedCount = self.mutedCount + 1
     end
-    self.muted[key] = now + self.DECLINE_MUTE
-    if self.own then self.own.activityAt = now end
+    -- (Refused for a planned group: until it has started.)
+    self.muted[key] = now + self:DeclineWait(planned)
+    if self.own then
+        self.own.activityAt = now
+        if self.own.openKeys then self.own.openKeys[key] = nil end
+    end
     self:Reply(app.name, "d", true)
     self:Touch()
     return true
+end
+
+function GF:DeclineWait(start)
+    return math.max(self.DECLINE_MUTE, start and start - ServerNow() + self.PLAN_GRACE or 0)
 end
 
 -- A request the automatic invitation may take by itself: not one sent back by the
@@ -1082,7 +1284,7 @@ function GF:HasQueuedAuto()
     -- (One below a raised minimum level waits for a click: not queued for the automatic one.)
     local floor = (self.own and self.own.minLevel) or 0
     for _, app in ipairs(self.pending) do
-        if IsAutoRequest(app) and (tonumber(app.level) or 0) >= floor then return true end
+        if IsAutoRequest(app) and (app.booked or (tonumber(app.level) or 0) >= floor) then return true end
     end
     return false
 end
@@ -1091,17 +1293,40 @@ end
 -- goes in now, in arrival order. Requests kept for the leader's click stay.
 function GF:DrainPending()
     local own = self.own
-    if not own or not own.auto then return end
+    if not own or own.start or not (own.auto or own.planned) then return end
+    -- A planned group of more than five becomes a raid by itself when a booked player finds no
+    -- room in the party: asked of the game once, then it is the leader's click.
+    if own.planned and own.cap > 5 and not own.raidAsked and not self:CanInviteNow()
+        and self:BookedWaiting() and self:ConvertToRaid() then
+        own.raidAsked = true
+        C_Timer.After(5, function()
+            if GF.own ~= own or InInstance() or GF:IsRaid() or not GF:BookedWaiting() then return end
+            Notify(T("GF_NEED_RAID", "Group of five: convert to raid to keep inviting.")
+                .. " |cFF71D5FF|Haddon:Overlord:call:r:0|h[" .. T("GF_CONVERT", "Convert to raid") .. "]|h|r")
+        end)
+    end
     local index = 1
     while self.pending[index] and self:CanInviteNow() and self:HasRoom() do
         local app = self.pending[index]
         -- (2.3.0: one who signed up before the leader raised the minimum level waits for a click.)
-        if IsAutoRequest(app) and (tonumber(app.level) or 0) >= (own.minLevel or 0) then
+        if IsAutoRequest(app) and (app.booked or own.auto and (tonumber(app.level) or 0) >= (own.minLevel or 0)) then
             self:Invite(app)
         else
             index = index + 1
         end
     end
+    -- (Full: those booked who are left are told, they would wait for nothing.)
+    if own.planned and self:GroupSize() >= own.cap then
+        local left = {}
+        for _, app in ipairs(self.pending) do if app.booked then left[#left + 1] = app end end
+        for _, app in ipairs(left) do self:RemovePending(app.key) end
+        self:Farewell(left, "f")
+    end
+end
+
+function GF:BookedWaiting()
+    for _, app in ipairs(self.pending) do if app.booked and IsAutoRequest(app) then return true end end
+    return false
 end
 
 -- One chat line per player and per listing, 20 s apart at most.
@@ -1116,6 +1341,11 @@ function GF:NotifyApplicant(app, now)
     self._notifiedAt = now
     own.told[app.key] = true
     own.toldCount = own.toldCount + 1
+    if app.booked then
+        Notify(string.format(T("GF_CHAT_BOOKED", "%s (level %d) signed up for your group at %s. %d/%d."),
+            app.name, app.level, GF.Clock(own.start), self:OwnCount(), own.cap))
+        return
+    end
     -- An automatic listing stalled at five: the leader is told what unblocks it, once.
     if own.auto and not own.raidTold and IsAutoRequest(app)
         and not self:IsRaid() and self:GroupSize() >= 5 then
@@ -1183,6 +1413,8 @@ function GF:SweepBoard(now)
         if entry.expires <= now then
             self:RemoveEntry(key)
             removed = true
+        elseif entry.start and not GF.Ahead(entry) then
+            entry.start, removed = nil, true
         end
     end
     return removed
@@ -1190,9 +1422,9 @@ end
 
 -- The fields of a listing from the faction on (L, G and B share them), checked: a table
 -- of values, or nil when malformed. ttlMax: 999 on the channel, HAND_TTL_MAX by hand.
-function GF:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra, ttlMax)
+function GF:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra, ttlMax, ver)
     cap, count, minLevel = Int(cap, 5, 40), Int(count, 1, 40), Int(minLevel, 0, self.LEVEL_MAX)
-    flags, class = Int(flags, 0, 3), Int(class, 0, #self.CLASSES)
+    flags, class = Int(flags, 0, 387), Int(class, 0, #self.CLASSES)
     level, ttl = Int(level, 1, self.LEVEL_MAX), Int(ttl, 1, ttlMax, ttlMax > 999 and 4 or 3)
     if extra or not (cap and count and minLevel and flags and class and level and ttl)
         or not self.SIZE_OK[cap] or not self.INTENTS[intent] or not self.KINDS[kind]
@@ -1200,7 +1432,12 @@ function GF:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, cl
         or (kind == "w" and target ~= "") or (kind ~= "w" and not IsPlaceId(target)) then
         return nil
     end
-    return { fac = fac, intent = intent, kind = kind, target = target, cap = cap, count = count,
+    -- (A start only travels under its own version.)
+    if flags > 3 and ver ~= self.PLAN_VERSION then return nil end
+    local start = GF.UnpackStart(flags)
+    if start == false then return nil end
+    flags = flags % 4
+    return { fac = fac, start = start, intent = intent, kind = kind, target = target, cap = cap, count = count,
         minLevel = minLevel, flags = flags, class = class, level = level, ttl = ttl }
 end
 
@@ -1215,8 +1452,8 @@ function GF:OnListing(text, sender)
     local _, ver, fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra =
         strsplit(":", text, 14)
     -- Another protocol version is not ours to judge.
-    if ver ~= self.VERSION then return end
-    local p = self:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra, 999)
+    if not self.VERSIONS[ver] then return end
+    local p = self:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra, 999, ver)
     if not p then return self:Strike(key, now) end
     if p.fac ~= self:FactionCode() then return end
     -- A place this version does not know cannot be worded: no row, no blame.
@@ -1273,9 +1510,9 @@ function GF:PutEntry(key, canon, raw, p, now, expires, hearsayOnly)
     end
     if entry.intent ~= intent or entry.cap ~= cap or entry.count ~= count
         or entry.minLevel ~= minLevel or entry.auto ~= auto or entry.raid ~= raid
-        or entry.class ~= class or entry.level ~= level then
+        or entry.class ~= class or entry.level ~= level or entry.start ~= p.start then
         entry.intent, entry.cap, entry.count, entry.minLevel = intent, cap, count, minLevel
-        entry.auto, entry.raid, entry.class, entry.level = auto, raid, class, level
+        entry.auto, entry.raid, entry.class, entry.level, entry.start = auto, raid, class, level, p.start
         changed = true
     end
     entry.raw = raw
@@ -1308,9 +1545,16 @@ function GF:OnSignup(text, sender)
     end
     self.requestSeen[key] = now
     if not self:TakeSignupToken(now) then return end
-    local _, ver, fac, intent, kind, target, class, level, extra = strsplit(":", text, 9)
-    if ver ~= self.VERSION then return end
+    local _, ver, fac, intent, kind, target, class, level, slot, extra = strsplit(":", text, 10)
+    if not self.VERSIONS[ver] then return end
     class, level = Int(class, 0, #self.CLASSES), Int(level, 1, self.LEVEL_MAX)
+    -- (A planned group's request ends with the start its author saw.)
+    if ver == self.PLAN_VERSION then
+        slot = Int(slot, 1, 96)
+        if not slot then return self:Strike(key, now) end
+    elseif slot then
+        return self:Strike(key, now)
+    end
     if extra or not class or not level or (fac ~= "A" and fac ~= "H")
         or not self.INTENTS[intent] or not self.KINDS[kind]
         or (kind == "w" and target ~= "") or (kind ~= "w" and not IsPlaceId(target)) then
@@ -1321,15 +1565,29 @@ function GF:OnSignup(text, sender)
     if sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon) then return end
     local mutedUntil = self.muted[key]
     if mutedUntil and mutedUntil > now then return end
+    if self.own and self.own.start and not GF.Ahead(self.own) then self:OpenPlan(now) end
     local own = self.own
-    -- The listing the player saw is gone or changed.
+    -- The listing the player saw is gone or changed. (A place in a planned group is only taken by
+    -- one who saw its start: PLAN_VERSION.)
     if not own or own.intent ~= intent or own.kind ~= kind or own.target ~= target
-        or not self:CanLead() then
+        or own.start and (ver ~= self.PLAN_VERSION or slot ~= GF.SlotOf(own.start)) or not (own.start or self:CanLead()) then
         return self:Reply(canon, "x")
     end
-    if sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(sender) then return end
+    if not own.start and sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(sender) then return end
     if level < own.minLevel then return self:Reply(canon, "l") end
+    if own.start then return self:Book(key, canon, sender, class, level, now) end
     self:PruneOutstanding(now)
+    -- Booked, but in a group or an instance at the start: he is free now, and the invitation that
+    -- missed him is forgotten. Once.
+    local late = own.openKeys and own.openKeys[key] and not self.pendingByKey[key]
+    if late then
+        own.openKeys[key] = nil
+        local slot = self.outstanding[key]
+        if slot and slot.sent then
+            self.outstanding[key] = nil
+            self.outstandingCount = self.outstandingCount - 1
+        end
+    end
     -- Whoever already waits goes first (arrival order).
     self:DrainPending()
     if self.outstanding[key] then return self:Reply(canon, "i") end
@@ -1339,12 +1597,12 @@ function GF:OnSignup(text, sender)
         app.at = now
         return self:Reply(canon, "p")
     end
-    app = { key = key, name = canon, raw = sender, class = class, level = level, at = now }
+    app = { key = key, name = canon, raw = sender, class = class, level = level, at = now, booked = late or nil }
     -- Invited less than two minutes ago (left again, or was removed): the leader
     -- decides this time. The two-minute rule holds here, not only on the player's side.
     local invitedAt = self.invitedAt[key]
-    if invitedAt and now - invitedAt < self.SIGNUP_COOLDOWN then app.held = true end
-    if own.auto and not app.held and not self:HasQueuedAuto() and self:CanInviteNow() then
+    if invitedAt and now - invitedAt < self.SIGNUP_COOLDOWN and not late then app.held = true end
+    if (own.auto or late) and not app.held and not self:HasQueuedAuto() and self:CanInviteNow() then
         return self:Invite(app)
     end
     if #self.pending >= self.PENDING_MAX then return self:Reply(canon, "f") end
@@ -1361,6 +1619,7 @@ function GF:OnCancel(text, sender)
     if text ~= "C:" .. self.VERSION then return end
     local key = self:SenderKey(sender)
     if not key then return end
+    if self:Unbook(key) then return end
     local changed = self:RemovePending(key) ~= nil
     local slot = self.outstanding[key]
     if slot and not slot.sent then
@@ -1399,9 +1658,142 @@ function GF:OnNotReceived(text, sender)
     self:Touch()
 end
 
+-- The place this player holds in a planned group, per character, kept through a reload:
+-- { key, name, start, intent, kind, target, told }.
+function GF:Booking()
+    if self._booking == nil then
+        local db, me = self:DB(), self:PlayerName()
+        if not db or not me then return nil end
+        local saved = type(db.booked) == "table" and db.booked[me] or nil
+        self._booking = type(saved) == "table" and type(saved.key) == "string" and type(saved.name) == "string"
+            and tonumber(saved.start) and saved or false
+    end
+    local booking = self._booking
+    local past = booking and ServerNow() - booking.start or 0
+    if past > self.PLAN_GRACE then
+        self:SetBooking(nil)
+        -- (Not a word days later.)
+        if past < 2 * self.PLAN_GRACE then self:SayPlanOff(booking) end
+        return nil
+    end
+    return booking or nil
+end
+
+function GF:SetBooking(booking)
+    self._booking = booking or false
+    local db, me = self:DB(), self:PlayerName()
+    if db and me then
+        if type(db.booked) ~= "table" then db.booked = {} end
+        db.booked[me] = booking
+    end
+    if booking then self:EnsureTicker() end
+    self:PlanChanged()
+    self:Touch()
+end
+
+-- The Tools flap writes the next planned start.
+function GF:PlanChanged()
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
+end
+
+function GF:CancelBooking()
+    local booking = self:Booking()
+    if not booking then return false end
+    self:SetBooking(nil)
+    self:Whisper(booking.name, "C:" .. self.VERSION)
+    return true
+end
+
+local ACTIVE = { sent = true, pending = true, invited = true }
+
+-- In the group of that player.
+function GF:IsWith(name)
+    local sync = Overlord.Sync
+    return self:IsGrouped() and sync ~= nil and sync.SenderIsInOurGroup ~= nil and sync:SenderIsInOurGroup(name) or false
+end
+
+-- His group starts: the place becomes a request like any other, waiting for the invitation. In a
+-- group or away at that moment, the invitation misses him: he asks again once free (OnTick).
+-- invited: his leader just said the invitation is sent.
+function GF:PromoteBooking(booking, now, invited)
+    if not booking.open then
+        booking.open = true
+        booking.busy = self:IsGrouped() or ServerNow() - booking.start > 60 or nil
+        self:PlanChanged()
+    end
+    if booking.busy and not invited or self:IsGrouped() or self.apply and ACTIVE[self.apply.status] then return end
+    self.apply = { key = booking.key, name = booking.name, at = now, sentAt = now, status = "pending" }
+    self:Touch()
+end
+
+function GF:AskAgain(booking)
+    local entry = self.board[booking.key]
+    if self.apply or not entry or GF.Ahead(entry) or not self:CanSignUp(entry) then return end
+    booking.asked = self:SignUp(booking.key) or nil
+end
+
+function GF:SayPlanOff(booking)
+    Notify(string.format(T("GF_CHAT_PLAN_OFF", "%s's group at %s: your place is cancelled."),
+        booking.name, GF.Clock(booking.start)))
+end
+
+-- An answer of the leader who holds our place. True when it ended that place, before or after the
+-- start.
+function GF:OnBookingReply(status, key)
+    local booking = self:Booking()
+    if not booking or booking.key ~= key then return false end
+    local ours = self.apply and self.apply.key == key
+    if status == "invited" then
+        if not ours then self:PromoteBooking(booking, GetTime(), true) end
+        return false
+    end
+    if status ~= "gone" and status ~= "declined" and status ~= "full" then return false end
+    -- (Gone, by its leader's own word: the row we asked from goes too, as in OnReply.)
+    local entry = status == "gone" and ours and self.board[key]
+    if entry and entry.rev and entry.rev == self.apply.rev then
+        BookPut(self.books.withdrawn, key, { rev = entry.rev }, GetTime())
+        self:RemoveEntry(key)
+    end
+    if ours then self:EndApply() end
+    if status == "declined" then self:NoteDeclined(key, self:DeclineWait(booking.start)) end
+    self:SetBooking(nil)
+    self:SayPlanOff(booking)
+    return true
+end
+
+-- Remembered as long as the leader's client ignores us: a new click would be a whisper into the
+-- void and a false "no answer".
+function GF:NoteDeclined(key, wait)
+    local now = GetTime()
+    if not self.declinedBy[key] then
+        self.declinedBy, self.declinedCount = MakeRoom(self.declinedBy, self.declinedCount, 64, GF.IsPast, now)
+        self.declinedCount = self.declinedCount + 1
+    end
+    self.declinedBy[key] = now + wait
+    self:EnsureTicker()
+end
+
+-- Our request is over; the one set aside while we signed up for a later group goes on (SignUp).
+function GF:EndApply()
+    local aside = self.apply and self.apply.aside
+    if aside and aside.status == "sent" then aside.status = "pending" end
+    self.apply = aside
+end
+
 function GF:OnReply(text, sender)
+    if #text == 5 and text:sub(1, 4) == "R:" .. self.VERSION .. ":"
+        and self:OnBookingReply(self.REPLY_STATUS[text:sub(5, 5)], self:SenderKey(sender)) then return end
     local apply = self.apply
     if not apply then return end
+    local aside = apply.aside
+    if aside and #text == 5 and self:SenderKey(sender) == aside.key then
+        local status = self.REPLY_STATUS[text:sub(5, 5)]
+        if status and status ~= "booked" then
+            aside.status, aside.at = status, GetTime()
+            if status == "invited" then self:NoteInvitedBy(aside.name) end
+        end
+        return
+    end
     -- A lost invitation is tried again from the leader's click: "invited" is read once
     -- more (once only: two "not received" per sign-up at most).
     local lost = apply.status == "lost"
@@ -1423,15 +1815,19 @@ function GF:OnReply(text, sender)
     if entry then entry.silent = nil end
     apply.status = status
     apply.at = GetTime()
+    if status == "booked" then
+        -- (Only for a group that said its start; one place at a time.)
+        self:EndApply()
+        if not apply.start then return self:Touch() end
+        local other = self:Booking()
+        if other and other.key ~= apply.key then self:CancelBooking() end
+        self:SetBooking({ key = apply.key, name = apply.name, start = apply.start })
+        Notify(string.format(T("GF_CHAT_PLAN_MINE", "You are signed up for %s's group at %s. The invitation comes at the start."),
+            apply.name, GF.Clock(apply.start)))
+        return
+    end
     if status == "declined" then
-        -- Remembered as long as the leader's client ignores us: a new click would be
-        -- a whisper into the void and a false "no answer".
-        if not self.declinedBy[apply.key] then
-            self.declinedBy, self.declinedCount = MakeRoom(self.declinedBy, self.declinedCount, 64,
-                GF.IsPast, apply.at)
-            self.declinedCount = self.declinedCount + 1
-        end
-        self.declinedBy[apply.key] = apply.at + self.DECLINE_MUTE
+        self:NoteDeclined(apply.key, self.DECLINE_MUTE)
     end
     if status == "invited" then
         self:NoteInvitedBy(apply.name)
@@ -1751,7 +2147,7 @@ function GF:TrySpread(own, faction, mode)
         end
         return self:ScheduleSend(15)
     end
-    local count, raid = self:GroupSize(), self:IsRaid()
+    local count, raid = self:OwnCount(), self:IsRaid()
     local changed = not own.spreadAt or count ~= own.sentCount or raid ~= own.sentRaid
     if not changed and not own.forceSpread and now - own.spreadAt < 2 * self.HAND_INTERVAL - 90 then
         own.tries = 0
@@ -1799,10 +2195,10 @@ function GF:SpreadOwn(own, faction, count, raid, now, changed)
     local rev = self:NextRev()
     local body = me .. ":" .. rev .. ":" .. self:OwnBody(faction, count, raid, self.HAND_TTL)
     local toContacts = math.min(granted, #picked)
-    local toPicked = self:WhisperList(picked, toContacts, "G:" .. self.VERSION .. ":1:" .. body)
+    local toPicked = self:WhisperList(picked, toContacts, "G:" .. self:OwnVersion() .. ":1:" .. body)
     local toLeaves = 0
     if granted > toContacts then
-        toLeaves = self:WhisperList(leaves, granted - toContacts, "G:" .. self.VERSION .. ":" .. self.HANDS .. ":" .. body)
+        toLeaves = self:WhisperList(leaves, granted - toContacts, "G:" .. self:OwnVersion() .. ":" .. self.HANDS .. ":" .. body)
     end
     local sent = toPicked + toLeaves
     if sent == 0 then return false end
@@ -1810,7 +2206,7 @@ function GF:SpreadOwn(own, faction, count, raid, now, changed)
     -- Who holds the listing: the last two copies' receivers, told again when it is withdrawn.
     own.heldPrev, own.heldLast = own.heldLast, MergeNames(Whispered(picked, leaves, toPicked, toLeaves))
     -- The guild mates online get the leader's copy too, at the last hand (never passed on).
-    self:SendGuild("G:" .. self.VERSION .. ":" .. self.HANDS .. ":" .. body)
+    self:SendGuild("G:" .. self:OwnVersion() .. ":" .. self.HANDS .. ":" .. body)
     self.handStats.own = self.handStats.own + 1
     -- (spreadLive is set by TrySpread right after: the copies are saved from there.)
     return true
@@ -1916,13 +2312,13 @@ function GF:OnSpreadListing(text, sender, viaGuild)
     local now = GetTime()
     local _, ver, hand, leader, rev, fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra =
         strsplit(":", text, 17)
-    if ver ~= self.VERSION then return end
+    if not self.VERSIONS[ver] then return end
     local key, _, leaderKey, leaderCanon = self:HandSources(sender, leader, now)
     if not key then return end
     local handN = hand and #hand == 1 and Int(hand, 1, self.HANDS) or nil
     rev = Int(rev, 0, self.REV_MOD - 1, 6)
     local p = self:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra,
-        self.HAND_TTL_MAX)
+        self.HAND_TTL_MAX, ver)
     if not (handN and rev and p) then return self:Strike(key, now) end
     -- The first hand is the leader's own copy: from anybody else it is made up.
     if handN == 1 and key ~= leaderKey then return self:Strike(key, now) end
@@ -1983,7 +2379,7 @@ function GF:ForwardSpread(text, hand, gatewayKey, leaderKey, now)
     local granted = self:TakeHandTokens(#picked + #leaves, now)
     if granted == 0 then return end
     BookPut(books.forwarded, leaderKey, { at = now }, now)
-    local head = "G:" .. self.VERSION .. ":"
+    local head = text:sub(1, 4)     -- "G:" and the listing's own version
     local rest = text:sub(#head + 2)
     local toContacts = math.min(granted, #picked)
     local toPicked = self:WhisperList(picked, toContacts, head .. (hand + 1) .. rest)
@@ -2097,6 +2493,8 @@ end
 
 function GF.CompareForPull(a, b)
     if a.open ~= b.open then return a.open end
+    -- (Planned groups last: they never share a message with the others, see OnPull.)
+    if a.plan ~= b.plan then return not a.plan end
     return a.sentAt > b.sentAt
 end
 
@@ -2130,28 +2528,28 @@ function GF:OnPull(text, sender)
         -- (Rows heard in a pull answer are never served again: their withdrawal may have missed us.)
         if entry.rev and not entry.hearsay and leaderKey ~= key and entry.expires > now
             and age < (entry.ttl or 0) - 30 then
-            rows[#rows + 1] = { open = entry.count < entry.cap, sentAt = entry.sentAt, entry = entry,
+            rows[#rows + 1] = { open = entry.count < entry.cap, sentAt = entry.sentAt, entry = entry, plan = GF.Ahead(entry) ~= nil,
                 text = self:BundleItem(entry.name, entry.rev, age, string.format("%s:%s:%s:%s:%d:%d:%d:%d:%d:%d:%d",
                     faction, entry.intent, entry.kind, entry.target, entry.cap, entry.count, entry.minLevel,
-                    (entry.auto and 1 or 0) + (entry.raid and 2 or 0), entry.class, entry.level, entry.ttl)) }
+                    GF.PackFlags(entry.auto, entry.raid, GF.Ahead(entry)), entry.class, entry.level, entry.ttl)) }
         end
     end
     table.sort(rows, GF.CompareForPull)
     local own, me = self.own, self:PlayerName()
     if own and own.spreadLive and own.rev and me and now - (own.spreadAt or -1e9) < self.HAND_TTL - 30 then
-        table.insert(rows, 1, { own = own, text = self:BundleItem(me, own.rev, now - own.spreadAt,
+        table.insert(rows, 1, { own = own, plan = GF.Ahead(own) ~= nil, text = self:BundleItem(me, own.rev, now - own.spreadAt,
             self:OwnBody(faction, own.sentCount, own.sentRaid, self.HAND_TTL)) })
     end
     if not rows[1] then return end
     BookPut(books.answered, key, { at = now }, now)
     minute.count = minute.count + 1
-    local head = "B:" .. self.VERSION .. ":"
+    -- (Planned and open rows never share a message: its version speaks for both.)
     local messages, current, inCurrent = {}, nil, 0
     -- (rowsOf: the rows each message carries, for their holders below.)
     local rowsOf, carried = {}, {}
     for i = 1, math.min(#rows, self.PULL_ROWS) do
         local item = rows[i].text
-        if current and inCurrent < self.PULL_PER_MSG and #current + 1 + #item <= self.PULL_BYTES then
+        if current and inCurrent < self.PULL_PER_MSG and carried[1].plan == rows[i].plan and #current + 1 + #item <= self.PULL_BYTES then
             current, inCurrent = current .. "|" .. item, inCurrent + 1
             carried[#carried + 1] = rows[i]
         else
@@ -2163,7 +2561,8 @@ function GF:OnPull(text, sender)
                 current = nil
                 break
             end
-            current, inCurrent, carried = head .. item, 1, { rows[i] }
+            current, inCurrent, carried = "B:" .. (rows[i].plan and self.PLAN_VERSION or self.VERSION) .. ":" .. item,
+                1, { rows[i] }
         end
     end
     if current and #messages < self.PULL_MSGS then
@@ -2194,8 +2593,8 @@ function GF:OnBundle(text, sender)
     if not askedAt or now - askedAt > self.PULL_WAIT or pull.msgs >= self.PULL_MSGS then return end
     if not self:IsContactSender(canon) then return end
     pull.msgs = pull.msgs + 1
-    local head = "B:" .. self.VERSION .. ":"
-    if text:sub(1, #head) ~= head then return end
+    local head = text:sub(1, 4)
+    if not self.VERSIONS[text:sub(3, 3)] or text:sub(4, 4) ~= ":" then return end
     local faction, books, sync = self:FactionCode(), self.books, Overlord.Sync
     local items, changedAny = 0, false
     -- Rows this contact already brought (hand copies and earlier answers): a made-up board is
@@ -2210,7 +2609,7 @@ function GF:OnBundle(text, sender)
         -- (An age past the lifetime is an old row, skipped below: no blame for an honest contact.)
         rev, age = Int(rev, 0, self.REV_MOD - 1, 6), Int(age, 0, 9999, 4)
         local p = self:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra,
-            self.HAND_TTL_MAX)
+            self.HAND_TTL_MAX, text:sub(3, 3))
         if not (leaderKey and rev and age and p) then return self:Strike(key, now) end
         local gone = BookGet(books.withdrawn, leaderKey, now)
         local entry = self.board[leaderKey]
@@ -2283,6 +2682,9 @@ end
 function GF:GetApplyStatus(key)
     local apply = self.apply
     if apply and apply.key == key then return apply.status end
+    if apply and apply.aside and apply.aside.key == key then return apply.aside.status end
+    local booking = self:Booking()
+    if booking and booking.key == key then return "booked" end
     local declinedUntil = self.declinedBy[key]
     if declinedUntil and declinedUntil > GetTime() then return "declined" end
     return nil
@@ -2323,8 +2725,11 @@ function GF:AnnounceNew(now)
     local info = best.info
     local place = info.name
     if info.frontName ~= "" and info.frontName ~= place then place = place .. " (" .. info.frontName .. ")" end
-    Notify(string.format(T("GF_CHAT_NEW", "PvP group: %s is recruiting (%d/%d). %s: %s."),
-        best.name, best.count, best.cap, intents[best.intent], place)
+    local start = GF.Ahead(best)
+    Notify((start and string.format(T("GF_CHAT_NEW_PLAN", "PvP group planned at %s by %s (%d/%d). %s: %s."),
+            GF.Clock(start), best.name, best.count, best.cap, intents[best.intent], place)
+        or string.format(T("GF_CHAT_NEW", "PvP group: %s is recruiting (%d/%d). %s: %s."),
+            best.name, best.count, best.cap, intents[best.intent], place))
         .. " |cFF71D5FF|Haddon:Overlord:call:g:" .. self._announceSeq .. "|h[" .. T("GF_SIGNUP", "Sign up") .. "]|h|r")
     return true
 end
@@ -2347,7 +2752,9 @@ end
 function GF:CanSignUp(entry)
     if not entry then return false, "GF_ERR_FULL" end
     if InInstance() then return false, "GF_ERR_INSTANCE" end
-    if self:IsGrouped() then return false, "GF_ERR_GROUPED" end
+    -- (A place in a group planned for later: in a group now or not, and no wait.)
+    local ahead = GF.Ahead(entry)
+    if self:IsGrouped() and not ahead then return false, "GF_ERR_GROUPED" end
     if entry.count >= entry.cap then return false, "GF_ERR_FULL" end
     if self:PlayerLevel() < entry.minLevel then return false, "GF_ERR_LEVEL", entry.minLevel end
     local declinedUntil = self.declinedBy[entry.key]
@@ -2355,14 +2762,18 @@ function GF:CanSignUp(entry)
         local left = declinedUntil - GetTime()
         if left > 0 then return false, "GF_ERR_COOLDOWN", left end
     end
+    -- (His place is taken already.)
+    local booking = ahead and self:Booking()
+    if booking and booking.key == entry.key then return false, "GF_ERR_WAIT" end
     local apply = self.apply
+    if apply and apply.aside and apply.aside.key == entry.key then return false, "GF_ERR_WAIT" end
     if apply and apply.key == entry.key then
         if apply.status == "sent" or apply.status == "pending" or apply.status == "invited" then
             return false, "GF_ERR_WAIT"
         end
         if GetTime() - apply.at < self.APPLY_RETRY_GAP then return false, "GF_ERR_WAIT" end
     end
-    local left = self:SignupCooldownRemaining()
+    local left = ahead and 0 or self:SignupCooldownRemaining()
     if left > 0 then return false, "GF_ERR_COOLDOWN", left end
     return true
 end
@@ -2374,18 +2785,32 @@ function GF:SignUp(key)
     local faction = self:FactionCode()
     if not faction then return false, "GF_ERR_NOT_READY" end
     -- One request at a time: the previous leader is told to forget ours.
-    local previous = self.apply
+    -- (A place for later leaves the request waiting now alone: set aside until the answer.)
+    local previous, ahead = self.apply, GF.Ahead(entry)
+    local aside = previous and previous.aside
     -- An invitation not taken counts too (its queued turn is given up; the wait only
     -- starts in a group, see StartCooldownIfJoined).
     if previous and previous.key ~= key and (previous.status == "pending" or previous.status == "sent"
         or previous.status == "lost" or previous.status == "timeout" or previous.status == "invited") then
-        self:Whisper(previous.name, "C:" .. self.VERSION)
+        if ahead and not previous.start and previous.status ~= "timeout" then
+            aside = previous
+        else
+            self:Whisper(previous.name, "C:" .. self.VERSION)
+        end
     end
-    local msg = string.format("J:%s:%s:%s:%s:%s:%d:%d", self.VERSION, faction, entry.intent,
+    if aside and not ahead then
+        if aside.key ~= key and (ACTIVE[aside.status] or aside.status == "lost") then
+            self:Whisper(aside.name, "C:" .. self.VERSION)
+        end
+        aside = nil
+    end
+    local msg = string.format("J:%s:%s:%s:%s:%s:%d:%d", ahead and self.PLAN_VERSION or self.VERSION, faction, entry.intent,
         entry.kind, entry.target, self:PlayerClassIndex(), self:PlayerLevel())
+    if ahead then msg = msg .. string.format(":%d", GF.SlotOf(ahead)) end
     if not self:Whisper(entry.name, msg) then return false, "GF_ERR_SEND" end
     if Overlord.LayerGate and Overlord.LayerGate.Unfollow then Overlord.LayerGate:Unfollow(key, entry.name) end
-    local apply = { key = key, name = entry.name, at = GetTime(), sentAt = GetTime(), status = "sent", rev = entry.rev }
+    local apply = { key = key, name = entry.name, at = GetTime(), sentAt = GetTime(), status = "sent", rev = entry.rev,
+        start = ahead, aside = aside }
     self.apply = apply
     self:EnsureTicker()
     C_Timer.After(self.APPLY_TIMEOUT, function()
@@ -2432,7 +2857,7 @@ function GF:FillBoard(out)
             local far = continent ~= nil and place ~= nil and place ~= continent
             local open = entry.count < entry.cap and level >= entry.minLevel
             local declinedUntil = self.declinedBy[entry.key]
-            entry.rank = (open and 0 or 2) + (far and 1 or 0)
+            entry.rank = (open and 0 or 2) + (far and 1 or 0) + (entry.start and 0.5 or 0)
                 + ((entry.silent or (declinedUntil and declinedUntil > now)) and 4 or 0)
         end
     end
@@ -2463,6 +2888,41 @@ function GF:OnTick()
     local now = GetTime()
     local changed = self:SweepBoard(now)
     local own = self.own
+    if own and own.start then
+        local left = own.start - ServerNow()
+        own.activityAt = now
+        if left <= 0 then
+            self:OpenPlan(now)
+        elseif left <= self.PLAN_REMIND and not own.reminded then
+            own.reminded = true
+            self:SaveOwn()
+            Notify(string.format(T("GF_CHAT_PLAN_LEAD", "Your group starts in %d min, %d signed up. Be out of instances, and leader of your group."),
+                math.max(1, math.ceil(left / 60)), #own.bookings))
+        end
+        own = self.own
+    end
+    local booking = self:Booking()
+    if booking then
+        local left = booking.start - ServerNow()
+        if left <= 0 then
+            if self:IsWith(booking.name) then
+                self:SetBooking(nil)
+            elseif not booking.open then
+                self:PromoteBooking(booking, now)
+            elseif booking.busy and not booking.asked and not self:IsGrouped() then
+                self:AskAgain(booking)
+            end
+        elseif left <= self.PLAN_REMIND and not booking.told then
+            booking.told = true
+            -- (In his group already: nothing to do. His listing not heard of late: said.)
+            if not self:IsWith(booking.name) then
+                Notify(string.format(self.board[booking.key]
+                    and T("GF_CHAT_PLAN_SOON", "%s's group starts in %d min. To be invited, leave your group and any instance.")
+                    or T("GF_CHAT_PLAN_QUIET", "%s's group starts in %d min, but its leader has not been heard lately. Your place is kept."),
+                    booking.name, math.max(1, math.ceil(left / 60))))
+            end
+        end
+    end
     if own and now - own.activityAt > self.LISTING_LIFETIME then
         self:Unpublish("expired")
         own = nil
@@ -2470,7 +2930,7 @@ function GF:OnTick()
     if own then
         for index = #self.pending, 1, -1 do
             local app = self.pending[index]
-            if now - app.at > self.PENDING_TTL then
+            if now - app.at > (app.booked and self.PLAN_GRACE or self.PENDING_TTL) then
                 table.remove(self.pending, index)
                 self.pendingByKey[app.key] = nil
                 changed = true
@@ -2485,7 +2945,8 @@ function GF:OnTick()
     end
     local apply = self.apply
     if apply then
-        if apply.status == "pending" and now - apply.at > self.PENDING_TTL + 20 then
+        local booked = booking and booking.key == apply.key
+        if apply.status == "pending" and now - apply.at > (booked and self.PLAN_GRACE or self.PENDING_TTL) + 20 then
             apply.status = "timeout"
             apply.at = now
             changed = true
@@ -2496,7 +2957,7 @@ function GF:OnTick()
             -- invitation, a minute and a half (longer than INVITE_CHECK_SEC, whose
             -- look needs the request still there); a lost one, as long as the leader
             -- keeps the request for his click.
-            self.apply = nil
+            self:EndApply()
             changed = true
         end
     end
@@ -2511,7 +2972,8 @@ function GF:OnTick()
     end
     self:AnnounceNew(now)
     if changed then self:Touch() end
-    if self.boardCount == 0 and not self.own and not self.apply and self.declinedCount == 0 then
+    if self.boardCount == 0 and not self.own and not self.apply and self.declinedCount == 0
+        and not self:Booking() then
         self:StopTicker()
     end
 end
@@ -2521,17 +2983,24 @@ function GF:OnRosterSettled()
     local now = GetTime()
     local grouped = self:IsGrouped()
     if grouped then self:StartCooldownIfJoined(now) end
-    if grouped and self.apply then self.apply = nil end
+    -- (In the group our place was in, once it has started: nothing left to wait for.)
+    local booking = grouped and self:Booking()
+    if booking and not GF.Ahead(booking) and self:IsWith(booking.name) then self:SetBooking(nil) end
+    -- (A place in a later group is asked for from inside this one.)
+    if grouped and self.apply then
+        self.apply.aside = nil
+        if not self.apply.start then self.apply = nil end
+    end
     -- (Listing or not: a place held for a player invited is free again once he is in.)
     self:PruneOutstanding(now)
     if Overlord.CallAnswer and Overlord.CallAnswer.OnRoster then Overlord.CallAnswer:OnRoster() end
     local own = self.own
     if own then
-        if grouped and not self:IsLeader() then
+        if grouped and not self:IsLeader() and not own.start then
             self:Unpublish("lead")
             return
         end
-        local count, raid = self:GroupSize(), self:IsRaid()
+        local count, raid = self:OwnCount(), self:IsRaid()
         -- A new member restarts the listing's hour (counted against the last head count
         -- seen, not the last one sent: a member replaced between two sends counts).
         if count > own.seenCount then own.activityAt = now end
@@ -2623,11 +3092,14 @@ function GF:OnRosterEvent()
 end
 
 function GF:RestoreAfterReload(attempt)
-    local db = self:DB()
+    local db, me = self:DB(), self:PlayerName()
+    if db and me and not self.own then self:SwapPlans(db, me) end
     local saved = db and db.own
     if type(saved) ~= "table" or self.own then return end
+    local start = tonumber(saved.start)
     if InInstance() then
-        db.own = nil
+        -- (A planned group waits for the way out.)
+        if not start then db.own = nil end
         return
     end
     local name = self:PlayerName()
@@ -2644,7 +3116,16 @@ function GF:RestoreAfterReload(attempt)
     -- the search to be reachable.
     if not self._restoreTries then
         local age = ServerNow() - (tonumber(saved.at) or 0)
-        if saved.by ~= name or age < 0 or age > self.RELOAD_RESTORE_SEC then
+        -- A planned group lives through a logout, until a while after its start.
+        local gone = age < 0 or age > self.RELOAD_RESTORE_SEC
+        if start then
+            gone = ServerNow() - start > self.PLAN_GRACE or start - ServerNow() > self.PLAN_AHEAD
+            if saved.by ~= name and not gone then return end
+        end
+        if saved.by ~= name or gone then
+            if start and saved.by == name then
+                Notify(T("GF_CHAT_PLAN_MISSED", "Your planned group started without you: its listing was withdrawn."))
+            end
             db.own = nil
             -- (Its copies by hand may still live: their holders are told.)
             self:WithdrawSaved(saved)
@@ -2656,10 +3137,16 @@ function GF:RestoreAfterReload(attempt)
     if ok then return end
     -- Refused for now (the search not reachable yet, the player not readable): the saved
     -- listing stays and is tried again, RESTORE_TRIES times 10 s apart.
-    if (err == "GF_LIVE_CLOSED" or err == "GF_ERR_NOT_READY") and self._restoreTries < self.RESTORE_TRIES then
+    -- (Started while its leader was still in somebody else's group: until he leads again.)
+    local late = start and err == "GF_ERR_NOT_LEADER" and ServerNow() - start <= self.PLAN_GRACE
+    if late or (err == "GF_LIVE_CLOSED" or err == "GF_ERR_NOT_READY") and self._restoreTries < self.RESTORE_TRIES then
         self._restoreTries = self._restoreTries + 1
         C_Timer.After(10, function() GF:RestoreAfterReload(attempt) end)
         return
+    end
+    if start then
+        Notify(T("GF_CHAT_PLAN_MISSED", "Your planned group started without you: its listing was withdrawn."))
+        self:FarewellPending(self:SavedBookings(saved.bookings))
     end
     db.own = nil
     self:WithdrawSaved(saved)
@@ -2700,6 +3187,7 @@ function GF:OnInstanceSuspend()
         self._rosterTimer:Cancel()
     end
     self._rosterTimer = nil
+    if self.own and self.own.planned then self:SaveOwn() end
     self.own, self.apply = nil, nil
     self._listenUntil = nil
     self._pull, self._pullListenUntil, self._contacts = nil, nil, nil
@@ -2709,8 +3197,9 @@ function GF:OnInstanceSuspend()
     self:ClearPending()
     for key in pairs(self.board) do self.board[key] = nil end
     self.boardCount = 0
+    -- (A planned group is put back on the way out: OnInstanceResume.)
     local db = self:DB()
-    if db then db.own = nil end
+    if db and db.own and not db.own.start then db.own = nil end
     self._badge = 0
     if ui and ui.UpdateGridBadge then ui:UpdateGridBadge(0) end
 end
@@ -2719,6 +3208,16 @@ function GF:OnInstanceResume()
     self._startedAt = GetTime()
     self._listenUntil = GetTime() + self.LISTEN_START_SEC
     self:RegisterLiveEvents(true)
+    self._restoreTries = nil
+    self:ResumePlans()
+end
+
+-- A planned group of ours, or our place in one, after a login or an instance.
+function GF:ResumePlans()
+    C_Timer.After(6, function()
+        GF:RestoreAfterReload(1)
+        if not InInstance() and GF:Booking() then GF:EnsureTicker() end
+    end)
 end
 
 function GF:OnEvent(event, ...)
@@ -2739,8 +3238,7 @@ function GF:OnEvent(event, ...)
     end
     if event == "PLAYER_LOGOUT" then
         -- A reload within two minutes puts the listing back.
-        local db = self.own and self:DB()
-        if db and db.own then db.own.at = ServerNow() end
+        if self.own then self:SaveOwn() end
         return
     end
     if InInstance() then return end
@@ -2754,14 +3252,14 @@ function GF:OnEvent(event, ...)
         if unit == "player" and self.own and UnitIsAFK then
             -- The game can hand this flag back as a protected value: never tested then.
             local ok, afk = pcall(UnitIsAFK, "player")
-            if ok and (not canaccessvalue or canaccessvalue(afk)) and afk then
+            if ok and (not canaccessvalue or canaccessvalue(afk)) and afk and not self.own.start then
                 self:Unpublish("afk")
             end
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         if not self._restoreTried then
             self._restoreTried = true
-            C_Timer.After(6, function() GF:RestoreAfterReload(1) end)
+            self:ResumePlans()
         end
     end
 end

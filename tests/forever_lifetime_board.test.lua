@@ -576,7 +576,8 @@ for _, code in ipairs({ "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "zhCN", 
     for key, value in pairs(en) do
         assert(type(other[key]) == "string" and slots(other[key]) == slots(value), code .. " " .. key)
         if other[key] == value and not key:find("^CITYBOSS_%u+$") and not key:find("^WR_COL_")
-            and key ~= "CITYBOSS_CELL" and key ~= "LIFETIME_DECIMAL" then same = same + 1 end
+            and key ~= "CITYBOSS_CELL" and key ~= "LIFETIME_DECIMAL"
+            and key ~= "TOOLS_LAYERS" then same = same + 1 end
     end
     assert(same == 0, code .. ": lines left in English: " .. same)
 end

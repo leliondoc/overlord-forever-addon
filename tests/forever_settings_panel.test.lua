@@ -228,6 +228,13 @@ assert(Overlord.MapMarkers.mode == "compact" and settings["Overlord_WorldMapMode
 local mapModes = {}
 for _, o in ipairs(dropdowns["Overlord_WorldMapMode"]()) do mapModes[#mapModes + 1] = o.value end
 assert(table.concat(mapModes, ",") == "full,compact,circles,hidden", "World map modes: " .. table.concat(mapModes, ","))
+-- The raid opened to layer requests: off until the player ticks it; "Lend my layer" on.
+assert(settings["Overlord_JoinRaid"].default == false and settings["Overlord_JoinRaid"].get() == false, "raid box: off by default")
+assert(settings["Overlord_JoinLayers"].default == true and settings["Overlord_JoinLayers"].get() == true)
+settings["Overlord_JoinRaid"].set(true)
+assert(OverlordDB.config.joinRaid == true and settings["Overlord_JoinRaid"].get() == true, "raid box not wired")
+settings["Overlord_JoinRaid"].set(false)
+assert(OverlordDB.config.joinRaid == false and settings["Overlord_JoinRaid"].get() == false)
 -- 2.3.2: the world map corner button, both ways (box -> map, map -> box), never in a loop.
 do
     local calls = 0

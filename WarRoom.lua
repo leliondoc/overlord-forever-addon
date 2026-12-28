@@ -256,13 +256,30 @@ local function ZoneHolder(zone)
     return zone.owner
 end
 
+-- Progress of a capture in percent (what the map shows), and the seconds left: nil while it is
+-- contested (it goes backwards then), not confirmed since login or about to end. The progress of a
+-- capture seen from afar stands still between two words: the time left runs on from the last one.
+local function Progress(capture, elapsed, req, unsure)
+    elapsed = tonumber(elapsed) or 0
+    local reached, at = elapsed, tonumber(capture.updatedAt) or 0
+    if at > 0 and not capture.holdAuthorityLocal then
+        local age = (Overlord.ServerNow and Overlord.ServerNow() or time()) - at
+        reached = math.max(elapsed, (tonumber(capture.holdTimeElapsed) or 0) + math.max(0, age))
+    end
+    local left = math.floor(req - reached)
+    return math.max(0, math.min(100, math.floor(elapsed / req * 100))),
+        not unsure and not capture.isContested and left > 0 and left or nil
+end
+
 local function ZonePct(zone)
     local req = tonumber(zone.holdTimeRequired) or 0
     if req <= 0 then return 0 end
     local zones = Overlord.Zones
     local elapsed = zones and zones.GetObserverHoldTimeElapsed and zones:GetObserverHoldTimeElapsed(zone)
         or tonumber(zone.holdTimeElapsed) or 0
-    return math.max(0, math.min(100, math.floor((tonumber(elapsed) or 0) / req * 100)))
+    -- (Its last word went back, or stood still: contested, though the word itself does not say so.)
+    local lease = zone._remoteCaptureLease
+    return Progress(zone, elapsed, req, zone._restoredInProgress or lease ~= nil and lease.rising == false)
 end
 
 local function SitePct(op, st, site)
@@ -274,7 +291,7 @@ local function SitePct(op, st, site)
     -- (The progress the map shows: an observer's view advances between two updates.)
     local elapsed = op and op.GetObserverHoldTimeElapsed and op:GetObserverHoldTimeElapsed(st, site)
         or tonumber(st.holdTimeElapsed) or 0
-    return math.max(0, math.min(100, math.floor((tonumber(elapsed) or 0) / req * 100)))
+    return Progress(st, elapsed, req)
 end
 
 -- Front activity (the last 5 minutes), by front. (Read once per refresh: both blocks use it.)
@@ -300,13 +317,14 @@ end
 -- capitals, sites and points, then neutral grabs; the furthest along first.
 -- Openings: allied captures to finish, then the quiet fronts (no fighting for 5 minutes) with
 -- points the faction can attack (the map's own rule) or keeps and outposts it does not hold.
-function WR:BuildNow()
+-- threatsOnly: the first list alone (the War Room's row of the Tools flap, every few seconds).
+function WR:BuildNow(threatsOnly)
     local pf = Overlord.PlayerFaction
     local ownKey = OwnGuildName():lower()
     local out = { threats = {}, chances = {}, waiting = false }
     local frontsMod, zonesMod, op = Overlord.Fronts, Overlord.Zones, Overlord.Outpost
     local order = frontsMod and frontsMod.Order or {}
-    local act = ActivityByFront()
+    local act = threatsOnly and {} or ActivityByFront()
     local openSites = {}
     for key, site in pairs(Overlord.OutpostSites or {}) do
         local st = op and op.GetState and op:GetState(key)
@@ -316,11 +334,12 @@ function WR:BuildNow()
                 local row = {
                     kind = "site", siteKey = key, site = site, frontId = site.frontId,
                     frontLabel = site.frontId and FrontLabel(site.frontId) or nil,
-                    name = OutpostName(op, site, key), pct = SitePct(op, st, site),
+                    name = OutpostName(op, site, key),
                     attacker = st.ownerGuild, attackerFaction = st.ownerFaction,
                     holder = st.previousOwnerGuild, holderFaction = st.previousOwnerFaction,
                     isKeep = site.isFortress == true,
                 }
+                row.pct, row.left = SitePct(op, st, site)
                 if pf and st.ownerFaction == pf then
                     row.ally = true
                     out.chances[#out.chances + 1] = row
@@ -334,7 +353,7 @@ function WR:BuildNow()
                     end
                     out.threats[#out.threats + 1] = row
                 end
-            elseif site.frontId then
+            elseif site.frontId and not threatsOnly then
                 local _, faction = SiteTenant(op, st, key)
                 if faction ~= pf then openSites[site.frontId] = (openSites[site.frontId] or 0) + 1 end
             end
@@ -352,11 +371,12 @@ function WR:BuildNow()
                 if z.status == "in_progress" and z.owner and ZoneDefender(z) ~= z.owner then
                     local row = {
                         kind = "zone", zone = z, frontId = fid, frontLabel = label,
-                        name = z.name or z.id, pct = ZonePct(z),
+                        name = z.name or z.id,
                         attackerFaction = z.owner, holderFaction = ZoneDefender(z),
                         isCapital = zonesMod and zonesMod.GetBaseZoneFixedOwner
                             and zonesMod:GetBaseZoneFixedOwner(z.id) ~= nil or false,
                     }
+                    row.pct, row.left = ZonePct(z)
                     if z.owner == pf then
                         row.ally = true
                         out.chances[#out.chances + 1] = row
@@ -364,7 +384,7 @@ function WR:BuildNow()
                         row.prio = (row.holderFaction == pf) and (row.isCapital and 1 or 3) or 5
                         out.threats[#out.threats + 1] = row
                     end
-                elseif zonesMod and zonesMod.IsZoneAttackable and zonesMod:IsZoneAttackable(z) then
+                elseif not threatsOnly and zonesMod and zonesMod.IsZoneAttackable and zonesMod:IsZoneAttackable(z) then
                     attackable = attackable + 1
                 end
             end
@@ -394,6 +414,23 @@ function WR:BuildNow()
         return tostring(a.name) < tostring(b.name)
     end)
     return out
+end
+
+-- The enemy captures of what is ours (guild, capitals, keeps, outposts, points; not the neutral
+-- grabs), and the seconds before the first of them ends (nil: no time to tell).
+function WR:AgainstUs()
+    local list, first = {}, nil
+    for _, row in ipairs(self:BuildNow(true).threats) do
+        if row.prio <= 3 then
+            list[#list + 1] = row
+            if row.left and (not first or row.left < first) then first = row.left end
+        end
+    end
+    return list, first
+end
+
+function WR.Clock(seconds)
+    return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
 end
 
 local function VictoryCounts()
@@ -735,6 +772,22 @@ function WR:FocusFront(frontId)
         if UI.Refresh then pcall(UI.Refresh, UI) end
     end
     OpenMapOutsideCombat(front.preferredMapID)
+end
+
+-- A row of the recent activity (Popups.lua): a front as in the "Now" table, "#mapID" for a zone
+-- outside the fronts.
+function WR:OpenActivity(key, mouseBtn)
+    if type(key) ~= "string" then return end
+    local mapID = tonumber(key:match("^#(%d+)$"))
+    if not mapID then
+        self:ActivateNowRow({ kind = "front", frontId = key }, mouseBtn)
+    elseif mouseBtn ~= "RightButton" then
+        if InCombatLockdown and InCombatLockdown() then
+            Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (Overlord.L.MAP_IN_COMBAT or ""))
+        else
+            OpenMapOutsideCombat(mapID)
+        end
+    end
 end
 
 function WR:FocusSite(row)
@@ -1341,7 +1394,7 @@ local function FillNow(row, d)
     elseif d.ally then
         SetCell(row.cells[2], string.format(T("WR_TO_FINISH"), d.pct or 0), GREEN)
     else
-        SetCell(row.cells[2], string.format("%d%%", d.pct or 0), ORANGE)
+        SetCell(row.cells[2], string.format("%d%%", d.pct or 0) .. (d.left and "  " .. WR.Clock(d.left) or ""), ORANGE)
     end
 end
 

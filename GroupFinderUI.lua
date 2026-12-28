@@ -8,17 +8,17 @@ Overlord.GroupFinderUI = GFUI
 
 -- Layout in one table (one upvalue for every builder).
 local K = {
-    W = 664, H = 520, H_MIN = 486, H_MAX = 640, PAD = 16, FOOT = 42, DOCK_GAP = 8,
+    W = 664, H = 520, H_MIN = 512, H_MAX = 640, PAD = 16, FOOT = 42, DOCK_GAP = 8,
     CROWN_SCALE = 0.668, CROWN_OVERHANG = 6,
     BAND_TOP = 34, BAND_H = 64, CLOTH_ALPHA = 0.95,
     BODY_TOP = 108,
     LIST_W = 396, CARD_W = 226, CARD_IN = 206,
     HEAD_H = 24, ROW_H = 44, MAX_ROWS = 10,
-    REQ_ROWS = 4, REQ_H = 24,
-    -- The form, from the top of its card: four label + control blocks, the option and
+    REQ_MIN = 4, REQ_ROWS = 8, REQ_H = 24,
+    -- The form, from the top of its card: five label + control blocks, the option and
     -- its help text; the button and the reason from the bottom. The help text ends
-    -- above the button whatever the height (three lines fit at H_MIN).
-    FORM_TOP = -30, FORM_PITCH = 44, FORM_AUTO = -206, FORM_HELP = -229, FORM_HELP_GAP = 6,
+    -- above the button whatever the height; whole in the tooltip of the box.
+    FORM_TOP = -28, FORM_PITCH = 41, FORM_AUTO = -232, FORM_HELP = -254, FORM_HELP_GAP = 6,
     PUBLISH_Y = 34, PUBLISH_H = 30, REASON_Y = 7,
     REFRESH_MIN = 0.25,
 }
@@ -56,6 +56,7 @@ local STATE_KEY = {
     level = { "GF_STATE_LEVEL", "Level too low", "bad" },
     timeout = { "GF_STATE_TIMEOUT", "No answer", "muted" },
     lost = { "GF_STATE_LOST", "Not received", "bad" },
+    booked = { "GF_STATE_BOOKED", "Signed up", "good" },
 }
 local LIVE_KEY = {
     sending = { "GF_LIVE_SENDING", "Publishing…", "gold" },
@@ -76,6 +77,7 @@ local frame
 local boardBuf = {}
 -- Rows shown: what the list's height holds (the pool is K.MAX_ROWS).
 GFUI.rows = GFUI.rows or math.floor((K.H - K.BODY_TOP - K.FOOT - K.HEAD_H - 4) / K.ROW_H)
+GFUI.reqRows = GFUI.reqRows or math.floor((K.H - K.BODY_TOP - K.FOOT - 206) / K.REQ_H)
 
 local function T(key, fallback)
     local L = Overlord.L
@@ -346,12 +348,17 @@ end
 -- ---------------------------------------------------------------------------
 
 -- A row of exclusive buttons. items = { { value, label }, ... }
+-- (item[3]: a width of its own, for the longest words.)
 local function BuildSegment(parent, items, totalWidth, onPick)
     local segment = { buttons = {} }
     local gap = 4
-    local width = (totalWidth - gap * (#items - 1)) / #items
+    local own, owned = 0, 0
+    for _, item in ipairs(items) do
+        if item[3] then own, owned = own + item[3], owned + 1 end
+    end
+    local width = (totalWidth - gap * (#items - 1) - own) / math.max(1, #items - owned)
     for index, item in ipairs(items) do
-        local btn = Overlord.UI.CreateWC3Button(parent, width, 24, item[2], function()
+        local btn = Overlord.UI.CreateWC3Button(parent, item[3] or width, 24, item[2], function()
             ClickSound()
             onPick(item[1])
         end)
@@ -495,13 +502,30 @@ end
 -- The board (left)
 -- ---------------------------------------------------------------------------
 
+-- "Attack · Southshore", with the time of a planned group in front (a row of the board has its own
+-- place for it: untimed).
+local function RowTitle(gf, entry, untimed)
+    local start = not untimed and gf.Ahead(entry)
+    return (start and (gf.Clock(start) .. " · ") or "") .. IntentText(entry.intent) .. " · "
+        .. (entry.info and entry.info.name or "")
+end
+
+-- How its players come in: at the start for a planned group, else as the leader chose.
+local function ModeText(gf, entry)
+    if gf.Ahead(entry) then return T("GF_MODE_PLANNED", "invited at the start") end
+    return entry.auto and T("GF_MODE_AUTO", "automatic invitation") or T("GF_MODE_MANUAL", "leader approves")
+end
+
 local function RowOnEnter(row)
     local entry, gf = row.entry, Finder()
     if not entry or not gf or not GameTooltip then return end
     row.hover:Show()
     local info = entry.info
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-    TipLine(IntentText(entry.intent) .. " · " .. (info and info.name or ""), "gold")
+    TipLine(RowTitle(gf, entry), "gold")
+    if gf.Ahead(entry) then
+        TipLine(T("GF_TIP_PLANNED", "Planned group: sign up now, the invitation comes at the start."), "text", true)
+    end
     if info and info.frontName and info.frontName ~= "" and info.frontName ~= info.name then
         TipLine(string.format(T("GF_TIP_FRONT", "Front: %s"), info.frontName), "text")
     end
@@ -512,12 +536,15 @@ local function RowOnEnter(row)
     if entry.minLevel > 0 then
         TipLine(string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), entry.minLevel), "text")
     end
-    TipLine(entry.auto and T("GF_MODE_AUTO", "automatic invitation")
-        or T("GF_MODE_MANUAL", "leader approves"), "text")
-    if not entry.isOwn then
+    TipLine(ModeText(gf, entry), "text")
+    if not entry.isOwn and gf:GetApplyStatus(entry.key) == "booked" then
+        TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
+    elseif not entry.isOwn then
         local ok, reason, arg = gf:CanSignUp(entry)
         if not ok then TipLine(Reason(reason, arg), "bad", true) end
-        TipLine(T("GF_TIP_COOLDOWN", "You can join a group every 2 minutes."), "muted", true)
+        if not gf.Ahead(entry) then
+            TipLine(T("GF_TIP_COOLDOWN", "You can join a group every 2 minutes."), "muted", true)
+        end
     end
     if info and (info.kind == "z" or info.kind == "o") then
         TipLine(T("GF_TIP_MAP", "Click: waypoint on the map."), "muted", true)
@@ -547,6 +574,10 @@ local function SignUpOnClick(btn)
     local entry = row and row.entry
     if not entry or not gf or entry.isOwn then return end
     ClickSound()
+    if gf:GetApplyStatus(entry.key) == "booked" then
+        gf:CancelBooking()
+        return GFUI:Refresh()
+    end
     local ok, reason, arg = gf:SignUp(entry.key)
     if not ok and reason and Overlord.PrintNotification then
         Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. Reason(reason, arg))
@@ -560,7 +591,13 @@ local function SignUpOnEnter(btn)
     if not entry or not gf or not GameTooltip then return end
     GameTooltip:SetOwner(btn, "ANCHOR_TOP")
     local ok, reason, arg = gf:CanSignUp(entry)
-    if ok then
+    if gf:GetApplyStatus(entry.key) == "booked" then
+        TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
+        TipLine(T("GF_TIP_CANCEL", "Click: give up your place."), "muted", true)
+    elseif ok and gf.Ahead(entry) then
+        TipLine(T("GF_SIGNUP", "Sign up"), "gold")
+        TipLine(T("GF_TIP_PLANNED", "Planned group: sign up now, the invitation comes at the start."), "muted", true)
+    elseif ok then
         TipLine(T("GF_SIGNUP", "Sign up"), "gold")
         TipLine(T("GF_TIP_COOLDOWN", "You can join a group every 2 minutes."), "muted", true)
     else
@@ -610,6 +647,10 @@ local function BuildRow(list, index)
     row.bar:SetPoint("TOPLEFT", row.barBg, "TOPLEFT")
     row.bar:SetHeight(5)
     row.bar:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    -- A planned group: its hour, where the bar of an open one is.
+    row.start = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.start:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -108, 7)
+    row.start:SetJustifyH("RIGHT")
 
     row.button = Overlord.UI.CreateWC3Button(row, 94, 24, T("GF_SIGNUP", "Sign up"), SignUpOnClick)
     row.button:SetPoint("RIGHT", row, "RIGHT", -6, 0)
@@ -690,7 +731,8 @@ local function PaintRow(row, entry, index, gf)
     local status = (not own) and gf:GetApplyStatus(entry.key) or nil
     local can, reason = true, nil
     if not own and not status then can, reason = gf:CanSignUp(entry) end
-    local key = entry.key .. "|" .. entry.intent .. entry.kind .. entry.target .. "|" .. entry.cap
+    local booked = status == "booked"
+    local key = (gf.Ahead(entry) or 0) .. "|" .. entry.key .. "|" .. entry.intent .. entry.kind .. entry.target .. "|" .. entry.cap
         .. "|" .. entry.count .. "|" .. entry.minLevel .. "|" .. entry.class .. "|" .. entry.level
         .. "|" .. (own and "own" or status or reason or "ok") .. "|" .. (index % 2)
     if row.paintKey == key then return end
@@ -699,12 +741,12 @@ local function PaintRow(row, entry, index, gf)
     local bg = own and P.rowOwn or ((index % 2 == 0) and P.rowEven or P.rowOdd)
     row.bg:SetColorTexture(bg[1], bg[2], bg[3], bg[4])
     row.icon:SetTexture(INTENT_ICON[entry.intent])
-    local info = entry.info
-    row.title:SetText(IntentText(entry.intent) .. " · " .. (info and info.name or ""))
+    row.title:SetText(RowTitle(gf, entry, true))
     Color(row.title, own and "gold" or "cream")
     local token = gf.CLASSES[entry.class]
     if Overlord.UI.SetClassIcon then Overlord.UI.SetClassIcon(row.classIcon, token) end
-    local leaderText = entry.name .. "  " .. string.format(T("GF_ROW_LEVEL", "level %d"), entry.level)
+    -- (The leader's level as a bare number: the least level asked must not be cut.)
+    local leaderText = entry.name .. "  " .. entry.level
     if entry.minLevel > 0 then
         leaderText = leaderText .. "  ·  " .. string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), entry.minLevel)
     end
@@ -717,9 +759,13 @@ local function PaintRow(row, entry, index, gf)
     row.bar:SetWidth(math.max(1, 56 * math.min(1, entry.count / entry.cap)))
     local fill = full and P.bad or P.gold
     row.bar:SetVertexColor(fill[1], fill[2], fill[3], 0.9)
+    local start = gf.Ahead(entry)
+    row.start:SetText(start and gf.Clock(start) or "")
+    row.bar:SetShown(not start)
+    row.barBg:SetShown(not start)
 
     local state = own and { "GF_STATE_OWN", "Your listing", "gold" } or STATE_KEY[status]
-    if state then
+    if state and not booked then
         row.button:Hide()
         row.status:SetText(T(state[1], state[2]))
         Color(row.status, state[3])
@@ -728,6 +774,7 @@ local function PaintRow(row, entry, index, gf)
         row.status:Hide()
         row.button:Show()
         row.button:SetAlpha(can and 1 or 0.45)
+        row.button.label:SetText(booked and T("GF_CANCEL_PLACE", "Cancel") or T("GF_SIGNUP", "Sign up"))
     end
 end
 
@@ -741,7 +788,8 @@ local function PaintList(f, gf)
         ownRow = GFUI.ownRow or { isOwn = true, key = "*own" }
         GFUI.ownRow = ownRow
         ownRow.intent, ownRow.kind, ownRow.target, ownRow.info = own.intent, own.kind, own.target, own.info
-        ownRow.cap, ownRow.count, ownRow.minLevel, ownRow.auto = own.cap, gf:GroupSize(), own.minLevel, own.auto
+        ownRow.cap, ownRow.count, ownRow.minLevel, ownRow.auto = own.cap, gf:OwnCount(), own.minLevel, own.auto
+        ownRow.start = own.start
         ownRow.class, ownRow.level = gf:PlayerClassIndex(), gf:PlayerLevel()
         ownRow.name = gf:PlayerName() or ""
         players = players + ownRow.count
@@ -864,9 +912,25 @@ local function BuildForm(card)
     end)
     form.level.first:SetPoint("TOPLEFT", form, "TOPLEFT", 10, y - 14)
 
+    y = y - K.FORM_PITCH
+    BuildLabel(form, T("GF_LABEL_START", "Start"), y)
+    local delays = {}
+    for _, minutes in ipairs(gf and gf.PLAN_DELAYS or { 0, 30, 60, 120, 180 }) do
+        delays[#delays + 1] = { minutes, minutes == 0 and T("GF_START_NOW", "Now")
+            or string.format(minutes < 60 and T("GF_START_MIN", "%d min") or T("GF_START_HOUR", "%d h"),
+                minutes < 60 and minutes or minutes / 60), minutes == 0 and 40 or minutes < 60 and 45 or nil }
+    end
+    form.start = BuildSegment(form, delays, K.CARD_IN, function(value)
+        GFUI.form.delay = value
+        GFUI:Refresh()
+    end)
+    form.start.first:SetPoint("TOPLEFT", form, "TOPLEFT", 10, y - 14)
+
     local autoLabel = T("GF_AUTO_LABEL", "Automatic invitation")
     local autoHelp = T("GF_AUTO_HELP",
         "Ticked: everyone who signs up is invited. Otherwise you approve each request.")
+    form.autoText = { open = autoHelp, planned = T("GF_PLAN_HELP",
+        "Everyone signed up is invited at the start; you can refuse them until then. Ticked: later arrivals are invited too.") }
     form.auto = BuildCheck(form, autoLabel, function(checked)
         GFUI.form.auto = checked
     end)
@@ -876,7 +940,7 @@ local function BuildForm(card)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         TipLine(autoLabel, "gold")
-        TipLine(autoHelp, "text", true)
+        TipLine(form.autoHelp:GetText(), "text", true)
         GameTooltip:Show()
     end)
     form.auto:SetScript("OnLeave", GameTooltip_Hide or function() GameTooltip:Hide() end)
@@ -969,6 +1033,12 @@ local function BuildLive(card)
 
     live.requestsLabel = BuildLabel(live, T("GF_REQUESTS", "Requests"), -94)
     live.rows = {}
+    -- As many as the height holds (ApplyHeight); the wheel shows the others.
+    live:EnableMouseWheel(true)
+    live:SetScript("OnMouseWheel", function(_, delta)
+        GFUI.reqOffset = (GFUI.reqOffset or 0) - delta
+        GFUI:Refresh()
+    end)
     for index = 1, K.REQ_ROWS do
         local row = CreateFrame("Frame", nil, live)
         row:SetSize(K.CARD_IN, K.REQ_H)
@@ -989,7 +1059,6 @@ local function BuildLive(card)
         live.rows[index] = row
     end
     live.note = live:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    live.note:SetPoint("TOPLEFT", live, "TOPLEFT", 10, -112 - K.REQ_ROWS * K.REQ_H)
     live.note:SetWidth(K.CARD_IN)
     live.note:SetJustifyH("LEFT")
 
@@ -1031,13 +1100,19 @@ local function PaintForm(card, gf)
     form.intent:Set(data.intent)
     form.size:Set(data.cap)
     form.level:Set(data.minLevel)
+    form.start:Set(data.delay or 0)
+    -- A planned group says when it starts, on the button (its place is on a quarter of an hour).
+    local start = gf.PlanStart(data.delay)
+    form.publish.label:SetText(start and string.format(T("GF_PUBLISH_PLAN", "Plan for %s"), gf.Clock(start))
+        or T("GF_PUBLISH", "Publish"))
+    form.autoHelp:SetText(form.autoText[start and "planned" or "open"])
     local place = PlaceText(gf, data.kind, data.target)
     if form.placeText ~= place then
         form.placeText = place
         form.place.label:SetText(place)
     end
     if form.auto.checked ~= data.auto then form.auto:SetChecked(data.auto) end
-    local ok, err = gf:CheckPublish()
+    local ok, err = gf:CheckPublish(data)
     if GFUI.formError == "GF_ERR_GROUP_FULL" and gf:GroupSize() < data.cap then GFUI.formError = nil end
     local reason = GFUI.formError or ((not ok) and err) or nil
     form.publish:SetAlpha(ok and 1 or 0.45)
@@ -1048,8 +1123,9 @@ local function PaintLive(card, gf, own)
     local live = card.live
     card.head:SetText(T("GF_CARD_MINE", "My group"))
     live.icon:SetTexture(INTENT_ICON[own.intent])
-    live.title:SetText(IntentText(own.intent) .. " · " .. (own.info and own.info.name or ""))
-    local facts = gf:GroupSize() .. "/" .. own.cap
+    live.title:SetText(RowTitle(gf, own))
+    local start = gf.Ahead(own)
+    local facts = gf:OwnCount() .. "/" .. own.cap
     if own.minLevel > 0 then
         facts = facts .. "  ·  " .. string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), own.minLevel)
     end
@@ -1057,41 +1133,48 @@ local function PaintLive(card, gf, own)
     -- The invitation mode sits on the state line, which wraps (the summary does not).
     local state = LIVE_KEY[own.state] or LIVE_KEY.sending
     if own.state == "channel" and gf:ChannelState() == "closed" then state = LIVE_KEY.closed end
-    live.state:SetText(T(state[1], state[2]) .. "  ·  " .. (own.auto
-        and T("GF_MODE_AUTO", "automatic invitation") or T("GF_MODE_MANUAL", "leader approves")))
+    live.state:SetText(T(state[1], state[2]) .. "  ·  " .. ModeText(gf, own))
     Color(live.state, state[3])
 
-    local pending = gf.pending
+    -- Planned: those signed up, whom the leader may only refuse until the start.
+    local pending = start and own.bookings or gf.pending
+    live.requestsLabel:SetText(start and T("GF_BOOKINGS", "Signed up") or T("GF_REQUESTS", "Requests"))
+    if GFUI.reqOf ~= pending then GFUI.reqOf, GFUI.reqOffset = pending, 0 end
+    local shown = GFUI.reqRows
+    local offset = math.max(0, math.min(GFUI.reqOffset or 0, #pending - shown))
+    GFUI.reqOffset = offset
     for index = 1, K.REQ_ROWS do
-        local row, app = live.rows[index], pending[index]
+        local row, app = live.rows[index], index <= shown and pending[offset + index] or nil
         if app then
             local token = gf.CLASSES[app.class]
             if Overlord.UI.SetClassIcon then Overlord.UI.SetClassIcon(row.classIcon, token) end
             row.name:SetText(app.name .. "  " .. app.level)
             row.name:SetTextColor(ClassRGB(token))
             row.accept.app, row.decline.app = app, app
+            row.accept:SetShown(not start)
             row:Show()
         else
             row.accept.app, row.decline.app = nil, nil
             row:Hide()
         end
     end
-    local needRaid = #pending > 0 and not gf:CanInviteNow()
+    local needRaid = not start and #pending > 0 and not gf:CanInviteNow()
     if needRaid then
         live.note:SetText(T("GF_NEED_RAID", "Group of five: convert to raid to keep inviting."))
         Color(live.note, "bad")
-    elseif #pending > K.REQ_ROWS then
-        live.note:SetText(string.format(T("GF_REQUESTS_MORE", "+%d more"), #pending - K.REQ_ROWS))
+    elseif #pending > shown then
+        live.note:SetText(string.format(T("GF_REQUESTS_MORE", "+%d more"), #pending - shown))
         Color(live.note, "muted")
     elseif #pending == 0 then
-        live.note:SetText(T("GF_REQUESTS_NONE", "No request yet."))
+        live.note:SetText(start and T("GF_BOOKINGS_NONE", "Nobody has signed up yet.")
+            or T("GF_REQUESTS_NONE", "No request yet."))
         Color(live.note, "muted")
     else
         live.note:SetText("")
     end
     live.note:ClearAllPoints()
     live.note:SetPoint("TOPLEFT", live, "TOPLEFT", 10,
-        -112 - math.min(#pending, K.REQ_ROWS) * K.REQ_H)
+        -112 - math.min(#pending, shown) * K.REQ_H)
     live.convert:SetShown(own.cap > 5 and gf:IsGrouped() and not gf:IsRaid() and gf:IsLeader())
 end
 
@@ -1251,13 +1334,18 @@ function GFUI:RequestRefresh()
     end)
 end
 
--- Requests waiting for the leader, on the panel's grid button.
+-- Requests waiting for the leader: on its row in the Tools flap, and on the Tools button of
+-- the panel, which is what the player sees.
 function GFUI:UpdateGridBadge(count)
-    local btn = Overlord.UI and Overlord.UI.groupFinderBtn
-    if not btn or not btn.label then return end
-    local label = T("GF_BUTTON", "PvP Groups")
-    if count and count > 0 then label = label .. " (" .. count .. ")" end
-    btn.label:SetText(label)
+    local ui = Overlord.UI
+    if not ui then return end
+    local waiting = count and count > 0 and (" (" .. count .. ")") or ""
+    if ui.groupFinderBtn and ui.groupFinderBtn.label then
+        ui.groupFinderBtn.label:SetText(T("GF_BUTTON", "PvP Groups") .. waiting)
+    end
+    if ui.toolsBtn and ui.toolsBtn.label then
+        ui.toolsBtn.label:SetText(T("TOOLS_BUTTON", "Tools") .. waiting)
+    end
 end
 
 -- The window takes the height it is given (within its limits): the two panels
@@ -1272,26 +1360,35 @@ function GFUI:ApplyHeight(height)
     frame.list:SetHeight(panelH)
     frame.card:SetHeight(panelH)
     self.rows = math.max(1, math.min(K.MAX_ROWS, math.floor((panelH - K.HEAD_H - 4) / K.ROW_H)))
+    -- (Above them the summary, under them the note and the two buttons.)
+    self.reqRows = math.max(K.REQ_MIN, math.min(K.REQ_ROWS, math.floor((panelH - 206) / K.REQ_H)))
 end
 
--- Docked like the side panel: against the left edge of the Overlord panels (the
--- side panel when it is open, else the main panel), tops level, same height. On the
--- right of the main panel when there is no room on the left. Anchored, so it follows
--- the main panel; a drag by the player keeps it where he drops it for the session.
+-- Docked like the flaps: against the left edge of the Overlord panels (the last flap
+-- open, else the main panel), tops level, same height. On the right of them when there is no room on
+-- the left, and over the flaps, against the main panel, when there is none on either side.
+-- Anchored, so it follows the main panel; a drag by the player keeps it where they drop it for the
+-- session.
 function GFUI:DockToPanel()
     if not frame or self._userMoved then return end
     local main = Overlord.UI and Overlord.UI.GetMainFrame and Overlord.UI:GetMainFrame()
     if not main or not main:IsShown() then return end
     local side = OverlordFeaturedFrontDialog
-    local anchor = (side and side:IsShown()) and side or main
+    local leftmost, rightmost = (side and side:IsShown()) and side or main, main
+    if Overlord.ToolsUI then leftmost, rightmost = Overlord.ToolsUI:Ends(leftmost, rightmost) end
     self:ApplyHeight(main:GetHeight())
-    local left = anchor:GetLeft()
-    local key = (left and left < K.W + K.DOCK_GAP) and "right" or anchor
-    if frame._dockKey == key then return end
-    frame._dockKey = key
+    local left = leftmost:GetLeft()
+    local room, right = K.W + K.DOCK_GAP, rightmost:GetRight()
+    local onRight = left ~= nil and left < room
+    if onRight and right and right + room > (UIParent:GetWidth() or 0) / math.max(0.1, main:GetScale() or 1) then
+        onRight, leftmost = false, main
+    end
+    local anchor = onRight and rightmost or leftmost
+    if frame._dockKey == anchor and frame._dockRight == onRight then return end
+    frame._dockKey, frame._dockRight = anchor, onRight
     frame:ClearAllPoints()
-    if key == "right" then
-        frame:SetPoint("TOPLEFT", main, "TOPRIGHT", K.DOCK_GAP, 0)
+    if onRight then
+        frame:SetPoint("TOPLEFT", anchor, "TOPRIGHT", K.DOCK_GAP, 0)
     else
         frame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -K.DOCK_GAP, 0)
     end
@@ -1300,9 +1397,9 @@ end
 -- The main panel changed height or its side panel opened or closed (UI.lua, Popups.lua).
 function GFUI:OnPanelLayoutChanged()
     if not frame or not frame:IsShown() then return end
-    local rows = self.rows
+    local rows, requests = self.rows, self.reqRows
     self:DockToPanel()
-    if self.rows ~= rows then self:Refresh() end
+    if self.rows ~= rows or self.reqRows ~= requests then self:Refresh() end
 end
 
 -- The panel's scale changed (UI.lua): same scale here, at once.

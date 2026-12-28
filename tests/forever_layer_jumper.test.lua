@@ -1,4 +1,4 @@
--- 2.7.0 (Layers OL): the Layers window of 2.5.0 (the players heard, their layer, and asking one of
+-- 2.7.0: the Layers window of 2.5.0 (the players heard, their layer, and asking one of
 -- them for a group invitation) is gone. What its button opens lists the captures of the moment,
 -- each with "Join" (LayerGate.lua and CallAnswer.lua, their own test), then explains the codes
 -- Overlord gives to layers and shows ours. The window itself sends and listens to nothing.
@@ -65,15 +65,17 @@ local texts = {}
 for _, s in ipairs(window.strings) do texts[#texts + 1] = s.text end
 local all = table.concat(texts, "\n")
 assert(all:find(L.LJ_TITLE, 1, true) and all:find("#OL37", 1, true), "the window lacks its title or our code: " .. all)
-for i = 1, 4 do
-    local text = L["LJ_EXPLAIN_" .. i]
-    assert(type(text) == "string" and #text > 40 and all:find(text, 1, true), "paragraph " .. i .. " is not in the window")
+for _, part in ipairs(LJ.PARAGRAPHS) do
+    for i, key in ipairs(part) do
+        assert(type(L[key]) == "string" and #L[key] > (i == 1 and 5 or 40) and all:find(L[key], 1, true), key .. " is not in the window")
+    end
 end
--- (The capturer in sight is explained too, and the window ends on how to reach a capture's layer.)
-assert(#L.LJ_EXPLAIN_SPOT > 40 and all:find(L.LJ_EXPLAIN_SPOT, 1, true), "the window does not explain the capturer in sight")
-assert(LJ.PARAGRAPHS[#LJ.PARAGRAPHS] == "LJ_EXPLAIN_4" and texts[#texts] == L.LJ_EXPLAIN_4, "the window no longer ends on its last word")
-assert(L.LJ_EXPLAIN_4:find("click Join", 1, true) and L.LJ_EXPLAIN_4:find("leave his group", 1, true),
+-- (Reaching a layer comes first, then lending ours and opening our raid, under the options' own names.)
+assert(LJ.PARAGRAPHS[1][2] == "LJ_EXPLAIN_GO" and LJ.PARAGRAPHS[2][1] == "JOIN_LAYERS_LABEL" and LJ.PARAGRAPHS[3][1] == "JOIN_RAID_LABEL"
+    and LJ.PARAGRAPHS[4][3] == "LJ_EXPLAIN_SPOT")
+assert(L.LJ_EXPLAIN_GO:find("Click Join", 1, true) and L.LJ_EXPLAIN_GO:find("leave the group", 1, true),
     "the window does not say how to reach the layer of a capture")
+assert(L.LJ_EXPLAIN_LEND:find("On by default", 1, true) and L.LJ_EXPLAIN_RAID:find("Off by default", 1, true) and L.LJ_EXPLAIN_RAID:find("up to 10", 1, true))
 assert(window.height and window.height > 4 * 30, "the window did not take the height of its text")
 for _, f in ipairs(made) do
     assert(f == window or f.kind == "Button", "an unexpected frame was made: " .. tostring(f.kind))
@@ -164,11 +166,11 @@ assert(core:find("pcall%(Overlord%.Shard%.SetPulseEvents, Overlord%.Shard, true%
 -- 6. Every text exists in seven languages, with the marks its format needs; the texts of the
 -- old window are gone.
 do
-    local wanted = { LJ_TITLE = 0, LJ_EXPLAIN_1 = 0, LJ_EXPLAIN_2 = 0, LJ_EXPLAIN_3 = 0, LJ_EXPLAIN_4 = 0, LJ_YOUR_LAYER = 1,
+    local wanted = { LJ_TITLE = 0, LJ_GO = 0, LJ_EXPLAIN_GO = 0, LJ_EXPLAIN_LEND = 0, LJ_EXPLAIN_RAID = 0, LJ_CODES = 0, LJ_EXPLAIN_CODES = 0, JOIN_LAYERS_LABEL = 0, JOIN_RAID_LABEL = 0, LJ_YOUR_LAYER = 1,
         LJ_CLICK_HINT = 0, LJ_LAYER_UNKNOWN = 0, LJ_ERR_INSTANCE = 0, SHARD_TOOLTIP_TITLE = 0, SHARD_TOOLTIP_CURRENT = 1,
         SHARD_TOOLTIP_UNDETECTED = 0, SHARD_TOOLTIP_HINT = 0, SHARD_TOOLTIP_PLAYERS_HEADER = 0, SHARD_ALERT_TAG = 1,
         SHARD_ALERT_NAME_TAG = 1, SHARD_ALERT_NAME_TAG_OURS = 1, DEFENSE_UNSEEN_ATTACKER_INFO = 2 }
-    local gone = { "LJ_JOIN", "LJ_CANCEL", "LJ_HELP_MODE", "LJ_HELP_OPTION_LABEL", "LJ_HELP_MODE_TOOLTIP", "LJ_EXPLAIN",
+    local gone = { "LJ_JOIN", "LJ_CANCEL", "LJ_HELP_MODE", "LJ_HELP_OPTION_LABEL", "LJ_HELP_MODE_TOOLTIP", "LJ_EXPLAIN", "LJ_EXPLAIN_1", "LJ_EXPLAIN_2", "LJ_EXPLAIN_3", "LJ_EXPLAIN_4",
         "LJ_STATUS_REQUESTING", "LJ_HELPERS_KNOWN", "LJ_LIST_EMPTY", "SHARD_TOOLTIP_ALL_SAME", "SHARD_BADGE_REFERENCE" }
     local seen = {}
     for _, path in ipairs({ "Locales.lua", "Locales_ptBR.lua", "Locales_zhCN.lua", "ForeverLocaleFixes.lua" }) do
@@ -181,6 +183,8 @@ do
                 assert(count == marks and #value > 0, key .. " in " .. path .. ": " .. value)
             end
         end
+        -- (The feature is called "Layers"; OL is only the beginning of a code.)
+        for _, name in ipairs({ "Layers OL", "Layer OL", "Слои OL" }) do assert(not text:find('"[^"\n]*' .. name), name .. " in " .. path) end
         for _, key in ipairs(gone) do
             assert(not text:find("\n%s*L%." .. key .. "%s*="), key .. " is still in " .. path)
         end
@@ -190,6 +194,16 @@ do
     local guide = read("GuideLocales.lua")
     local _, codes = guide:gsub("OL37", "")
     assert(codes == 7, "the tutorial explains the codes in " .. codes .. " languages")
+    -- (Lending a layer and opening a raid too, under the names of the two options.)
+    local texts, named = read("Locales.lua") .. read("Locales_ptBR.lua") .. read("Locales_zhCN.lua"), 0
+    for _, key in ipairs({ "JOIN_LAYERS_LABEL", "JOIN_RAID_LABEL" }) do
+        for name in texts:gmatch("\nL%." .. key .. '%s*= "([^"\n]+)"') do
+            named = named + 1
+            assert(guide:find(name, 1, true), "the tutorial does not name the option: " .. name)
+        end
+    end
+    assert(named == 14, "options read: " .. named)
+    for _, name in ipairs({ "Layers OL", "Layer OL", "Слои OL" }) do assert(not guide:find(name, 1, true), name .. " in the tutorial") end
     for _, old in ipairs({ "no way to change layer", "aucun moyen de changer", "ningún medio para cambiar", "keine Möglichkeit, den Layer",
         "не даёт способа", "nenhum meio de trocar", "不提供任何更换" }) do
         assert(not guide:find(old, 1, true), "the tutorial says there is no way, beside Join: " .. old)
@@ -198,4 +212,4 @@ do
         "the tutorial still explains the way to another layer")
 end
 
-print("Layers OL window: our code, the captures and their Join, the explanation, instance, wiring, seven languages OK")
+print("Layers window: our code, the captures and their Join, the explanation, instance, wiring, seven languages OK")

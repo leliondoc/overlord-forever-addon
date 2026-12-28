@@ -18,6 +18,8 @@ for _, path in ipairs(FILES) do
         end
         if isCurrency and line:find('"', 1, true) then
             checked = checked + 1
+            -- (French: the corner widget is no currency.)
+            line = line:gsub("[Ww]idget de coin", "")
             assert(not line:find("[Cc]oins?%f[^%a]"), path .. ":" .. n .. " still names the currency coin")
             assert(not line:find("[Mm]oedas?"), path .. ":" .. n .. " still names the currency moeda")
             assert(not line:find("币", 1, true), path .. ":" .. n .. " still names the currency 币")

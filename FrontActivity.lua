@@ -1327,10 +1327,11 @@ end
 -- capital), not "10+". Read from the map alone, so a client missing the victory
 -- record counts the same as the others.
 local seenCaptureTimes = {}
-function FA:GetRecentCaptureCount(frontId, now)
+-- out (optional): the captures themselves, one per distinct time: { zone, faction, at, all } (all:
+-- several points stamped with one time, a front victory).
+local function CollectCaptures(frontId, from, to, out)
     local front = Overlord.Fronts and Overlord.Fronts.GetFront and Overlord.Fronts:GetFront(frontId)
     if not front or type(front.zones) ~= "table" then return 0 end
-    now = now or ActivityNow()
     local campaignStart = math.floor(tonumber(Overlord.GetCurrentCampaignStartTs
         and Overlord:GetCurrentCampaignStartTs()) or 0)
     local releaseEpoch = OverlordDB and OverlordDB.frontTruceResetEpoch
@@ -1353,6 +1354,14 @@ function FA:GetRecentCaptureCount(frontId, now)
             if sv and zonesApi:IsKeptCapitalStamp(frontId,
                 { id = cap.id, owner = sv.owner, capturedTime = sv.capturedTime }) then
                 local kept = math.floor(tonumber(sv.capturedTime) or 0)
+                -- (A front won: its points one second before the capital that fell. One capture,
+                -- told by the recap of a battle only: the count has never had it. The epoch of the
+                -- release is this very time since fronts have no truce any more.)
+                local won = kept - 1
+                if out and won >= from and won <= to and won ~= campaignStart
+                    and not seenCaptureTimes[won] then
+                    out[#out + 1] = { zone = cap.id, faction = sv.owner, at = won, all = true }
+                end
                 seenCaptureTimes[kept], seenCaptureTimes[kept - 1] = true, true
             end
         end
@@ -1361,16 +1370,35 @@ function FA:GetRecentCaptureCount(frontId, now)
         local zone = stable(live)
         local ct = zone and math.floor(tonumber(zone.capturedTime) or 0) or 0
         if zone and zone.owner and not live._captureFinalUnattested and ct > 0
-            and now - ct <= ACTIVITY_WINDOW and ct <= now + MAX_FUTURE_SKEW
-            and ct ~= campaignStart and ct ~= releaseEpoch and ct ~= releaseEpoch + 1
-            and not seenCaptureTimes[ct] then
-            seenCaptureTimes[ct] = true
-            count = count + 1
+            and ct >= from and ct <= to
+            and ct ~= campaignStart and ct ~= releaseEpoch and ct ~= releaseEpoch + 1 then
+            local seen = seenCaptureTimes[ct]
+            if not seen then
+                count = count + 1
+                seen = out and { zone = live.id, faction = zone.owner, at = ct } or true
+                seenCaptureTimes[ct] = seen
+                if out then out[#out + 1] = seen end
+            elseif seen ~= true then
+                seen.all = true
+            end
         end
     end
     wipe(seenCaptureTimes)
     return count
 end
+
+function FA:GetRecentCaptureCount(frontId, now)
+    now = now or ActivityNow()
+    return CollectCaptures(frontId, now - ACTIVITY_WINDOW, now + MAX_FUTURE_SKEW)
+end
+
+-- The captures of a front between two server times (BattleReport.lua). Empty off the fronts.
+function FA:CapturesBetween(frontId, from, to)
+    local out = {}
+    CollectCaptures(frontId, from, to, out)
+    return out
+end
+
 
 -- Retourne tous les fronts. Les actifs d'abord (palier de kills, palier de captures,
 -- puis identifiant du front), puis les autres dans l'ordre fixe des fronts.

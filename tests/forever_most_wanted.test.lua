@@ -126,6 +126,111 @@ MW:OnNameplateAdded("Horde Four")
 MW:ResetForCampaign()
 assert(not skull.shown, "last week's skull survived the weekly reset")
 assert(skull.anchor == plates["Horde Four"].UnitFrame.healthBar, "skull not anchored on the health bar")
+
+-- 2.11.0: the enemies the player marks: their own icon and line, apart from the five Nemesis.
+do
+    OverlordCharDB = {}
+    local target
+    local realName, realExists = Overlord.SafeGetUnitName, UnitExists
+    Overlord.SafeGetUnitName = function(_, unit) if unit == "target" then return target end return unit end
+    UnitExists = function(unit) return units[unit == "target" and target or unit] ~= nil end
+    UnitIsPlayer = function(unit) return unit ~= "Horde Boar" and units[unit == "target" and target or unit] ~= nil end
+    UnitFactionGroup = function(unit) return units[unit == "target" and target or unit] end
+    C_NamePlate.GetNamePlates = function() local out = {} for unit in pairs(plates) do out[#out + 1] = { namePlateUnitToken = unit } end return out end
+    units["Horde Nine"] = "Horde"
+    plates["Horde Nine"] = { UnitFrame = { healthBar = {} } }
+    now = now + 5000
+    MW:Refresh(true)
+    local base = #printed
+    MW:HandleMark()
+    target = "Ally One"
+    MW:HandleMark()
+    assert(#printed == base + 2 and #MW:MarkNames() == 0 and printed[#printed]:find("Target an enemy", 1, true), "an ally marked")
+    target = "Horde Nine"
+    MW:HandleMark()
+    local icon = MW.skulls["Horde Nine"]
+    assert(MW:MarkNames()[1] == "Horde Nine" and icon and icon.shown and icon._marked, "no mark on the plate in sight")
+    assert(not MW:IsWanted("Horde Nine") and MW:PayBounty("Horde Nine") == 0, "a mark counts as a Nemesis")
+    -- (No alert for the one just marked; then as a Nemesis, also with the Nemesis alerts off.)
+    base = #printed
+    MW:OnNameplateAdded("Horde Nine")
+    assert(#printed == base, "told of the enemy in front of us")
+    now = now + 700
+    MW:SetAlertsEnabled(false)
+    UnitOnTaxi = function() return true end
+    MW:OnNameplateAdded("Horde Nine")
+    assert(#printed == base, "told on a flight path")
+    UnitOnTaxi = function() return false end
+    MW:OnNameplateAdded("Horde Nine")
+    assert(#printed == base + 1 and printed[#printed]:find("Marked enemy nearby: Horde Nine", 1, true), "no word of a marked enemy")
+    MW:OnNameplateAdded("Horde Four")
+    assert(not MW.skulls["Horde Four"].shown, "a Nemesis shown with the alerts off")
+    MW:SetAlertsEnabled(true)
+    -- (The weekly reset and a /reload keep it; a Nemesis wears the skull.)
+    MW:ResetForCampaign()
+    assert(icon.shown and MW:Watching(), "the weekly reset took the mark away")
+    OverlordCharDB.enemyMarks[2], OverlordCharDB.enemyMarks[3] = "Horde Nine", 12
+    MW.markByKey = {}
+    MW:LoadMarks()
+    assert(#OverlordCharDB.enemyMarks == 1 and MW.markByKey["horde nine"], "the marks are not read back")
+    MW:Refresh(true)
+    target = "Horde Four"
+    MW:HandleMark()
+    assert(MW.skulls["Horde Four"].shown and not MW.skulls["Horde Four"]._marked)
+    -- (One frame per plate: the icon changes with who stands there.)
+    MW.byKey["horde nine"] = MW.byKey["horde four"]
+    MW:OnNameplateAdded("Horde Nine")
+    assert(icon.shown and not icon._marked, "a marked enemy who becomes a Nemesis keeps the mark")
+    MW.byKey["horde nine"] = nil
+    MW:OnNameplateAdded("Horde Nine")
+    assert(icon._marked)
+    -- Twenty at most: the oldest goes, and it is said. Removed by the same click or by name.
+    for i = 1, 19 do
+        target = "Foe " .. string.char(64 + i)
+        units[target] = "Horde"
+        MW:HandleMark()
+    end
+    local list = MW:MarkNames()
+    assert(#list == 20 and list[1] == "Horde Four" and list[20] == "Foe S" and printed[#printed]:find("Horde Nine", 1, true) and not icon.shown,
+        "the oldest mark: " .. #list .. " " .. list[1])
+    MW:HandleMark()
+    assert(#MW:MarkNames() == 19 and not MW.markByKey["foe s"])
+    MW:HandleMark("foe a")
+    MW:HandleMark("nobody")
+    assert(#MW:MarkNames() == 18 and not MW.markByKey["foe a"] and printed[#printed]:find("nobody is not marked", 1, true))
+    IsInInstance = function() return true end
+    MW:HandleMark()
+    assert(#MW:MarkNames() == 18, "marked in an instance")
+    IsInInstance = function() return false end
+    MW:HideAllSkulls()
+    -- (A new character has no saved table yet.)
+    MW.markByKey, OverlordCharDB = {}, nil
+    target = "Horde Nine"
+    MW:HandleMark()
+    assert(OverlordCharDB.enemyMarks[1] == "Horde Nine", "a click with no effect and no word")
+    -- (The game's own events: read back at login, seen with the Nemesis alerts off.)
+    local handler, savedMW = nil, Overlord.MostWanted
+    local plain = CreateFrame
+    CreateFrame = function(...)
+        local w = plain(...)
+        w.RegisterEvent = function() end
+        w.SetScript = function(_, _, fn) handler = fn end
+        return w
+    end
+    Overlord.MostWanted = nil
+    assert(loadfile("Nemesis.lua"))()
+    local fresh = Overlord.MostWanted
+    fresh:SetAlertsEnabled(false)
+    handler(nil, "PLAYER_ENTERING_WORLD")
+    handler(nil, "NAME_PLATE_UNIT_ADDED", "Horde Nine")
+    assert(fresh.skulls["Horde Nine"].shown and fresh.skulls["Horde Nine"]._marked, "the marks do not come back at login")
+    handler(nil, "NAME_PLATE_UNIT_REMOVED", "Horde Nine")
+    assert(not fresh.skulls["Horde Nine"].shown)
+    fresh:SetAlertsEnabled(true)
+    Overlord.MostWanted, CreateFrame, OverlordCharDB = savedMW, plain, nil
+    MW.markByKey = {}
+    Overlord.SafeGetUnitName, UnitExists = realName, realExists
+end
 CreateFrame, C_NamePlate = nil, nil
 
 -- 2.0.4: our killing blow on a Most Wanted pays 10 coins, once per wanted player per

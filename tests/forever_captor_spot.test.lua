@@ -409,8 +409,8 @@ for _, word in ipairs({ "SendAddonMessage", "SendChatMessage", "RegisterAddonMes
     assert(not own:find(word, 1, true), "CaptorSpot.lua holds " .. word)
 end
 
--- 14. Its texts exist in seven languages with the marks their format needs, the window of Layers
--- OL explains it, and so does the tutorial, in its seven languages.
+-- 14. Its texts exist in seven languages with the marks their format needs, the Layers
+-- window explains it, and so does the tutorial, in its seven languages.
 do
     local wanted = { CAPTOR_SPOTTED = 2, LJ_EXPLAIN_SPOT = 0 }
     local seen = {}
@@ -426,8 +426,8 @@ do
         end
     end
     for key in pairs(wanted) do assert(seen[key] == 7, key .. " in seven languages: " .. tostring(seen[key])) end
-    assert(read("LayerJumper.lua"):find('"LJ_EXPLAIN_3", "LJ_EXPLAIN_SPOT", "LJ_EXPLAIN_4"', 1, true),
-        "the Layers OL window does not explain the capturer in sight")
+    assert(read("LayerJumper.lua"):find('"LJ_EXPLAIN_CODES", "LJ_EXPLAIN_SPOT"', 1, true),
+        "the Layers window does not explain the capturer in sight")
     local guide = read("GuideLocales.lua")
     for _, words in ipairs({ "his nameplate wears his faction's banner", "sa barre de nom porte la bannière de sa faction",
         "su placa de nombre lleva el estandarte", "trägt seine Namensplakette das Banner", "появляется знамя его фракции",

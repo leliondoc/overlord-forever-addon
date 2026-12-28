@@ -1,12 +1,13 @@
--- LayerJumper.lua: the Layers OL window (Overlord Forever).
+-- LayerJumper.lua: the Layers window (Overlord Forever).
 --
 -- 2.7.0: the game hides layer numbers (hotfix 1.60.1) and limits layer changes. The Layers window
 -- of 2.5.0 (every player heard, his layer, and asking any of them for an invitation) is gone.
 -- What stands here: the captures of the moment, each with the code of its capturer and "Join"
 -- (2026-12-21: LayerGate.lua finds who to ask, CallAnswer.lua asks him; the game moves the
--- player, Overlord does not), then the explanation of Layers OL, the codes Overlord gives to
--- layers by itself (Core.lua, Overlord.Shard): players who see each other end up sharing one code,
--- a capture alert names the capturer's code, and the panel shows ours at its top left.
+-- player, Overlord does not), then the explanation: reaching a layer, lending ours, opening our
+-- raid (CallAnswer.lua), and the codes Overlord gives to layers by itself (Core.lua,
+-- Overlord.Shard): players who see each other end up sharing one, a capture alert names the
+-- capturer's, and the panel shows ours at its top left.
 -- ("Capturer spotted", the banner on the nameplate of an enemy capturer the game shows us, is
 -- explained here and lives in CaptorSpot.lua.)
 --   * A window: nothing is sent nor listened to from here, but the request of a click.
@@ -17,13 +18,12 @@ local L = Overlord.L or {}
 local LJ = Overlord.LayerJumper or {}
 Overlord.LayerJumper = LJ
 
-LJ.PARAGRAPHS = { "LJ_EXPLAIN_1", "LJ_EXPLAIN_2", "LJ_EXPLAIN_3", "LJ_EXPLAIN_SPOT", "LJ_EXPLAIN_4" }
-LJ.FALLBACK = {
-    LJ_EXPLAIN_1 = "The game no longer lets addons read layer numbers. Overlord names layers itself: players who see each other are on the same layer, so they end up sharing one code, such as OL37.",
-    LJ_EXPLAIN_2 = "When an alert adds (yours), the capture is on your layer: that is proven. Different codes prove nothing: two groups of one layer that have not met yet carry two codes, and share one once they meet. The same number without (yours) proves nothing either: two layers can draw the same number.",
-    LJ_EXPLAIN_3 = "A capture alert names the capturer's code; a keep or outpost assault alert names the assailant's. Your code is at the top left of the Overlord panel; it can change when groups merge or when you change layer.",
-    LJ_EXPLAIN_SPOT = "Capturer spotted: when the game shows you an enemy who is capturing a point of your front, Overlord puts his faction's banner next to his nameplate and tells you in chat. Seeing him is the surest proof: he is on your layer.",
-    LJ_EXPLAIN_4 = "To reach the layer of a capture, click Join on its line, in the chat or in the list above. An ally who captures is asked for a place in his group. For an enemy, Overlord asks an ally who sees him on his screen. The lines of a battle or a guild's rampage have the same button: an ally who fights there is asked. The game then moves you by itself, sometimes after a wait: its refresh button, out of combat, moves you at once. Once moved, you leave his group automatically and stay on the layer (for your faction's assault on a keep or an outpost, you stay in the group).",
+-- The explanation: a gold title (the option's own name for the two options), then its texts.
+LJ.PARAGRAPHS = {
+    { "LJ_GO", "LJ_EXPLAIN_GO" },
+    { "JOIN_LAYERS_LABEL", "LJ_EXPLAIN_LEND" },
+    { "JOIN_RAID_LABEL", "LJ_EXPLAIN_RAID" },
+    { "LJ_CODES", "LJ_EXPLAIN_CODES", "LJ_EXPLAIN_SPOT" },
 }
 
 local function Print(text)
@@ -74,8 +74,8 @@ end
 
 local GOLD = { 1, 0.82, 0 }
 local WINDOW_ICON = "Interface\\Icons\\Spell_Arcane_PortalShattrath"
-local FRAME_W = 460
-local TEXT_TOP, TEXT_GAP, TEXT_BOTTOM = 76, 10, 22
+local FRAME_W = 520
+local TEXT_TOP, TEXT_GAP, HEAD_GAP, TEXT_BOTTOM = 76, 10, 4, 22
 local ROW_H, JOIN_W = 24, 92
 
 function LJ:CreateWindow()
@@ -88,6 +88,7 @@ function LJ:CreateWindow()
     if UI.ApplyWoodDialogBackdrop then UI.ApplyWoodDialogBackdrop(f) end
     if UI.AttachOpenFade then UI.AttachOpenFade(f) end
     f:SetFrameStrata("HIGH")
+    f:SetToplevel(true)
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
     f:SetMovable(true)
@@ -116,7 +117,7 @@ function LJ:CreateWindow()
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
-    title:SetText(T("LJ_TITLE", "Layers OL"))
+    title:SetText(T("LJ_TITLE", "Layers"))
     title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 
     local mine = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -140,17 +141,19 @@ function LJ:CreateWindow()
 
     -- The explanation, one paragraph under the other (placed by LayoutText once shown).
     f.paragraphs = {}
-    for i, key in ipairs(self.PARAGRAPHS) do
-        local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        text:SetWidth(FRAME_W - 40)
-        text:SetJustifyH("LEFT")
-        text:SetJustifyV("TOP")
-        text:SetWordWrap(true)
-        if text.SetSpacing then text:SetSpacing(2) end
-        text:SetText(T(key, self.FALLBACK[key]))
-        -- (The last paragraph, how to reach a capture's layer, in the title's gold.)
-        if i == #self.PARAGRAPHS then text:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end
-        f.paragraphs[i] = text
+    for _, part in ipairs(self.PARAGRAPHS) do
+        for i, key in ipairs(part) do
+            local text = f:CreateFontString(nil, "OVERLAY", i == 1 and "GameFontNormal" or "GameFontHighlightSmall")
+            text:SetWidth(FRAME_W - 40)
+            text:SetJustifyH("LEFT")
+            text:SetJustifyV("TOP")
+            text:SetWordWrap(true)
+            if i > 1 and text.SetSpacing then text:SetSpacing(2) end
+            if i == 1 then text:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end
+            text:SetText(T(key, ""))
+            text.head = i == 1
+            f.paragraphs[#f.paragraphs + 1] = text
+        end
     end
 
     self.frame = f
@@ -164,10 +167,10 @@ function LJ:LayoutText(f)
     local y = TEXT_TOP + 20 + math.max(1, f.listCount) * ROW_H + TEXT_GAP
     for _, text in ipairs(f.paragraphs) do
         local height = math.ceil(tonumber(text:GetStringHeight()) or 0)
-        if height < 12 then height = 48 end
+        if height < 10 then height = text.head and 14 or 48 end
         text:ClearAllPoints()
         text:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -y)
-        y = y + height + TEXT_GAP
+        y = y + height + (text.head and HEAD_GAP or TEXT_GAP)
     end
     f:SetHeight(y - TEXT_GAP + TEXT_BOTTOM)
 end
@@ -260,6 +263,7 @@ function LJ:Show()
         f:SetScale(Overlord.UI:GetEffectiveUiScale())
     end
     f:Show()
+    f:Raise()
     if Overlord.PlayPanelOpenSound then Overlord:PlayPanelOpenSound() end
     -- (The list of the last time is gone, even with the mouse where one of its buttons was.)
     f.listCount = 0

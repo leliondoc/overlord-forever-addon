@@ -223,7 +223,7 @@ assert(frame.subtitle:GetText() == "Groups: 2 · Players: 17", frame.subtitle:Ge
 -- Joinable first: Bob's group, then Carl's full one.
 local first, second = list.rows[1], list.rows[2]
 assert(first.title:GetText() == "Attack · Stromgarde", first.title:GetText())
-assert(first.leader:GetText() == "Bob Stone  level 60  ·  level 20+", first.leader:GetText())
+assert(first.leader:GetText() == "Bob Stone  60  ·  level 20+", first.leader:GetText())
 assert(first.count:GetText() == "12/40" and first.button:IsShown() and not first.status:IsShown())
 assert(second.title:GetText() == "Hunt · Anywhere" and second.count:GetText() == "5/5")
 assert(second.button:IsShown() and second.button._alpha == 0.45, "a full group must grey its button")
@@ -325,6 +325,72 @@ UI:Refresh()
 assert(not card.live.convert:IsShown())
 group.size, group.raid, group.leader = 0, false, false
 
+-- A planned group (2.11.0): the button says the hour, the card who signed up; the leader may only
+-- refuse them before the start.
+card.live.unlist:GetScript("OnClick")(card.live.unlist)
+date = date or os.date
+card.form.start.buttons[3]:GetScript("OnClick")(card.form.start.buttons[3])
+assert(UI.form.delay == 60 and card.form.publish.label:GetText():find("^Plan for %d%d:%d%d$"), card.form.publish.label:GetText())
+local plannedHelp = card.form.autoHelp:GetText()
+assert(plannedHelp:find("at the start", 1, true), "the option still speaks of an open group: " .. plannedHelp)
+card.form.publish:GetScript("OnClick")(card.form.publish)
+assert(GF.own.start and card.live.title:GetText():find("^%d%d:%d%d · Defend"), card.live.title:GetText())
+assert(card.live.state:GetText():find("invited at the start", 1, true), card.live.state:GetText())
+assert(card.live.requestsLabel:GetText() == "Signed up" and card.live.note:GetText() == "Nobody has signed up yet.")
+GF:OnAddonMessage("J:2:A:d:z:stromgarde:1:60:" .. GF.SlotOf(GF.own.start), "WHISPER", "Fay Hart")
+UI:Refresh()
+request = card.live.rows[1]
+assert(request:IsShown() and request.name:GetText() == "Fay Hart  60" and not request.accept:IsShown() and request.decline:IsShown())
+assert(card.live.facts:GetText():find("^2/20"), card.live.facts:GetText())
+request.decline:GetScript("OnClick")(request.decline)
+UI:Refresh()
+assert(#GF.own.bookings == 0 and not card.live.rows[1]:IsShown())
+-- More signed up than the card shows: the wheel reaches them all, the count says how many are not.
+do
+    local bookings, rows = GF.own.bookings, UI.reqRows
+    assert(rows >= 5 and rows <= 8, "rows of the card: " .. rows)
+    for i = 1, rows + 3 do bookings[i] = { key = "p" .. i, name = "P" .. i, raw = "P" .. i, class = 1, level = 50, booked = true } end
+    UI:Refresh()
+    local rowsOf = card.live.rows
+    assert(rowsOf[rows]:IsShown() and not (rowsOf[rows + 1] and rowsOf[rows + 1]:IsShown()) and card.live.note:GetText() == "+3 more", card.live.note:GetText())
+    for _ = 1, 9 do card.live:GetScript("OnMouseWheel")(card.live, -1) end
+    assert(rowsOf[rows].name:GetText() == "P" .. rows + 3 .. "  50" and rowsOf[1].decline.app == bookings[4], "the last ones cannot be refused")
+    card.live:GetScript("OnMouseWheel")(card.live, 1)
+    assert(rowsOf[1].decline.app == bookings[3])
+    for i = #bookings, 1, -1 do bookings[i] = nil end
+    UI:Refresh()
+end
+card.live.unlist:GetScript("OnClick")(card.live.unlist)
+UI.form.delay = nil
+UI:Refresh()
+assert(card.form.publish.label:GetText() == "Publish" and card.form.autoHelp:GetText() ~= plannedHelp)
+-- On the board: its hour, a place taken, and given up from the same button.
+do
+    local start = GF.PlanStart(60)
+    hear("L:2:A:a:z:stromgarde:40:3:0:" .. GF.PackFlags(false, false, start) .. ":1:60:150", "Gus Hart")
+    UI:Refresh()
+    local row
+    for _, r in ipairs(list.rows) do if r:IsShown() and r.entry.key == "gus hart" then row = r end end
+    assert(row and row.title:GetText() == "Attack · Stromgarde" and row.start:GetText() == GF.Clock(start) and not row.bar:IsShown(), row and row.title:GetText())
+    assert(first.start:GetText() == "" and first.bar:IsShown(), "an open group lost its bar")
+    row.button:GetScript("OnEnter")(row.button)
+    row.button:GetScript("OnClick")(row.button)
+    GF:OnAddonMessage("R:1:b", "WHISPER", "Gus Hart")
+    UI:Refresh()
+    assert(row.button:IsShown() and row.button.label:GetText() == "Cancel" and not row.status:IsShown(), "a place cannot be given up")
+    row:GetScript("OnEnter")(row)
+    local told = table.concat(GameTooltip._lines, "|")
+    assert(told:find("Signed up", 1, true) and told:find("invited at the start", 1, true) and not told:find("already sent", 1, true), told)
+    row.button:GetScript("OnEnter")(row.button)
+    row.button:GetScript("OnClick")(row.button)
+    assert(sent[#sent].text == "C:1" and sent[#sent].target == "Gus Hart" and not GF:Booking())
+    assert(row.button.label:GetText() == "Sign up")
+    GF:RemoveEntry("gus hart")
+    UI:Refresh()
+end
+assert(GF:Publish({ intent = "d", kind = "z", target = "stromgarde", cap = 20, minLevel = 20, auto = false }))
+UI:Refresh()
+
 -- Withdraw: back to the form, with the last choices.
 card.live.unlist:GetScript("OnClick")(card.live.unlist)
 assert(GF.own == nil and card.form:IsShown() and not card.live:IsShown())
@@ -350,11 +416,25 @@ UI:OnPanelLayoutChanged()
 assert(frame._point[2] == main and frame._point[1] == "TOPRIGHT", "not re-docked against the main panel")
 main.GetHeight = function() return 380 end
 UI:OnPanelLayoutChanged()
-assert(frame._height == 486 and UI.rows == 7, "the window must keep its minimum height")
+assert(frame._height == 512 and UI.rows == 7, "the window must keep its minimum height")
 main.GetLeft = function() return 300 end
+main.GetRight = function() return 640 end
+UIParent.GetWidth = function() return 1365 end
 frame._dockKey = nil
 UI:OnPanelLayoutChanged()
 assert(frame._point[1] == "TOPLEFT" and frame._point[3] == "TOPRIGHT" and frame._point[4] == 8, "no room on the left: right side")
+-- No room on either side: against the main panel, over the flaps, never out of the screen.
+side:Show()
+side.GetLeft = function() return -40 end
+UIParent.GetWidth = function() return 1200 end
+UI:OnPanelLayoutChanged()
+assert(frame._point[1] == "TOPRIGHT" and frame._point[2] == main and frame._point[3] == "TOPLEFT", "out of the screen on the right")
+side:Hide()
+-- (A smaller scale makes room again.)
+main.GetScale = function() return 0.8 end
+UI:OnPanelLayoutChanged()
+assert(frame._point[1] == "TOPLEFT" and frame._point[3] == "TOPRIGHT")
+main.GetScale = nil
 frame:GetScript("OnDragStart")(frame)
 frame._point = "dragged"
 side:Show()
@@ -372,8 +452,8 @@ do
     local helpRoom = (panelH - K.PUBLISH_Y - K.PUBLISH_H - K.FORM_HELP_GAP) + K.FORM_HELP
     assert(helpRoom >= 36, "room for the help text at the minimum height: " .. helpRoom)
     assert(K.PUBLISH_Y - K.REASON_Y >= 26, "no room for a two-line reason under the button")
-    assert(K.FORM_PITCH >= 14 + 24 + 6, "a label and its buttons do not fit in one block")
-    assert(K.FORM_TOP - 3 * K.FORM_PITCH - 14 - 24 >= K.FORM_AUTO, "the option overlaps the level buttons")
+    assert(K.FORM_PITCH >= 14 + 24 + 3, "a label and its buttons do not fit in one block")
+    assert(K.FORM_TOP - 4 * K.FORM_PITCH - 14 - 24 >= K.FORM_AUTO, "the option overlaps the level buttons")
     assert(K.FORM_AUTO - 22 >= K.FORM_HELP, "the help text overlaps the option")
     local points = card.form.autoHelp._allPoints
     assert(#points == 2 and points[1][1] == "TOPLEFT" and points[1][5] == K.FORM_HELP

@@ -159,17 +159,17 @@ test("Forever panel greys disabled modules", () => {
     const ui = readFileSync(new URL("../UI.lua", import.meta.url), "utf8");
     const locales = readFileSync(new URL("../Locales.lua", import.meta.url), "utf8");
     assert.match(ui, /SetWC3ButtonUnavailable\(hofBtn/);
-    assert.match(ui, /SetWC3ButtonUnavailable\(generalBtn/);
+    const tools = readFileSync(new URL("../ToolsUI.lua", import.meta.url), "utf8");
+    assert.match(tools, /Overlord\.Button:AttachToolRows\(f\.hornBtn, f\.generalBtn\)/);
     assert.match(ui, /not Overlord\.HallOfFameUI/);
-    assert.match(ui, /not Overlord\.General/);
     // Contracts and export do not exist on Forever. The Contracts slot (row 1, left)
     // held the Layer Jumper until 1.6.1 and now opens the PvP group finder; nothing
     // of the Layer Jumper is left. The old export placeholder became Contact (1.7.1).
     assert.doesNotMatch(ui, /mbBtn|exportBtn|ManualBountyUI|Overlord\.Export|L\.MB_BUTTON/);
-    assert.match(ui, /groupsBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(4\)\)/);
-    assert.match(ui, /if Overlord\.GroupFinderUI then Overlord\.GroupFinderUI:Toggle\(\) end/);
-    assert.match(ui, /if not Overlord\.GroupFinderUI then\s+self\.SetWC3ButtonUnavailable\(groupsBtn, foreverUnavailable\)/);
-    assert.match(ui, /panelOpen\(zoneListFrame\.groupsBtn, nextState\.groups\)/);
+    // 2.10.2: it moved to the Tools flap with the horns and the General; Tools has row 2, left.
+    assert.match(ui, /toolsBtn:SetPoint\("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY\(2\)\)/);
+    assert.doesNotMatch(ui, /groupsBtn|generalBtn|hornBtn/);
+    assert.match(tools, /if Overlord\.GroupFinderUI then Overlord\.GroupFinderUI:Toggle\(\) end/);
     // 2.5.0: the layers are back as a list (LayerJumper.lua) opened from the layer number at
     // the top left of the panel and from a Layers button of the grid (row 4, left, where
     // Contact was); no LAYER_JUMPER text.

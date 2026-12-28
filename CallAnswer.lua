@@ -26,6 +26,9 @@
 -- while we are alone or lead nobody but such players (HelpsLayers, an option); he leaves by himself
 -- once moved (LayerGate). Anybody else is one chat line with an "Invite" link. An ordinary member of a
 -- group invites nobody: whatever he is asked goes to his leader, or an assistant (F), who has that line.
+-- A raid's leader or assistant may open it to those players (HostsRaid, an option, off by default).
+--
+-- The invitation of a player we asked is accepted for us: "Join" was the click (AutoAccept).
 Overlord = Overlord or {}
 Overlord.CallAnswer = Overlord.CallAnswer or {}
 local CA = Overlord.CallAnswer
@@ -44,11 +47,15 @@ CA.REFUSED_HOLD = 60         -- no whisper of our own accord after a refusal
 CA.ROOM_CHECK = 15           -- while players wait: a place that freed up, a raid made elsewhere
 CA.INVITE_GAP = 0.5          -- between two invitations
 CA.SENDER_MAX = 400          -- players remembered for one horn of ours
+CA.ASKED_SEC = 60            -- an invitation stays on a player's screen that long
+CA.ROW_TRIES = 2             -- invitations of one player by the click on the horn's row, per horn
 CA.WAITING_MAX = 35          -- players kept for the moment our group becomes a raid
 CA.LINES_MAX = 10            -- "X wants to join" lines per CALL_SEC
 CA.CALLS_MAX = 16            -- calls whose links still work
 CA.PLACE_LINES_MAX = 3       -- of LINES_MAX, those who only want to reach our layer
 CA.GUEST_AGAIN = 20          -- a player who came for our layer is invited again without a click after that
+CA.RAID_GUESTS = 10          -- at most that many of them at once in a raid opened to them
+CA.ACCEPT_WAIT = 0.3         -- the game's window is up by then (it opens after or before our own event)
 CA.GUEST_SEC = 900           -- ... and still in our group by then, he is a member like any other
 CA.WISH_SEC = 150            -- nobody sees that enemy yet: the request waits that long for a witness (past
                              -- the second telling of the first one, LayerGate AGAIN_SEC and its way here)
@@ -121,6 +128,7 @@ function CA:AddCall(call)
     self.seq = self.seq + 1
     call.id, call.at = self.seq, GetTime()
     self.calls[#self.calls + 1] = call
+    if IsHorn(call) and Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
     -- (Out first: what is over, then the oldest assault line. A horn lives longer.)
     while #self.calls > self.CALLS_MAX do
         local out = 1
@@ -153,6 +161,12 @@ function CA:LatestCall(coming)
         -- (z, w and b: a capture's or a battle's line is answered by its own link only, never by the key.)
         if self:CallIsLive(call) and (IsHorn(call) or (call.kind == "k" and not call.gate and not coming)) then return call end
     end
+end
+
+-- The horn the Tools flap offers to answer: the call, its caller's name, the seconds it has left.
+function CA:OpenHorn()
+    local call = self:LatestCall(true)
+    if call then return call, Shown(call.name), self.CALL_SEC - (GetTime() - call.at) end
 end
 
 -- The links a horn's chat line ends with; "" when its caller cannot be answered.
@@ -274,6 +288,7 @@ function CA:Coming(call)
         return false
     end
     call.comingSent = true
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
     Tell(string.format(L.CALL_COMING_SENT, Shown(call.name)) .. (marked and " " .. L.CALL_PLACE_MARKED or ""))
     return true
 end
@@ -461,11 +476,15 @@ end
 
 -- (Kept with the character: a /reload must not deafen the caller for the rest of his ten minutes.)
 function CA:NoteOwnCall(kind)
-    self.own[kind] = { at = GetTime(), coming = {}, count = 0 }
+    local own = { at = GetTime(), coming = {}, count = 0, names = {}, sent = {} }
+    self.own[kind] = own
     self.invitedAt, self.forwarded, self.told, self._fullSaidAt = nil, nil, nil, nil
     if type(OverlordCharDB) == "table" then
         if type(OverlordCharDB.hornAt) ~= "table" then OverlordCharDB.hornAt = {} end
         OverlordCharDB.hornAt[kind] = GetServerTime()
+        -- (The list itself: those who answer are written into it.)
+        if type(OverlordCharDB.hornComing) ~= "table" then OverlordCharDB.hornComing = {} end
+        OverlordCharDB.hornComing[kind] = own.names
     end
 end
 
@@ -475,7 +494,15 @@ function CA:OwnCall(kind)
         for saved, at in pairs(type(OverlordCharDB.hornAt) == "table" and OverlordCharDB.hornAt or {}) do
             local age = GetServerTime() - (tonumber(at) or 0)
             if not self.own[saved] and age >= 0 and age < self.CALL_SEC then
-                self.own[saved] = { at = GetTime() - age, coming = {}, count = 0 }
+                local coming = type(OverlordCharDB.hornComing) == "table" and OverlordCharDB.hornComing[saved]
+                local own = { at = GetTime() - age, coming = {}, count = 0, sent = {},
+                    names = type(coming) == "table" and coming or {} }
+                for i = #own.names, 1, -1 do
+                    local key = Key(own.names[i])
+                    if key and i <= self.SENDER_MAX then own.coming[key] = true else table.remove(own.names, i) end
+                end
+                own.count = #own.names
+                self.own[saved] = own
             end
         end
     end
@@ -510,6 +537,8 @@ function CA:OnComing(kind, sender)
     if not own or not key or own.coming[key] or own.count >= self.SENDER_MAX then return end
     own.coming[key] = true
     own.count = own.count + 1
+    own.names[#own.names + 1] = sender
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
     if own.count <= 3 then
         Tell(string.format(L.CALL_COMING_ONE, Shown(sender)))
     elseif COUNT_LINES[own.count] then
@@ -534,14 +563,83 @@ end
 
 CA.MayInvite = MayInvite
 
+-- Whoever has reached our group has come: off the list for good, even if he leaves or is removed.
+function CA:NoteArrivals()
+    local sync = Overlord.Sync
+    if not sync.IsGroupMember then return end
+    for _, kind in ipairs({ "g", "f" }) do
+        local names = (self:OwnCall(kind) or {}).names or {}
+        for i = #names, 1, -1 do
+            if sync:IsGroupMember(names[i]) then table.remove(names, i) end
+        end
+    end
+end
+
+-- Those who told us they come and are not here yet, first come first, over both horns:
+-- { name, key, asked }. asked: an invitation is with them, or they let ROW_TRIES of them pass.
+-- Second value: how many the row's click can invite now.
+function CA:Arriving()
+    self:NoteArrivals()
+    local list, seen, open, sync, GF = {}, {}, 0, Overlord.Sync, Overlord.GroupFinder
+    if GF then GF:PruneOutstanding(GetTime()) end
+    for _, kind in ipairs({ "g", "f" }) do
+        local own = self:OwnCall(kind)
+        for _, name in ipairs(own and own.names or {}) do
+            local key, canon = Key(name)
+            if key and not seen[key] and not (sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon)) then
+                seen[key] = true
+                local at = self.invitedAt and self.invitedAt[key]
+                local row = { name = name, key = key, own = own }
+                row.asked = at ~= nil and GetTime() - at < self.ASKED_SEC or (own.sent[key] or 0) >= self.ROW_TRIES
+                    or GF ~= nil and GF.outstanding[key] ~= nil
+                if not row.asked then open = open + 1 end
+                list[#list + 1] = row
+            end
+        end
+    end
+    if open > 0 and (not MayInvite() or GF:IsRaid() and not self:HasRoom()) then open = 0 end
+    return list, open
+end
+
+-- One click (the horn's row of the Tools flap): all of them, spaced as every invitation of ours.
+-- Beyond the free places they are kept for the raid, which is offered. False: nobody, or not ours
+-- to invite.
+function CA:InviteComing()
+    if InInstance() or not MayInvite() then return false end
+    local list = self:Arriving()
+    if not list[1] then return false end
+    local full = false
+    for _, row in ipairs(list) do
+        if not row.asked then
+            if not full and self:HasRoom() then
+                if self:Invite(row.name, true) then row.own.sent[row.key] = (row.own.sent[row.key] or 0) + 1 end
+            elseif not Overlord.GroupFinder:IsRaid() then
+                full = true
+                self:Keep(row.name, row.key)
+            end
+        end
+    end
+    if full then
+        self._fullSaidAt = nil
+        self:OfferRaid()
+        self:WatchRoom()
+    end
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
+    return true
+end
+
 -- Waiting for a battleground, or listed in the game's group finder? A group made now would get in the way.
-local function InQueue()
+local function InBattleQueue()
     if GetMaxBattlefieldID and GetBattlefieldStatus then
         for i = 1, GetMaxBattlefieldID() do
             local status = GetBattlefieldStatus(i)
             if status == "queued" or status == "confirm" then return true end
         end
     end
+    return false
+end
+local function InQueue()
+    if InBattleQueue() then return true end
     return C_LFGList and C_LFGList.HasActiveEntryInfo and C_LFGList.HasActiveEntryInfo() and true or false
 end
 
@@ -549,6 +647,25 @@ end
 function CA:LendsLayer()
     local cfg = OverlordDB and OverlordDB.config
     return not (cfg and cfg.joinLayers == false)
+end
+
+-- A listing of ours takes players now (a planned one, still ahead, needs no place yet).
+local function Recruits(GF) return GF.own ~= nil and not GF.Ahead(GF.own) end
+
+-- The option "Open my raid to layers": we lead a raid, or assist in one, and whoever only wants our
+-- layer comes in without our click, RAID_GUESTS at a time; he leaves by himself once moved. Not
+-- while a listing of ours fills the raid: its places are for those who sign up.
+function CA:HostsRaid()
+    local cfg, GF, now = OverlordDB and OverlordDB.config, Overlord.GroupFinder, GetTime()
+    if not (cfg and cfg.joinRaid == true) or not self:LendsLayer() or InInstance()
+        or not GF or Recruits(GF) or not GF:IsRaid() or not MayInvite() then return false end
+    local ok, queued = pcall(InBattleQueue)
+    if ok and queued then return false end
+    local count = 0
+    for key, at in pairs(self.guests) do
+        if now - at <= (self.guestSeen[key] and self.GUEST_SEC or 90) then count = count + 1 end
+    end
+    return count < self.RAID_GUESTS
 end
 
 local SIGNING = { sent = true, pending = true, invited = true, lost = true }
@@ -561,13 +678,14 @@ end
 
 -- May a player who only wants our layer be invited without our click? Only while nobody's group
 -- is disturbed: we are alone, or lead a party of such players; no horn of ours calls others, no
--- PvP group of ours, or of somebody we asked, is waiting.
+-- PvP group of ours, or of somebody we asked, is waiting. Or in a raid we opened to them.
 function CA:HelpsLayers()
+    if self:HostsRaid() then return true end
     local GF, gate = Overlord.GroupFinder, Overlord.LayerGate
     -- (On our own way to somebody's layer: his invitation may be on our screen.)
     local follow = gate and gate.follow
     if follow and not follow.joined and GetTime() - follow.at <= gate.ASKED_SEC then return false end
-    if not self:LendsLayer() or not GF or GF.own or self.ask or self.wish or InInstance()
+    if not self:LendsLayer() or not GF or Recruits(GF) or self.ask or self.wish or InInstance()
         or self:SigningUp() or self:OwnCall("g") or self:OwnCall("f") then return false end
     local ok, queued = pcall(InQueue)
     if ok and queued then return false end
@@ -609,6 +727,7 @@ end
 -- Our group changed (GroupFinder OnRosterSettled). While he stays, a guest is known as such: he never
 -- earns the trust of a member we chose. Gone, or never come: the next time he may be one.
 function CA:OnRoster()
+    self:NoteArrivals()
     if not next(self.guests) then return end
     local now, sync, changed = GetTime(), Overlord.Sync, false
     for key, at in pairs(self.guests) do
@@ -682,15 +801,28 @@ end
 
 -- The same for a request we already have: a leader too far to be shown, on the same map, will do (a
 -- raid spreads over a whole city, and the game keeps a group on its leader's layer).
-function CA:LeaderNear()
-    if self:LeadsHere() then return true end
-    local unit = LeaderUnit()
+local function UnitNear(unit)
     if not unit or (UnitIsConnected and not UnitIsConnected(unit)) or not (C_Map and C_Map.GetBestMapForUnit) then return false end
     local okOurs, ours = pcall(C_Map.GetBestMapForUnit, "player")
     local okHis, his = pcall(C_Map.GetBestMapForUnit, unit)
     if not okOurs or not okHis or type(ours) ~= "number" or type(his) ~= "number" then return false end
     if canaccessvalue and not (canaccessvalue(ours) and canaccessvalue(his)) then return false end
     return ours == his
+end
+
+function CA:LeaderNear()
+    return self:LeadsHere() or UnitNear(LeaderUnit())
+end
+
+-- A member of our raid, by his key: seen by the game, or on our map.
+local function MemberNear(key)
+    for i = 1, GetNumGroupMembers and GetNumGroupMembers() or 0 do
+        local unit = "raid" .. i
+        if UnitExists(unit) and Key(Overlord:SafeGetUnitName(unit, true)) == key then
+            return UnitIsVisible and UnitIsVisible(unit) and true or UnitNear(unit)
+        end
+    end
+    return false
 end
 
 -- Places left, counted with those the PvP Groups list has given out: one count for both.
@@ -700,6 +832,13 @@ function CA:HasRoom()
     local used = GF:GroupSize() + GF.outstandingCount
     if GF:IsRaid() then return used < 40 end
     return used < 5
+end
+
+-- In an open raid, a player already invited twice without a click: whoever the leader removes does
+-- not come back a third time by himself, his next request is a line and our click.
+function CA:CameEnough(key)
+    local row = self.raidTries and self.raidTries[key]
+    return row ~= nil and row.count >= 2 and GetTime() - row.at < self.CALL_SEC and Overlord.GroupFinder:IsRaid()
 end
 
 -- byHand: the player clicked "Invite"; an invitation refused by mistake does not stand in the way.
@@ -723,6 +862,14 @@ function CA:Invite(name, byHand)
         if GetTime() - at >= self.CALL_SEC then self.invitedAt[other] = nil end
     end
     self.invitedAt[key] = GetTime()
+    if not byHand and GF:IsRaid() then
+        self.raidTries = self.raidTries or {}
+        for other, row in pairs(self.raidTries) do
+            if GetTime() - row.at >= self.CALL_SEC then self.raidTries[other] = nil end
+        end
+        local row = self.raidTries[key] or { at = GetTime(), count = 0 }
+        row.count, self.raidTries[key] = row.count + 1, row
+    end
     -- (call: a listing published or withdrawn in PvP Groups leaves this place counted.)
     GF.outstanding[key] = { at = GetTime(), raw = name, sent = true, call = true,
         app = { key = key, name = canon, raw = name, level = 1, manual = true } }
@@ -761,12 +908,9 @@ function CA:TellFull(name, key)
     if at > now then C_Timer.After(at - now, tell) else tell() end
 end
 
--- No place left. Every seat taken: the player is told. Seats only held for players invited and not
--- here yet: nothing is said, one of them may free up. Either way he is kept.
-function CA:Full(name, key)
-    local GF, now = Overlord.GroupFinder, GetTime()
-    if GF:GroupSize() >= (GF:IsRaid() and 40 or 5) then self:TellFull(name, key) end
-    if GF:IsRaid() then return end
+-- Kept for the next free place, or for the raid.
+function CA:Keep(name, key)
+    local now = GetTime()
     self.waiting = self.waiting or {}
     for i = #self.waiting, 1, -1 do
         if self.waiting[i].key == key or now - self.waiting[i].at > self.CALL_SEC then table.remove(self.waiting, i) end
@@ -774,6 +918,15 @@ function CA:Full(name, key)
     if #self.waiting < self.WAITING_MAX then
         self.waiting[#self.waiting + 1] = { name = name, key = key, at = now }
     end
+end
+
+-- No place left. Every seat taken: the player is told. Seats only held for players invited and not
+-- here yet: nothing is said, one of them may free up. Either way he is kept.
+function CA:Full(name, key)
+    local GF = Overlord.GroupFinder
+    if GF:GroupSize() >= (GF:IsRaid() and 40 or 5) then self:TellFull(name, key) end
+    if GF:IsRaid() then return end
+    self:Keep(name, key)
     self:OfferRaid()
     self:WatchRoom()
 end
@@ -879,7 +1032,7 @@ function CA:Receive(name, known, place)
         local at, muted = self.invitedAt and self.invitedAt[key], Overlord.GroupFinder.muted[key]
         local again = place and self.GUEST_AGAIN or self.CALL_SEC
         local welcome = known
-        if place then welcome = self:HelpsLayers() end
+        if place then welcome = self:HelpsLayers() and not self:CameEnough(key) end
         if welcome and not (at and GetTime() - at < again)
             and not (muted and muted > GetTime()) then
             if self:Invite(name) and place then self:NoteGuest(key, name, place) end
@@ -911,6 +1064,32 @@ function CA:Receive(name, known, place)
     end
     -- (Said only of a player who can see it, and who leads to this layer.)
     if place and runs and self:LeaderNear() then self:Answer(name, "R:l:" .. leader) end
+end
+
+-- A member of our raid was asked for our layer and passed the request on: in a raid opened to these
+-- players, no click either. A member's word only: no more of them than an honest one passes on.
+-- False: the usual line, and our click.
+function CA:TakePassedOn(name, place, sender)
+    local key, canon = Key(name)
+    local from, now, sync = Key(sender), GetTime(), Overlord.Sync
+    if not key or not from or not self:HostsRaid()
+        or (sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon)) then return false end
+    if sync.IsGroupMember and sync:IsGroupMember(canon) then return true end
+    local at, muted = self.invitedAt and self.invitedAt[key], Overlord.GroupFinder.muted[key]
+    if at and now - at < self.GUEST_AGAIN then return true end
+    -- (From a member near us only: whoever is elsewhere passes on the request of another layer.)
+    if muted and muted > now or self:CameEnough(key) or not MemberNear(from)
+        or not self:LeaderNear() then return false end
+    self.passedBy = self.passedBy or {}
+    for other, row in pairs(self.passedBy) do if now - row.at >= self.CALL_SEC then self.passedBy[other] = nil end end
+    local row = self.passedBy[from]
+    if row and row.count >= self.PLACE_LINES_MAX then return false end
+    if self:Invite(canon) then
+        if not row then row = { at = now, count = 0 } self.passedBy[from] = row end
+        row.count = row.count + 1
+        self:NoteGuest(key, canon, place)
+    end
+    return true
 end
 
 function CA:IsGuildMate(name)
@@ -957,8 +1136,10 @@ function CA:OnMessage(text, channel, sender)
         or (word == "F" and (self:LendsLayer() or not (gate and gate:Split(site))) and MayInvite() and self:Grouped() and sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(sender))
     if not key or not concerns then return end
     local label = word == "F" and gate and gate:Split(site) and gate:PlaceLabel(site) or nil
-    if word == "F" and not self:MayOffer((Key(field)), label) then return end
-    if word ~= "F" and self:AskedJustNow(word, key, GetTime()) then return end
+    local open = label ~= nil and self:HostsRaid()
+    if word == "F" and not open and not self:MayOffer((Key(field)), label) then return end
+    -- (The same name again from the same member: once is enough, and costs the others nothing.)
+    if self:AskedJustNow(word == "F" and "F" .. tostring(field) .. ":" or word, key, GetTime()) then return end
     if not self:TakeIntake(GetTime()) then
         self.stats.dropped = self.stats.dropped + 1
         return
@@ -969,9 +1150,61 @@ function CA:OnMessage(text, channel, sender)
     elseif word == "J" then
         self:Receive(sender, field == "f" or self:IsGuildMate(sender), where)
     elseif sync.IsValidWhisperTarget and sync:IsValidWhisperTarget(field) then
-        -- (A member's word, so our click.)
-        self:Offer(field, label)
+        -- (A member's word, so our click, but in a raid we opened to these players.)
+        if not (open and self:TakePassedOn(field, site, sender)) then self:Offer(field, label) end
     end
+end
+
+-- ---------------------------------------------------------------------------
+-- The game's invitation
+-- ---------------------------------------------------------------------------
+
+local function InviteShown()
+    if not StaticPopup_Visible then return false end
+    local ok, shown = pcall(StaticPopup_Visible, "PARTY_INVITE")
+    return ok and shown and true or false
+end
+
+local function OnlyInviteShown()
+    if not StaticPopup_ForEachShownDialog then return true end
+    local count = 0
+    local ok = pcall(StaticPopup_ForEachShownDialog, function() count = count + 1 end)
+    return ok and count <= 1
+end
+
+-- The invitation on screen comes from a player we asked by "Join": accepted for us. Never one that
+-- would cost a queue, nor a group we signed up to; declined by hand meanwhile, its window is gone.
+-- The window is Blizzard's: nothing is written in it, and it is closed only once we are in the
+-- group (closing it before would decline). Should the game refuse, it stays there for a click.
+function CA:AutoAccept()
+    local token = self._inviteToken
+    C_Timer.After(self.ACCEPT_WAIT, function()
+        local gate = Overlord.LayerGate
+        if self._inviteToken ~= token or not AcceptGroup or InInstance() or self:Grouped()
+            or not gate:MayAccept() or not InviteShown() then return end
+        local ok, queued = pcall(InQueue)
+        if ok and queued then return end
+        if WillAcceptInviteRemoveQueues then
+            local called, costs = pcall(WillAcceptInviteRemoveQueues)
+            if not called or costs then return end
+        end
+        if not pcall(AcceptGroup) then return end
+        -- (In the group a moment later: still the answer to our request, however late it came.)
+        if gate.follow then gate.follow.auto, gate.follow.at = true, GetTime() end
+        local tries = 0
+        local function close()
+            if self._inviteToken ~= token or InInstance() or not InviteShown() then return end
+            tries = tries + 1
+            -- (Only while it is the one window of its kind on screen: closing it moves the others,
+            -- which the game would then hold against us. Else later, or at its own end.)
+            if self:Grouped() and OnlyInviteShown() then
+                if StaticPopup_Hide then pcall(StaticPopup_Hide, "PARTY_INVITE") end
+            elseif tries < 20 then
+                C_Timer.After(0.5, close)
+            end
+        end
+        C_Timer.After(0.5, close)
+    end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1009,6 +1242,7 @@ end
 
 function CA:OnInstanceSuspend()
     self.ask, self.waiting, self.offers, self._fullSaidAt, self.wish = nil, nil, nil, nil, nil
+    self.passedBy, self.raidTries, self._inviteToken = nil, nil, nil
     if self.frame then
         self.frame:UnregisterEvent("CHAT_MSG_ADDON")
         self.frame:UnregisterEvent("PARTY_INVITE_REQUEST")
@@ -1035,8 +1269,10 @@ function CA:Initialize()
             -- (prefix: here, who invites. The game says whether he is on another layer. Somebody we did
             -- not ask: the search for an ally on that layer goes on, should it be declined.)
             local gate, ok, asked = Overlord.LayerGate, nil, nil
+            CA._inviteToken = {}
             if gate then ok, asked = pcall(gate.NoteInvite, gate, prefix, otherLayer) end
             if not (ok and asked == false and CA.ask and Roams(CA.ask.call)) then CA.ask = nil end
+            if ok and asked == true then CA:AutoAccept() end
             return
         end
         -- (A protected value cannot be ours, and comparing it may raise.)
