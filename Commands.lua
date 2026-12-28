@@ -441,7 +441,7 @@ local PERF_MODULES = {
     -- 2.3.0: the whisper mesh and the guild lane carry the data while the channel is refused.
     "ChannelDirectory", "GuildLane",
     -- 2.5.1: the Layers window and the action bar shortcut.
-    "LayerJumper", "LifetimeUI", "CallAnswer",
+    "LayerJumper", "LifetimeUI", "CallAnswer", "ToolsUI",
     -- 2.7.0: the banner on the nameplate of an enemy capturer in sight.
     "CaptorSpot", "LayerGate",
     -- 2.8.0: Arena, ZoneDefense, MapWorldEmblems, CornerWidget, KillingBlows; 2.8.1: WarRoom, PersonalFeats.
@@ -889,6 +889,9 @@ local function ShowHelp()
     Overlord:PrintNotification(L.HELP_SCALE)
     Overlord:PrintNotification(L.HELP_GUIDE)
     if L.HELP_GUILD_KILLS then Overlord:PrintNotification(L.HELP_GUILD_KILLS) end
+    if L.HELP_TOOLS then Overlord:PrintNotification(L.HELP_TOOLS) end
+    if L.HELP_BATTLES then Overlord:PrintNotification(L.HELP_BATTLES) end
+    if L.HELP_MARK then Overlord:PrintNotification(L.HELP_MARK) end
     if L.HELP_GROUPS then Overlord:PrintNotification(L.HELP_GROUPS) end
     if L.HELP_CALLS then Overlord:PrintNotification(L.HELP_CALLS) end
     if L.HELP_WARROOM then Overlord:PrintNotification(L.HELP_WARROOM) end
@@ -1137,6 +1140,17 @@ local function CommandHandler(msg)
     elseif cmd == "layer" or cmd == "layers" then
         -- 2.7.0: the Layers OL window (how the codes Overlord gives to layers work).
         if Overlord.LayerJumper then Overlord.LayerJumper:HandleCommand(args) end
+
+    elseif cmd == "tools" or cmd == "outils" then
+        if Overlord.ToolsUI then Overlord.ToolsUI:Toggle() end
+
+    elseif cmd == "battles" or cmd == "battle" then
+        if Overlord.BattleReportUI then Overlord.BattleReportUI:Toggle() end
+
+    elseif cmd == "mark" then
+        if Overlord.MostWanted then
+            Overlord.MostWanted:HandleMark(args[2] and table.concat(args, " ", 2) or nil)
+        end
 
     elseif cmd == "groups" or cmd == "group" then
         if Overlord.GroupFinder then Overlord.GroupFinder:HandleCommand(args) end

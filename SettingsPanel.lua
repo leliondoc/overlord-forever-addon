@@ -662,6 +662,19 @@ local ROWS = {
             OverlordDB.config = OverlordDB.config or {}
             OverlordDB.config.joinLayers = value == true
         end },
+    -- The same into the raid we lead or assist in (CallAnswer:HostsRaid).
+    { kind = "checkbox", var = "Overlord_JoinRaid", label = "JOIN_RAID_LABEL",
+        fallback = "Open my raid to layer requests", tooltip = "JOIN_RAID_TOOLTIP",
+        default = false,
+        get = function()
+            local cfg = OverlordDB and OverlordDB.config
+            return cfg ~= nil and cfg.joinRaid == true
+        end,
+        set = function(value)
+            if not OverlordDB then return end
+            OverlordDB.config = OverlordDB.config or {}
+            OverlordDB.config.joinRaid = value == true
+        end },
 
     -- 2.5.0: the author's logo and the top ranks in front of what such a player says (RankProof).
     { kind = "checkbox", var = "Overlord_ChatBadges", label = "CHAT_BADGES_LABEL",
@@ -788,7 +801,9 @@ local function addRow(category, layout, row)
     local set = row.set
     local setting = Settings.RegisterProxySetting(category, row.var, type(row.default), label,
         row.default, row.get, function(value)
-            if not settingsNotifying then set(value) end
+            if settingsNotifying then return end
+            set(value)
+            if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
         end)
     if row.kind == "checkbox" and Settings.CreateCheckbox then
         Settings.CreateCheckbox(category, setting, tooltip)
@@ -805,6 +820,24 @@ function SP:RefreshControls()
     if not Settings or not self._registered then return end
     for _, row in ipairs(ROWS) do
         if row.var and row.get then notifySettingsAPI(row.var, row.get()) end
+    end
+end
+
+-- A choice made outside the options (the Tools flap): same setting, the options follow.
+function SP:SetOption(var, value)
+    for _, row in ipairs(ROWS) do
+        if row.var == var and row.set then
+            row.set(value)
+            notifySettingsAPI(var, row.get())
+            if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
+            return
+        end
+    end
+end
+
+function SP:GetOption(var)
+    for _, row in ipairs(ROWS) do
+        if row.var == var and row.get then return row.get() end
     end
 end
 

@@ -796,7 +796,7 @@ assert(bob.bySight and bob.bySight[1] == "Gor Mash" and bob.bySight[2] == 482137
 -- 19. The texts of the move, in seven languages, each with the marks it needs.
 do
     local f = assert(io.open("SideLocales.lua", "rb")); local text = f:read("*a"); f:close()
-    for key, marks in pairs({ GATE_DONE = 1, GATE_SAME = 1, GATE_STUCK = 1, GATE_HOST_LEFT = 1, GATE_BACK = 0, GATE_GUEST = 2, GATE_MOVED = 1,
+    for key, marks in pairs({ GATE_DONE = 1, GATE_SAME = 1, GATE_STUCK = 1, GATE_HOST_LEFT = 1, GATE_BACK = 0, GATE_GUEST = 2, GATE_MOVED = 1, GATE_ALERT = 1, GATE_ALERT_COMBAT = 1, GATE_REFRESH = 1,
         GATE_FIGHT_ASKED = 2, GATE_FIGHT_SEARCH = 1, GATE_FIGHT_NOBODY = 1, GATE_FIGHT_AT = 1, GATE_FIGHT_OURS = 0 }) do
         local seen = 0
         for value in text:gmatch("\n%s*" .. key .. ' = "([^\n]+)",') do
@@ -1042,5 +1042,206 @@ memb.env.UnitIsGroupAssistant = function(unit) return unit == "raid3" end
 advance(12)
 memb.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(1)
 assert(whispers(memb, "^F:Bob Rider") == 2 and whispers(memb, "^R:l:Ana Helper$") == 1, "the new one never got the request")
+
+-- 21. A raid opened to the players who only want its layer: an option, off by default.
+local function opened(near)
+    battle(near or "seen")
+    lead.CA.offers, lead.printed, lead.invites = {}, {}, {}
+    lead.env.OverlordDB.config = { joinRaid = true }
+    -- (The request of the battle itself is just behind.)
+    lead.CA._heardAt = nil
+    lead.env.UnitIsVisible = function() return near ~= "away" end
+    lead.env.C_Map = { GetBestMapForUnit = function(unit) return (unit == "player" or near ~= "away") and 1457 or 1411 end }
+end
+local function passed(who, from) lead.CA:OnMessage("F:" .. who .. ":b.arathi", "WHISPER", from or "Wes Watcher"); advance(1) end
+battle("seen")
+assert(not lead.CA:HostsRaid() and not lead.CA:HelpsLayers(), "a raid is open without the option")
+opened(); passed("Bob Rider")
+assert(#lead.invites == 1 and lead.invites[1] == "Bob Rider" and not linkOf(last(lead), "i"), "passed on by a member: a click is still needed")
+assert(lead.Gate:IsPasser("Bob Rider"), "a guest of the raid is trusted like a member we chose")
+-- (Asked again at once: neither invited twice nor shown.)
+before = #lead.printed
+passed("Bob Rider")
+assert(#lead.invites == 1 and #lead.printed == before, "the same request twice")
+-- A member passes on three; the fourth is a line, and our click.
+passed("Cat Rider"); passed("Dan Rider"); passed("Eve Rider")
+assert(#lead.invites == 3 and said(lead, "Eve Rider") and linkOf(last(lead), "i"), "one member's word fills the raid: " .. #lead.invites)
+-- A member on another map: he passes on the request of the layer he is on, which may not be ours.
+opened("away"); lead.CA:OnMessage("F:Bob Rider:b.arathi", "WHISPER", "Wes Watcher"); advance(1)
+assert(#lead.invites == 0 and linkOf(last(lead), "i"), "a member far away brings players in without a click")
+-- An assistant whose leader is elsewhere: the group leads to the leader's layer. A line, his click.
+opened(); lead.CA.LeaderNear = function() return false end
+passed("Bob Rider")
+lead.CA.LeaderNear = nil
+assert(#lead.invites == 0 and linkOf(last(lead), "i"), "a raid led from elsewhere takes players in without a click")
+-- A group of ours planned for later takes nobody yet: the raid stays open until its start.
+opened(); lead.O.GroupFinder.own = { start = lead.env.GetServerTime() + 3600 }
+assert(lead.CA:HostsRaid(), "a planned group closes the raid hours before")
+lead.O.GroupFinder.own = nil
+-- A guest the leader removes comes back once, then only by our click; the time over, as before.
+opened()
+for _ = 1, 4 do passed("Bob Rider"); advance(61) end
+assert(#lead.invites == 2 and linkOf(last(lead), "i"), "a player removed comes back without end: " .. #lead.invites)
+lead.Gate:NoteKill("Lea Header", "Alliance", "stromgarde")
+lead.CA:OnMessage("J:b:arathi", "WHISPER", "Bob Rider"); advance(1)
+assert(#lead.invites == 2, "and by asking us himself")
+advance(lead.CA.CALL_SEC); lead.CA.passedBy = nil
+passed("Bob Rider")
+assert(#lead.invites == 3, "for ever at the door")
+-- One member repeating a name does not spend what we read of the others.
+opened()
+passed("Bob Rider")
+local tokens = lead.CA.stats.read
+for _ = 1, 40 do lead.CA:OnMessage("F:Bob Rider:b.arathi", "WHISPER", "Wes Watcher") end
+assert(lead.CA.stats.read <= tokens + 1 and lead.CA.stats.dropped == 0, "a repeated line empties the bucket")
+-- A horn's answer passed on is not a player who leaves by himself: our click.
+opened(); lead.CA:OnMessage("F:Bob Rider", "WHISPER", "Wes Watcher"); advance(1)
+assert(#lead.invites == 0 and linkOf(last(lead), "i"), "a horn's answer came in without a click")
+-- Not a member of the raid: nothing.
+opened(); passed("Bob Rider", "Mal Liar")
+assert(#lead.invites == 0 and #lead.printed == 0, "a stranger's word was taken")
+-- Asked himself: the same. The option "Lend my layer" off closes the raid too.
+opened(); lead.Gate:NoteKill("Lea Header", "Alliance", "stromgarde")
+lead.CA:OnMessage("J:b:arathi", "WHISPER", "Zed Stranger"); advance(1)
+assert(lead.invites[1] == "Zed Stranger" and lead.Gate:IsPasser("Zed Stranger"), "asked himself, he does not invite")
+for why, change in pairs({
+    lend = function() lead.env.OverlordDB.config.joinLayers = false end,
+    member = function() lead.group.leader = false end,
+    party = function() lead.group.raid = false end,
+    listed = function() lead.O.GroupFinder.own = {} end,
+    instance = function() lead.inInstance = true end,
+    queue = function()
+        lead.env.GetMaxBattlefieldID = function() return 1 end
+        lead.env.GetBattlefieldStatus = function() return "queued" end
+    end,
+}) do
+    opened(); assert(lead.CA:HostsRaid(), "fixture: not open")
+    change(); assert(not lead.CA:HostsRaid(), "still open: " .. why)
+end
+-- Ten at a time; those who left make room again. Never past forty.
+opened()
+for i = 1, 10 do lead.CA.guests["guest " .. string.char(96 + i)] = now end
+assert(not lead.CA:HostsRaid(), "more than ten at once")
+passed("Bob Rider")
+assert(#lead.invites == 0 and linkOf(last(lead), "i"), "past ten: neither invited nor shown")
+advance(100)
+assert(lead.CA:HostsRaid(), "guests who never came close the raid")
+opened(); lead.group.size = 40; passed("Bob Rider")
+assert(#lead.invites == 0, "a full raid invites")
+-- Told once why somebody comes, not for each.
+opened(); lead.CA._guestSaidAt = nil; passed("Bob Rider"); passed("Cat Rider")
+assert(#lead.printed == 1 and said(lead, "Bob Rider"), "a line for each guest: " .. #lead.printed)
+
+-- 22. The invitation asked for by "Join" is accepted for us; the game's window is closed once in the group.
+local pop
+local function screen(c)
+    pop = { shown = true, accepted = 0, hidden = 0, early = 0 }
+    c.env.StaticPopup_Visible = function(which) return which == "PARTY_INVITE" and pop.shown or nil end
+    c.env.StaticPopup_Hide = function() pop.hidden, pop.shown = pop.hidden + 1, false if c.group.size == 0 then pop.early = pop.early + 1 end end
+    c.env.AcceptGroup = function() pop.accepted = pop.accepted + 1 end
+end
+wanted(); screen(bob); invite(bob, "Wes Watcher", true)
+assert(pop.accepted == 0, "accepted before the window is there")
+advance(1)
+assert(pop.accepted == 1 and pop.hidden == 0, "not accepted, or the window closed too early: that declines")
+advance(3); assert(pop.hidden == 0, "closed before the group")
+group(wes, bob); gameEvent(bob, "GROUP_JOINED"); advance(1)
+assert(pop.accepted == 1 and pop.hidden == 1 and pop.early == 0, "the window stays on screen")
+gameEvent(bob, "SHARD_TRANSFER"); advance(5)
+assert(bob.left == 1, "accepted for him, and he stays")
+-- Another window of the game beside it: ours is closed once that one is gone, never before.
+wanted(); screen(bob)
+local others = 1
+bob.env.StaticPopup_ForEachShownDialog = function(fn) for _ = 1, others + (pop.shown and 1 or 0) do fn({}) end end
+invite(bob, "Wes Watcher", true); advance(1)
+group(wes, bob); gameEvent(bob, "GROUP_JOINED"); advance(3)
+assert(pop.accepted == 1 and pop.hidden == 0, "closed beside another window")
+others = 0; advance(1)
+assert(pop.hidden == 1, "never closed")
+-- Accepted for us while the ally asked through him is with neither of us: his place is given back too.
+wanted(); screen(bob)
+bob.Gate.follow.names["fay friend"] = { key = "fay friend", name = "Fay Friend", at = now, via = "Wes Watcher", leave = true }
+invite(bob, "Fay Friend", true); advance(1)
+assert(pop.accepted == 1 and bob.Gate.follow.auto, "fixture: not accepted")
+group(fay, bob); gameEvent(bob, "GROUP_JOINED"); advance(1)
+local lent = bob.Gate:Host(bob.Gate.follow)
+assert(lent and lent.name == "Fay Friend" and lent.leave, "in a stranger's group for good")
+-- The game refuses: its window stays, for a click.
+wanted(); screen(bob); invite(bob, "Wes Watcher", true); advance(60)
+assert(pop.accepted == 1 and pop.hidden == 0 and pop.shown, "the window was taken away")
+-- Never accepted: somebody else's, declined by hand at once, already grouped, a queue, an instance,
+-- a PvP group signed up to, a click of long ago.
+for why, change in pairs({
+    stranger = function() return "Fay Friend" end,
+    declined = function() after(0.1, function() pop.shown = false end) end,
+    grouped = function() after(0.1, function() group(cat, bob) end) end,
+    instance = function() after(0.1, function() bob.inInstance = true end) end,
+    queue = function() bob.env.WillAcceptInviteRemoveQueues = function() return true end end,
+    listed = function() bob.env.C_LFGList = { HasActiveEntryInfo = function() return true end } end,
+    signed = function() bob.O.GroupFinder.apply = { key = "cat rider", status = "pending" } end,
+    late = function() bob.Gate.follow.names["wes watcher"].at = now - 200 end,
+    horn = function() advance(2) bob.Gate:Follow("Hal Horn", "hal horn", false) end,
+}) do
+    wanted(); screen(bob)
+    local from = change() or "Wes Watcher"
+    invite(bob, from, true); advance(2)
+    assert(pop.accepted == 0, "accepted all the same: " .. why)
+end
+-- Accepted at the last moment: the group is still the one to leave once moved.
+wanted(); screen(bob)
+bob.Gate.follow.at, bob.Gate.follow.names["wes watcher"].at = now - 89, now - 89
+invite(bob, "Wes Watcher", true); advance(1)
+assert(pop.accepted == 1, "fixture: not accepted")
+advance(3); group(wes, bob); gameEvent(bob, "GROUP_JOINED")
+assert(bob.Gate.follow and bob.Gate.follow.joined, "in a stranger's group for good")
+-- Somebody else's invitation right behind: only the one asked for counts, never the one on screen now.
+wanted(); screen(bob); invite(bob, "Wes Watcher", true); invite(bob, "Fay Friend", true); advance(2)
+assert(pop.accepted == 0, "the invitation of somebody else was accepted")
+
+-- 23. The game's refresh message: a line on screen until the click, the move, or the end of it.
+local function watched()
+    wanted()
+    local shown = { on = false }
+    bob.env.UIParent = {}
+    local make = bob.env.CreateFrame
+    bob.env.CreateFrame = function(...)
+        local f = make(...)
+        local function no() end
+        f.SetFrameStrata, f.SetPoint, f.SetSize = no, no, no
+        f.EnableMouse = function(_, on) assert(on == false, "the line catches clicks") end
+        f.CreateTexture = function() return { SetAllPoints = no, SetColorTexture = no } end
+        f.CreateFontString = function() return { SetPoint = no, SetTextColor = no, SetText = function(_, t) shown.text = t end,
+            GetStringWidth = function() return 100 end, GetStringHeight = function() return 14 end } end
+        f.Show, f.Hide = function() shown.on = true end, function() shown.on = false end
+        return f
+    end
+    bob.env.InCombatLockdown = function() return shown.fight or false end
+    group(wes, bob); invite(bob, "Wes Watcher", true); gameEvent(bob, "GROUP_JOINED"); advance(1)
+    return shown
+end
+local see = watched()
+assert(not see.on, "shown before the game's message")
+before = #bob.printed
+gameEvent(bob, "SHARD_TRANSFER_IMMINENT")
+assert(see.on and see.text:find("Wes Watcher", 1, true) and #bob.printed == before + 1, "nothing on screen")
+gameEvent(bob, "SHARD_TRANSFER"); assert(not see.on, "still there after the move")
+see = watched(); gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); gameEvent(bob, "SHARD_TRANSFER_CANCELLED"); assert(not see.on, "still there, and the game gave up")
+before = #bob.printed
+gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); assert(see.on and #bob.printed == before, "the second message: no line on screen, or the chat twice")
+advance(bob.Gate.REMIND_SEC + 1); assert(not see.on, "on screen for ever")
+-- In a fight the game refuses the click: the text says so, and the time counts from its end.
+see = watched(); see.fight = true; gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); local first = see.text
+advance(100); assert(see.on and see.text == first, "gone during the fight")
+see.fight = false; advance(2); assert(see.on and see.text ~= first, "the fight is over, and the text the same")
+advance(bob.Gate.REMIND_SEC); assert(not see.on, "on screen for ever after a fight")
+see = watched(); gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); bob.group = { size = 0, members = {}, units = {} }; gameEvent(bob, "GROUP_LEFT")
+assert(not see.on, "still there without the group")
+see = watched(); gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); bob.Gate:OnInstanceSuspend(); assert(not see.on, "in an instance")
+-- The names of the group come after the game's message: said then. Not in a group of our own choice.
+wanted(); bob.group.size = 2; invite(bob, "Wes Watcher", true); gameEvent(bob, "GROUP_JOINED"); before = #bob.printed
+gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); assert(#bob.printed == before, "said without a name")
+group(wes, bob); advance(6); assert(said(bob, "refresh button"), "the names came, and nothing is said")
+wanted(); bob.Gate.follow = nil; group(cat, bob); gameEvent(bob, "GROUP_JOINED"); before = #bob.printed
+gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); advance(6); assert(#bob.printed == before, "a group he chose is told what to click")
 
 print("OK: Join towards the layer of a capture, ally or enemy")

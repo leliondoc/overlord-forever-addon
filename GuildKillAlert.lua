@@ -584,6 +584,8 @@ function GKA:OnLiveKill(playerName, faction, guildName, totalKills, zoneId, scor
         -- (Who fights there, for "Join" on a battle's line.)
         local gate = Overlord.LayerGate
         if gate and not self._simulating then pcall(gate.NoteKill, gate, playerName, faction, zoneId) end
+        local battle = Overlord.BattleReport
+        if battle then pcall(battle.NoteHeard, battle, playerName, faction, hasGuild and guildName or nil, zoneId, fightDelta) end
     end
     if delta <= 0 or not hasGuild then return end
 
@@ -612,6 +614,8 @@ function GKA:OnFedKill(playerName, totalKills, zoneRef, scoreEpoch)
     local gate, lb = Overlord.LayerGate, Overlord.Leaderboard
     local info = gate and delta > 0 and lb and lb.playerInfo and lb.playerInfo[playerName]
     if info then pcall(gate.NoteKill, gate, playerName, info.faction, zoneRef) end
+    local battle = Overlord.BattleReport
+    if battle and info then pcall(battle.NoteHeard, battle, playerName, info.faction, info.guild, zoneRef, delta) end
 end
 
 function GKA:Evaluate(guild, now)

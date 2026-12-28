@@ -111,7 +111,7 @@ local function newClient(name, faction, opts)
     local env = setmetatable({}, { __index = _G })
     env.GetTime = function() return now end
     env.GetServerTime = function() return 1700000000 + math.floor(now) end
-    env.time = env.GetServerTime
+    env.time, env.date = env.GetServerTime, os.date
     env.IsInInstance = function() return client.inInstance and true or false end
     env.IsInGroup = function() return client.group.size > 0 end
     env.IsInRaid = function() return client.group.size > 0 and client.group.raid end
@@ -404,6 +404,347 @@ do
             alice.GF.HEARTBEAT_BASE + alice.GF.HEARTBEAT_PER_LISTING * n))
         assert(n / interval <= 0.4, "board of " .. n .. " listings costs " .. n / interval .. " msg/s")
     end
+end
+
+-- ---------------------------------------------------------------------------
+-- 3a. A planned group (2.11.0): signed up in advance, invited at the start
+-- ---------------------------------------------------------------------------
+do
+    local SERVER = 1700000000
+    local function said(c, piece) local n = 0 for _, t in ipairs(c.printed) do if t:find(piece, 1, true) then n = n + 1 end end return n end
+    local function reload(c)
+        for i, other in ipairs(clients) do if other == c then table.remove(clients, i) end end
+        c.GF:RegisterLiveEvents(false); c.GF:StopTicker(); c.GF.own = nil; c.GF._sendGen = -1
+        local again = newClient(c.name, c.faction, { db = c.db })
+        again.group = c.group
+        again.GF:OnEvent("PLAYER_ENTERING_WORLD")
+        return again
+    end
+    -- The flags: every quarter of the day there and back, whatever the hour; a start too far is not ours.
+    reset()
+    local alice = newClient("Alice Smith", "Alliance")
+    local GF = alice.GF
+    for quarter = 0, 96 do
+        local base = 1700006400 + quarter * 900 + (quarter * 37) % 900
+        for _, minutes in ipairs(GF.PLAN_DELAYS) do
+            local start = GF.PlanStart(minutes, base)
+            local flags = GF.PackFlags(true, false, start)
+            assert(flags <= 387 and flags % 4 == 1 and GF.UnpackStart(flags, base) == start, "a start lost on the way: " .. minutes)
+            if start then
+                assert(start % 900 == 0 and start - base >= minutes * 60 and start - base < minutes * 60 + 900)
+                assert(GF.UnpackStart(flags, start + 1) == nil and GF.UnpackStart(flags, start + 3000) == nil, "a start gone by is still ahead")
+            end
+        end
+        assert(GF.UnpackStart(GF.PackFlags(false, false, math.floor(base / 900) * 900 + 6 * 3600), base) == false, "a start in six hours")
+    end
+
+    local bob, carl = newClient("Bob Stone", "Alliance"), newClient("Carl Reed", "Alliance")
+    -- A client of before: it knows version 1 only.
+    local past = newClient("Past Reed", "Alliance")
+    past.GF.VERSIONS = { ["1"] = true }
+    advance(200)
+    log = {}
+    assert(alice.GF:Publish(spec({ delay = 60, cap = 10 })))
+    advance(0.3)
+    local start = alice.GF.own.start
+    assert(start and start - (SERVER + now) >= 3599)
+    assert(#log == 1 and log[1].text:sub(1, 4) == "L:2:", "a planned listing costs one message, under its own version: " .. log[1].text)
+    local row = bob.GF.board[key(alice)]
+    assert(row and row.start == start and row.auto == false and row.raid == false and row.count == 1)
+    assert(past.GF.boardCount == 0 and past.GF.strikeCount == 0, "an older client blames the leader")
+    advance(6)
+    assert(said(bob, "PvP group planned at " .. GF.Clock(start) .. " by Alice Smith (1/10)") == 1, "the planned group is not told")
+
+    -- Signed up from inside another group; one answer, no invitation; the head count follows.
+    bob.group = { size = 2, raid = false, leader = false, members = {} }
+    log = {}
+    assert(bob.GF:SignUp(key(alice))); deliver()
+    assert(#log == 2 and log[2].text == "R:1:b", "a booking costs a request and an answer")
+    assert(bob.GF:Booking() and bob.GF:Booking().start == start and bob.GF:GetApplyStatus(key(alice)) == "booked")
+    assert(bob.GF.apply == nil and #alice.GF.own.bookings == 1 and #alice.GF.pending == 0 and #alice.invites == 0)
+    assert(said(bob, "You are signed up for Alice Smith's group") == 1 and said(alice, "Bob Stone (level 60) signed up for your group") == 1)
+    advance(30)
+    assert(carl.GF.board[key(alice)].count == 2, "those signed up are not in the head count")
+    assert(carl.GF:SignUp(key(alice))); deliver()
+    assert(#alice.GF.own.bookings == 2)
+    assert(carl.GF:CancelBooking() and not carl.GF:Booking()); deliver()
+    assert(#alice.GF.own.bookings == 1, "a place given up is still held")
+
+    -- Both sides reload; the leader goes through an instance: nothing is lost.
+    alice, bob = reload(alice), reload(bob)
+    advance(12)
+    assert(alice.GF.own and alice.GF.own.start == start and #alice.GF.own.bookings == 1, "the plan did not live through a reload")
+    assert(bob.GF:Booking() and bob.GF:Booking().start == start, "the place did not live through a reload")
+    alice.inInstance = true; alice.GF:OnInstanceSuspend()
+    advance(120)
+    assert(not alice.GF.own and bob.GF:Booking(), "an instance gave the place up")
+    alice.inInstance = false; alice.GF:OnInstanceResume()
+    advance(12)
+    assert(alice.GF.own and #alice.GF.own.bookings == 1, "the plan did not come back after an instance")
+    alice.afk = true; fire(alice, "PLAYER_FLAGS_CHANGED", "player"); alice.afk = false
+    assert(alice.GF.own, "a leader away before the start lost his plan")
+
+    -- The reminder, once each; then the start: invited although the leader approves by hand.
+    advance(start - SERVER - now - 610)
+    assert(said(alice, "Your group starts in") == 0 and said(bob, "group starts in") == 0)
+    advance(60)
+    assert(said(alice, "Your group starts in 10 min, 1 signed up") == 1 and said(bob, "Alice Smith's group starts in 10 min") == 1, "no reminder")
+    bob.group = { size = 0, raid = false, leader = false, members = {} }
+    advance(start - SERVER - now - 1)
+    assert(alice.GF.own.start and #alice.invites == 0, "invited before the start")
+    advance(12)
+    assert(#alice.invites == 1 and alice.invites[1] == "Bob Stone", "not invited at the start")
+    assert(alice.GF.own and not alice.GF.own.start and said(alice, "Your planned group starts. Invitations: 1.") == 1)
+    assert(bob.GF:GetApplyStatus(key(alice)) == "invited")
+    assert(past.GF.board[key(alice)], "once open, an older client does not see the group")
+    assert(carl.GF.board[key(alice)].start == nil)
+    join(alice, bob); advance(2)
+    assert(not bob.GF:Booking(), "a place kept once in the group")
+    -- Whoever comes after the start waits for the leader, as he chose.
+    assert(carl.GF:SignUp(key(alice))); deliver(); advance(6)
+    assert(#alice.invites == 1 and #alice.GF.pending == 1, "the leader's own choice was lost at the start")
+    assert(said(alice, "Your group starts in") == 1 and said(bob, "group starts in") == 1, "reminded twice")
+
+    -- A full plan refuses; more than five become a raid by themselves.
+    reset()
+    alice = newClient("Alice Smith", "Alliance")
+    advance(200)
+    assert(alice.GF:Publish(spec({ delay = 30, cap = 10 })))
+    advance(0.3)
+    local crowd = {}
+    for i = 1, 10 do
+        crowd[i] = newClient("Mia " .. string.char(64 + i) .. "ora", "Alliance")
+        crowd[i].GF:OnListing(sentBy(alice, "CHANNEL")[1].text, "Alice Smith")
+        local ok, why = crowd[i].GF:SignUp(key(alice))
+        assert(ok, tostring(why) .. " for number " .. i)
+        deliver()
+    end
+    assert(#alice.GF.own.bookings == 9 and crowd[9].GF:Booking() and not crowd[10].GF:Booking(), "ten places, the leader in one")
+    assert(crowd[10].GF:GetApplyStatus(key(alice)) == "full")
+    -- The leader refuses one: told, and his place is free.
+    assert(alice.GF:Decline(key(crowd[9]))); deliver()
+    assert(#alice.GF.own.bookings == 8 and not crowd[9].GF:Booking() and said(crowd[9], "your place is cancelled") == 1)
+    advance(alice.GF.own.start - SERVER - now + 1)
+    local done = 0
+    for _ = 1, 60 do
+        advance(3)
+        for i = 1, 8 do
+            if not crowd[i].joined and alice.invites[i] then
+                for j = 1, 8 do if crowd[j].name == alice.invites[i] then crowd[i].joined = true; join(alice, crowd[j]); done = done + 1 end end
+            end
+        end
+    end
+    assert(done == 8 and #alice.invites == 8 and alice.group.raid, "invited: " .. #alice.invites .. ", joined: " .. done)
+
+    -- Withdrawn: whoever holds a place is told, once.
+    reset()
+    alice, bob = newClient("Alice Smith", "Alliance"), newClient("Bob Stone", "Alliance")
+    advance(200)
+    assert(alice.GF:Publish(spec({ delay = 120 })))
+    advance(0.3)
+    assert(bob.GF:SignUp(key(alice))); deliver()
+    alice.GF:Unpublish("user"); advance(5)
+    assert(not bob.GF:Booking() and said(bob, "your place is cancelled") == 1, "the players signed up wait for nothing")
+    -- The leader never came back: the place falls by itself, and he is told his listing is gone.
+    assert(alice.GF:Publish(spec({ delay = 30 })))
+    advance(130)
+    assert(bob.GF:SignUp(key(alice))); deliver()
+    assert(bob.GF:Booking())
+    alice.inInstance = true; alice.GF:OnInstanceSuspend()
+    advance(3400)
+    assert(not bob.GF:Booking(), "a place held for ever")
+    alice.inInstance = false; alice.GF:OnInstanceResume(); advance(12)
+    assert(not alice.GF.own and not alice.db.groupFinder.own and said(alice, "started without you") == 1)
+
+    -- A start under version 1, or too far ahead, is made up.
+    bob.GF:OnListing("L:1:A:a:z:stromgarde:40:3:0:41:1:60:150", "Eve Dark")
+    local far = GF.PackFlags(false, false, math.floor((SERVER + now) / 900) * 900 + 6 * 3600)
+    bob.GF:OnListing("L:2:A:a:z:stromgarde:40:3:0:" .. far .. ":1:60:150", "Eva Dark")
+    assert(not bob.GF.board["eve dark"] and not bob.GF.board["eva dark"])
+end
+
+-- ---------------------------------------------------------------------------
+-- 3b. A planned group when things do not go as planned
+-- ---------------------------------------------------------------------------
+do
+    local SERVER = 1700000000
+    local FREE = function() return { size = 0, raid = false, leader = false, members = {} } end
+    local function said(c, piece) local n = 0 for _, t in ipairs(c.printed) do if t:find(piece, 1, true) then n = n + 1 end end return n end
+    local function toStart(c, more) advance(c.GF.own.start - SERVER - now + (more or 0)) end
+    local function plan(over, ...)
+        reset()
+        local list = { newClient("Alice Smith", "Alliance") }
+        for _, name in ipairs({ ... }) do list[#list + 1] = newClient(name, "Alliance") end
+        advance(200)
+        local s = spec({ delay = 30, cap = 10 })
+        for k, v in pairs(over or {}) do s[k] = v end
+        assert(list[1].GF:Publish(s))
+        advance(0.3)
+        return unpack(list)
+    end
+    local function book(leader, c) assert(c.GF:SignUp(key(leader))); deliver(); assert(c.GF:Booking(), c.name .. " has no place") end
+    local function again(c, name)
+        c.GF:OnEvent("PLAYER_LOGOUT")
+        for i, other in ipairs(clients) do if other == c then table.remove(clients, i) end end
+        c.GF:RegisterLiveEvents(false); c.GF:StopTicker(); c.GF.own = nil; c.GF._sendGen = -1
+        local new = newClient(name or c.name, c.faction, { db = c.db })
+        new.group = name and FREE() or c.group
+        new.GF:OnEvent("PLAYER_ENTERING_WORLD")
+        return new
+    end
+
+    -- In a group at the start: the invitation misses him, he asks once more when he is free, and the
+    -- leader's client lets him in although this leader approves by hand.
+    local alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    bob.group = { size = 3, raid = false, leader = false, members = {} }
+    toStart(alice, 30)
+    assert(#alice.invites == 1 and bob.GF:GetApplyStatus(key(alice)) == "booked")
+    bob.group = FREE()
+    advance(20)
+    assert(#alice.invites == 2 and bob.GF:GetApplyStatus(key(alice)) == "invited", "free again, he is left out: " .. #alice.invites)
+    advance(300)
+    assert(#alice.invites == 2 and #sentBy(bob, "WHISPER", "^J") == 2, "he asks again and again")
+    advance(300)
+    assert(not bob.GF:Booking() and said(bob, "your place is cancelled") == 1, "his place ends without a word")
+
+    -- The leader is in somebody else's group at the start: everybody is told, no ghost place is left.
+    local carl
+    alice, bob, carl = plan(nil, "Bob Stone", "Carl Reed")
+    book(alice, bob); book(alice, carl)
+    alice.group = { size = 3, raid = false, leader = false, members = {} }
+    toStart(alice, 20)
+    for _, c in ipairs({ bob, carl }) do
+        assert(said(c, "your place is cancelled") == 1 and not c.GF:Booking() and not c.GF:GetApplyStatus(key(alice)), c.name)
+    end
+
+    -- Refused before the start: until then the button says so, and the leader's client is deaf to him.
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    assert(alice.GF:Decline("bob stone")); deliver()
+    advance(400)
+    assert(bob.GF:GetApplyStatus(key(alice)) == "declined" and not bob.GF:CanSignUp(bob.GF.board[key(alice)]))
+    fire(alice, "CHAT_MSG_ADDON", "OverlordGF", "J:2:A:a:z:stromgarde:1:60:" .. alice.GF.SlotOf(alice.GF.own.start), "WHISPER", "Bob Stone")
+    assert(#alice.GF.own.bookings == 0, "a player refused is booked again")
+    toStart(alice, 10)
+    assert(#alice.invites == 0)
+
+    -- The boards keep the head count while the group fills up, and who withdraws tells everybody.
+    local crowd, lead = {}, nil
+    lead = plan({ cap = 40 })
+    for i = 1, 30 do
+        crowd[i] = newClient("Mia " .. string.char(64 + math.ceil(i / 20), 96 + (i - 1) % 20 + 1) .. "ora", "Alliance")
+        crowd[i].GF:OnListing(sentBy(lead, "CHANNEL")[1].text, "Alice Smith")
+        book(lead, crowd[i])
+        advance(1)
+    end
+    assert(lead.GF:OwnCount() == 31)
+    toStart(lead, 1)
+    assert(lead.GF:OwnCount() == 31 and #lead.invites >= 1, "the head count falls at the start: " .. lead.GF:OwnCount())
+    lead.GF:Unpublish("user"); advance(60)
+    local told = #sentBy(lead, "WHISPER", "^R:1:x$")
+    assert(told >= 26, "only " .. told .. " players still waiting were told")
+
+    -- A member of the leader's own party signs up: booked, counted once, no invitation.
+    alice, bob = plan(nil, "Bob Stone")
+    join(alice, bob); advance(2)
+    book(alice, bob)
+    assert(alice.GF:OwnCount() == 2, "counted twice")
+    toStart(alice, 12)
+    assert(#alice.invites == 0 and not bob.GF:Booking() and said(bob, "group starts in") == 0 and said(bob, "cancelled") == 0)
+
+    -- Back from an instance in a full party: the plan and its players are still there.
+    alice, bob = plan({ cap = 5 }, "Bob Stone")
+    book(alice, bob)
+    alice.inInstance = true; alice.GF:OnInstanceSuspend(); advance(60)
+    alice.group = { size = 5, raid = false, leader = true, members = {} }
+    alice.inInstance = false; alice.GF:OnInstanceResume(); advance(12)
+    assert(alice.GF.own and #alice.GF.own.bookings == 1, "a full party erased the plan")
+    -- Still full at the start: the player is told instead of waiting.
+    toStart(alice, 20)
+    assert(#alice.invites == 0 and said(bob, "your place is cancelled") == 1)
+
+    -- Back a little after the start in somebody else's group: the plan waits until he leads.
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    alice.inInstance = true; alice.GF:OnInstanceSuspend()
+    advance(alice.db.groupFinder.own.start - SERVER - now + 60)
+    alice.group = { size = 4, raid = false, leader = false, members = {} }
+    alice.inInstance = false; alice.GF:OnInstanceResume(); advance(60)
+    assert(not alice.GF.own and alice.db.groupFinder.own and #alice.invites == 0)
+    alice.group = FREE(); advance(30)
+    assert(alice.GF.own and #alice.invites == 1 and alice.invites[1] == "Bob Stone", "the plan was dropped")
+
+    -- A reload just after the start: those not invited yet still are.
+    lead, crowd = plan({ cap = 40 }), {}
+    for i = 1, 9 do
+        crowd[i] = newClient("Mia " .. string.char(64 + i) .. "ora", "Alliance")
+        crowd[i].GF:OnListing(sentBy(lead, "CHANNEL")[1].text, "Alice Smith")
+        book(lead, crowd[i])
+        advance(1)
+    end
+    toStart(lead, 8)
+    assert(#lead.invites == 4 and #lead.GF.pending == 5, #lead.invites .. " invited")
+    lead = again(lead); advance(15)
+    assert(lead.GF.own and #lead.invites == 4 and #lead.GF.pending == 1, "a reload lost those still waiting: " .. #lead.invites)
+
+    -- Another character of the account publishes his own group meanwhile: the plan waits for its leader.
+    alice, bob = plan({ delay = 120 }, "Bob Stone")
+    book(alice, bob)
+    local alt = again(alice, "Zoe Smith"); advance(12)
+    assert(not alt.GF.own and alt.GF:Publish(spec())); advance(3)
+    assert(alt.GF:Unpublish("user")); advance(3)
+    alice = again(alt, "Alice Smith"); advance(12)
+    assert(alice.GF.own and #alice.GF.own.bookings == 1, "another character erased the plan")
+
+    -- A place for later leaves the request waiting now alone, and it is given up with "C" when the
+    -- player asks elsewhere.
+    alice, bob, carl = plan(nil, "Bob Stone", "Carl Reed")
+    assert(carl.GF:Publish(spec({ intent = "h", kind = "w", target = "" }))); advance(0.3)
+    assert(bob.GF:SignUp(key(carl))); deliver()
+    assert(bob.GF:GetApplyStatus(key(carl)) == "pending")
+    book(alice, bob)
+    assert(#carl.GF.pending == 1 and bob.GF:GetApplyStatus(key(carl)) == "pending", "the request of now was dropped")
+    assert(carl.GF:Accept("bob stone")); deliver(); advance(1)
+    assert(bob.GF:GetApplyStatus(key(carl)) == "invited" and bob.GF:Booking())
+    -- (Already in: not offered to him as a new group.)
+    assert(not bob.GF:CanSignUp(bob.GF.board[key(alice)]))
+
+    -- An open row a planned listing has replaced: no place he would never hear of.
+    alice, bob = plan(nil, "Bob Stone")
+    fire(alice, "CHAT_MSG_ADDON", "OverlordGF", "J:1:A:a:z:stromgarde:1:60", "WHISPER", "Bob Stone"); deliver()
+    assert(#alice.GF.own.bookings == 0 and sentBy(alice, "WHISPER", "^R:1:x$")[1])
+
+    -- He signs up from the listing of an earlier plan, since replaced by a later one: no place at
+    -- an hour that is not the one he read.
+    alice, bob = plan(nil, "Bob Stone")
+    fire(alice, "CHAT_MSG_ADDON", "OverlordGF", "J:2:A:a:z:stromgarde:1:60:" .. (alice.GF.SlotOf(alice.GF.own.start) % 96 + 1), "WHISPER", "Bob Stone"); deliver()
+    assert(#alice.GF.own.bookings == 0 and #sentBy(alice, "WHISPER", "^R:1:x$") == 1, "booked for another hour")
+
+    -- Alone, but away in an instance when it starts, back three minutes later: he asks again.
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    bob.inInstance = true; bob.GF:OnInstanceSuspend()
+    toStart(alice, 180)
+    bob.inInstance = false; bob.GF:OnInstanceResume(); advance(60)
+    assert(#sentBy(bob, "WHISPER", "^J:") == 2, "he waits for an invitation that missed him: " .. #sentBy(bob, "WHISPER", "^J:"))
+
+    -- The raid: never for a stranger's request, asked of the game once, then a line with its link.
+    alice, bob = plan(nil, "Bob Stone")
+    toStart(alice, 1)
+    alice.group = { size = 5, raid = false, leader = true, members = {} }
+    fire(alice, "CHAT_MSG_ADDON", "OverlordGF", "J:1:A:a:z:stromgarde:1:60", "WHISPER", "Bob Stone")
+    advance(30)
+    assert(not alice.group.raid and #alice.GF.pending == 1, "a stranger made a raid of the party")
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    local asked = 0
+    alice.env.C_PartyInfo.ConvertToRaid = function() asked = asked + 1 end
+    alice.group = { size = 5, raid = false, leader = true, members = {} }
+    toStart(alice, 60)
+    assert(asked == 1 and said(alice, "|Haddon:Overlord:call:r:0|h") == 1, "asked " .. asked .. " times")
+    alice.group.raid = true; advance(6)
+    assert(alice.invites[1] == "Bob Stone")
 end
 
 -- ---------------------------------------------------------------------------
@@ -1475,7 +1816,7 @@ do
     assert(bob.GF.boardCount == 0, "banned sender listed")
     bob.banned["Eve Dark"] = nil
     -- Another protocol version or a place this client does not know: dropped, no blame.
-    hear("L:2:A:a:z:stromgarde:40:3:0:1:1:60:150")
+    hear("L:3:A:a:z:stromgarde:40:3:0:1:1:60:150")
     hear("L:1:A:a:z:future_point:40:3:0:1:1:60:150")
     hear("L:1:H:a:z:stromgarde:40:3:0:1:1:60:150")
     assert(bob.GF.boardCount == 0 and bob.GF.strikeCount == 0)
@@ -2060,10 +2401,9 @@ do
     assert(commands:find('cmd == "groups" or cmd == "group"', 1, true))
     assert(commands:find("if L.HELP_GROUPS then Overlord:PrintNotification(L.HELP_GROUPS) end", 1, true))
 
-    local ui = read("UI.lua")
-    assert(ui:find('groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))', 1, true))
-    assert(ui:find("if Overlord.GroupFinderUI then Overlord.GroupFinderUI:Toggle() end", 1, true))
-    assert(ui:find("panelOpen(zoneListFrame.groupsBtn, nextState.groups)", 1, true))
+    -- (2.11.0: its button is in the Tools flap.)
+    local tools = read("ToolsUI.lua")
+    assert(tools:find("Overlord.GroupFinderUI:Toggle()", 1, true) and tools:find("Overlord.UI.groupFinderBtn = f.groupsBtn", 1, true))
 
     for _, workflow in ipairs({ ".github/workflows/validate.yml", ".github/workflows/release.yml" }) do
         local text = read(workflow)

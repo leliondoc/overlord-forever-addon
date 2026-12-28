@@ -54,6 +54,7 @@ Gate.SAME_SEC = 15           -- in the group and already on its layer: left afte
                              -- found in it by then: not a group for a layer
 Gate.STUCK_SEC = 300         -- the game did not move us by then: the place is given back
 Gate.BACK_SEC = 15           -- the game may take a player back right after he left
+Gate.REMIND_SEC = 30         -- the reminder of the game's refresh message stays that long, out of combat
 Gate.LIST_MAX = 7
 Gate.FIGHT_SEC = 600         -- a battle without a new sign of it is forgotten after that
 Gate.FIGHT_MIN = 50          -- honorable kills in five minutes: allies there begin to say so
@@ -678,6 +679,7 @@ end
 
 function Gate:EndFollow()
     self.follow = nil
+    self:HideReminder()
     if type(OverlordCharDB) == "table" then OverlordCharDB.layerVisit = nil end
 end
 
@@ -715,6 +717,22 @@ function Gate:NoteInvite(name, otherLayer)
     return true
 end
 
+-- Is the invitation on screen the answer to a click on "Join" of a moment ago (CallAnswer:AutoAccept)?
+-- Not while a PvP group we signed up to may still invite us, nor for a leader who took minutes.
+function Gate:MayAccept()
+    local follow, CA = self.follow, Overlord.CallAnswer
+    if not follow or follow.joined or not follow.inviter then return false end
+    local asked = follow.names[follow.inviter]
+    -- (A horn answered since: the group he chose last. The game's window waits for his own click.)
+    if asked and asked.leave then
+        for _, other in pairs(follow.names) do
+            if not other.leave and other.at > asked.at and GetTime() - other.at <= self.ASKED_SEC then return false end
+        end
+    end
+    return asked ~= nil and not asked.signed and GetTime() - asked.at <= self.ASKED_SEC
+        and not (CA and CA.SigningUp and CA:SigningUp())
+end
+
 local function Tell(text)
     if text and Overlord.PrintNotification then Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
 end
@@ -733,7 +751,9 @@ function Gate:Host(follow)
     -- (We lead: that ally came to us.)
     if Overlord.GroupFinder:IsLeader() then return nil end
     local host = follow.inviter and follow.names[follow.inviter]
-    if host and not IsHost(host) then host = nil end
+    -- (Accepted for us: whoever of those we asked invited us, his place is given back, even when the
+    -- ally we asked through him is in no group with us.)
+    if host and not IsHost(host) and not (follow.auto and IsMember(host.name)) then host = nil end
     -- (One of them whose group we chose is in it: his group first, whoever invited.)
     if not host or host.leave then
         for _, asked in pairs(follow.names) do
@@ -826,6 +846,7 @@ function Gate:LookFollow(follow)
         self:EndFollow()
         return false
     end
+    if follow.waits then self:SayRefresh(follow) end
     if not host.leave then return false end
     -- (He has left: those who came the same way would stay together for nothing. Two looks in a row:
     -- the names of a group may be unreadable for a moment.)
@@ -880,6 +901,67 @@ function Gate:Restore()
     self:WatchFollow(self.follow)
 end
 
+-- ---------------------------------------------------------------------------
+-- On screen: the game's refresh message waits for our click
+-- ---------------------------------------------------------------------------
+
+-- One line of text on a dark band, no mouse, gone after REMIND_SEC out of combat (the game refuses
+-- the click in a fight), at the move, or with the group.
+local function Banner(self)
+    if self.banner or not UIParent or not CreateFrame then return self.banner end
+    local f = CreateFrame("Frame", nil, UIParent)
+    f:SetFrameStrata("HIGH")
+    f:SetPoint("TOP", UIParent, "TOP", 0, -210)
+    f:EnableMouse(false)
+    f.bg = f:CreateTexture(nil, "BACKGROUND")
+    f.bg:SetAllPoints()
+    f.bg:SetColorTexture(0, 0, 0, 0.6)
+    f.text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.text:SetPoint("CENTER")
+    f.text:SetTextColor(1, 0.82, 0)
+    f:Hide()
+    self.banner = f
+    return f
+end
+
+function Gate:HideReminder()
+    self.reminder = nil
+    if self.banner then self.banner:Hide() end
+end
+
+function Gate:Remind(follow)
+    local L, f = Overlord.L or {}, Banner(self)
+    if not f or not L.GATE_ALERT or not L.GATE_ALERT_COMBAT then return end
+    local row = { left = self.REMIND_SEC }
+    self.reminder = row
+    local function tick()
+        if self.reminder ~= row then return end
+        if InInstance() or self.follow ~= follow or follow.moved or follow.leaving then return self:HideReminder() end
+        local fight = InCombatLockdown and InCombatLockdown() and true or false
+        if not fight then row.left = row.left - 1 end
+        if row.left < 0 then return self:HideReminder() end
+        if row.fight ~= fight then
+            row.fight = fight
+            f.text:SetText(string.format(fight and L.GATE_ALERT_COMBAT or L.GATE_ALERT, self:FollowName(follow)))
+            f:SetSize((f.text:GetStringWidth() or 0) + 40, (f.text:GetStringHeight() or 0) + 18)
+        end
+        C_Timer.After(1, tick)
+    end
+    tick()
+    if self.reminder == row then f:Show() end
+end
+
+-- Said once in the chat, and on screen each time the game's message opens.
+function Gate:SayRefresh(follow)
+    local L = Overlord.L or {}
+    follow.waits = nil
+    if not follow.told then
+        follow.told = true
+        Tell(L.GATE_REFRESH and string.format(L.GATE_REFRESH, self:FollowName(follow)))
+    end
+    pcall(self.Remind, self, follow)
+end
+
 -- The game moves the players of a group to its leader's layer by itself, at once or after a wait
 -- it announces with a button. Only the player clicks that button; we say what it is for.
 -- (It also changes a player's layer at many zone borders, group or not: a move counts once there.)
@@ -912,11 +994,17 @@ function Gate:OnEvent(event, category)
     elseif event == "GROUP_LEFT" then
         if follow and follow.joined then self:EndFollow() end
     elseif event == "SHARD_TRANSFER_IMMINENT" then
-        if follow and follow.joined and group and not follow.told and self:Host(follow) then
-            follow.told = true
-            Tell(L.GATE_REFRESH and string.format(L.GATE_REFRESH, self:FollowName(follow)))
+        -- (The names of a group just joined may come later: said then, LookFollow.)
+        if follow and follow.joined and group and not follow.moved then
+            follow.waits = true
+            if self:Host(follow) then self:SayRefresh(follow) end
         end
+    elseif event == "SHARD_TRANSFER_CANCELLED" then
+        if follow then follow.waits = nil end
+        self:HideReminder()
     elseif event == "SHARD_TRANSFER" then
+        if follow then follow.waits = nil end
+        self:HideReminder()
         self:Moved()
         if follow and follow.joined and group then
             if follow.moved or follow.leaving then return end
@@ -946,10 +1034,11 @@ function Gate:OnEvent(event, category)
     end
 end
 
-Gate.EVENTS = { "GROUP_JOINED", "GROUP_LEFT", "SHARD_TRANSFER", "SHARD_TRANSFER_IMMINENT", "PLAYER_ENTERING_WORLD" }
+Gate.EVENTS = { "GROUP_JOINED", "GROUP_LEFT", "SHARD_TRANSFER", "SHARD_TRANSFER_IMMINENT", "SHARD_TRANSFER_CANCELLED", "PLAYER_ENTERING_WORLD" }
 
 function Gate:OnInstanceSuspend()
     self:Moved()
+    self:HideReminder()
     self.rows, self.wanted, self.witnesses, self.follow, self.leftAt = {}, {}, {}, nil, nil
     self.fights, self.fighters, self.telling = {}, {}, {}
     -- (A dungeon or a raid entered with that group: a group he chose. A battleground is not.)

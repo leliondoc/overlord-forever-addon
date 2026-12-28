@@ -280,6 +280,79 @@ ann.refused = true
 cat.CA:Whisper("Ann Caller", "J:f"); advance(1); newClient("Dan Rider").CA:Whisper("Ann Caller", "J:f"); advance(1)
 assert(sent(ann, "^R:") == 2, "whispers went on after a refusal")
 
+-- 4b2. Those on their way: listed until they are in the group, invited by one click, spaced; beyond the
+-- free places they wait for the raid, which is offered.
+reset()
+ann = newClient("Ann Caller")
+ann.O.Sync.IsGroupMember = function(_, n) return ann.group.members[canonical(n) or ""] == true end
+local riders = {}
+for i = 1, 7 do riders[i] = newClient("Rider " .. string.char(64 + i)) end
+ann.CA:NoteOwnCall("f")
+assert(#ann.CA:Arriving() == 0 and not ann.CA:InviteComing(), "somebody comes to a call nobody answered")
+for _, rider in ipairs(riders) do rider.CA:Whisper("Ann Caller", "C:f"); advance(1) end
+riders[1].CA:Whisper("Ann Caller", "C:f"); advance(20)
+local coming = ann.CA:Arriving()
+assert(#coming == 7 and coming[1].name:find("Rider A", 1, true) and not coming[1].asked and #ann.invites == 0, "on the way: " .. #coming)
+assert(ann.CA:InviteComing())
+advance(10)
+assert(#ann.invites == 4 and ann.invites[2].at - ann.invites[1].at >= 0.4, "invited: " .. #ann.invites)
+assert(ann.CA:Arriving()[1].asked and not ann.CA:Arriving()[5].asked)
+ann.CA:InviteComing(); advance(5)
+assert(#ann.invites == 4, "a second click invites them again at once")
+group(false, ann, riders[1], riders[2], riders[3], riders[4])
+assert(#ann.CA:Arriving() == 3, "those who are here still come")
+advance(61)
+ann.CA:InviteComing()
+assert(last(ann):find("raid", 1, true) and #ann.invites == 4, "a full group: no raid offered")
+click(ann, linkOf(last(ann), "r")); advance(20)
+assert(#ann.invites == 7, "the raid does not take the others in: " .. #ann.invites)
+assert(sent(ann, "^R:") == 0, "whispers to players who only said they come")
+-- (A member of somebody else's group invites nobody.)
+ann.group.leader = false
+assert(not ann.CA:InviteComing() and select(2, ann.CA:Arriving()) == 0)
+-- Two invitations at most by this click, a minute apart; a guild horn's answers too; whoever was here
+-- and left does not come back on the list; a refused player never is; kept over a /reload.
+reset()
+ann, bob, cat = newClient("Ann Caller"), newClient("Bob Rider"), newClient("Cat Rider")
+local dan = newClient("Dan Rider")
+ann.O.Sync.IsGroupMember = function(_, n) return ann.group.members[canonical(n) or ""] == true end
+ann.O.Sync.IsDeniedKillContributor = function(_, n) return n == "Dan Rider" end
+ann.guild["Bob Rider"], ann.guild["Cat Rider"], ann.guild["Dan Rider"] = true, true, true
+ann.CA:NoteOwnCall("g")
+for _, c in ipairs({ bob, cat, dan }) do c.CA:Whisper("Ann Caller", "C:g"); advance(3) end
+local who, open = ann.CA:Arriving()
+assert(#who == 2 and open == 2, "a guild horn: " .. #who .. ", " .. open)
+ann.CA:InviteComing(); advance(5)
+ann.CA:NoteOwnCall("f") -- (another horn: the invitations still out are known)
+assert(#ann.invites == 2 and select(2, ann.CA:Arriving()) == 0)
+ann.CA.own.f = nil
+advance(61)
+assert(select(2, ann.CA:Arriving()) == 2, "never invited again")
+ann.CA:InviteComing(); advance(61)
+ann.CA:InviteComing(); advance(5)
+assert(#ann.invites == 4 and select(2, ann.CA:Arriving()) == 0, "invited without end: " .. #ann.invites)
+ann.group.members["Bob Rider"] = true
+ann.CA:OnRoster()
+ann.group.members["Bob Rider"] = nil
+who = ann.CA:Arriving()
+assert(#who == 1 and who[1].name:find("Cat", 1, true), "who left is on the way again")
+ann.CA.own, ann.CA._restored = {}, nil
+who, open = ann.CA:Arriving()
+assert(#who == 1 and open == 1, "the list is lost with a /reload")
+bob.CA:Whisper("Ann Caller", "C:g"); advance(5)
+assert(#ann.CA:Arriving() == 2, "nobody is heard after a /reload")
+-- The last places of a raid are held for players invited: no click offered either.
+ann.group.size, ann.group.raid, ann.group.leader = 38, true, true
+local room = ann.CA.HasRoom
+ann.CA.HasRoom = function() return false end
+assert(select(2, ann.CA:Arriving()) == 0, "a click that does nothing is offered")
+ann.CA.HasRoom = room
+-- A full raid: nothing offered, nothing sent.
+ann.group.size, ann.group.raid, ann.group.leader = 40, true, true
+assert(select(2, ann.CA:Arriving()) == 0 and ann.CA:InviteComing())
+advance(5)
+assert(#ann.invites == 4 and not ann.CA.waiting)
+
 -- 4c. A /reload does not deafen the caller; ten minutes after the horn, nothing is left of it.
 reset()
 ann, bob = newClient("Ann Caller"), newClient("Bob Rider")

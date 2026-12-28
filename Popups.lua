@@ -39,7 +39,6 @@ local FEATURED_FACTION_TITLE_ATLAS = {
 local FEATURED_FRONT_PANEL_WIDTH = 300
 local FEATURED_FRONT_TOGGLE_W = 20
 local FEATURED_FRONT_TOGGLE_H = 52
-local FEATURED_FRONT_CLOSE_SIZE = 10
 -- Chevauchement de l'onglet sur le bord gauche du main (reliure livre).
 local FEATURED_FRONT_SPINE_OVERLAP = 1
 local FEATURED_FRONT_LAYOUT_VERSION = 60
@@ -995,43 +994,7 @@ end
 
 -- Ferme : fleche vers la gauche (deployer). Ouvert : croix (refermer).
 local function ApplyFeaturedFrontToggleArrow(expanded)
-    local tab = featuredFrontToggleBtn
-    if not tab then return end
-    if tab.closeMark then
-        if expanded then
-            tab.closeMark:Show()
-        else
-            tab.closeMark:Hide()
-        end
-    end
-    local tex = tab.arrow
-    if not tex then return end
-    if expanded then
-        tex:Hide()
-        return
-    end
-    tex:Show()
-    local src = Overlord.UI.GetBlizzardFlyoutArrowSource and Overlord.UI.GetBlizzardFlyoutArrowSource()
-    Overlord.UI.ApplyFlyoutArrowStyle(tex, "LEFT", src, GOLD)
-end
-
--- Croix de fermeture centree geometriquement (le glyphe × GameFont est decale).
-local function CreateFeaturedFrontCloseMark(parent)
-    local holder = CreateFrame("Frame", nil, parent)
-    holder:SetSize(FEATURED_FRONT_CLOSE_SIZE, FEATURED_FRONT_CLOSE_SIZE)
-    holder:SetPoint("CENTER", parent, "CENTER", 0, 0)
-    holder:Hide()
-
-    local function addStroke(rotation)
-        local line = holder:CreateTexture(nil, "ARTWORK")
-        line:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
-        line:SetSize(FEATURED_FRONT_CLOSE_SIZE + 1, 1.5)
-        line:SetPoint("CENTER", holder, "CENTER", 0, 0)
-        line:SetRotation(rotation)
-    end
-    addStroke(math.rad(45))
-    addStroke(math.rad(-45))
-    return holder
+    if featuredFrontToggleBtn then featuredFrontToggleBtn.Paint(expanded == true) end
 end
 
 -- Panneau front colle a la reliure du main ; onglet centre verticalement sur le bord gauche.
@@ -1097,6 +1060,7 @@ local function SetFeaturedFrontExpanded(expanded, persist)
     featuredFrontFrame:SetShown(expanded)
     SyncFeaturedFrontPanelAnchors()
     ApplyFeaturedFrontToggleArrow(expanded)
+    if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
     -- The PvP groups window docks against whichever panel is leftmost.
     if Overlord.GroupFinderUI and Overlord.GroupFinderUI.OnPanelLayoutChanged then
         Overlord.GroupFinderUI:OnPanelLayoutChanged()
@@ -1237,8 +1201,30 @@ local function LayoutFeaturedFrontActivityRowIcons(row, isFeatured)
 end
 
 local function CreateFeaturedFrontActivityRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
+    local row = CreateFrame("Button", nil, parent)
     row:SetHeight(FEATURED_FRONT_ACTIVITY_ROW_H)
+    -- 2.11.0: a click leads to the fight (row.activityKey: a front, or "#mapID" outside them).
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnClick", function(self, button)
+        if Overlord.WarRoom then Overlord.WarRoom:OpenActivity(self.activityKey, button) end
+    end)
+    row:SetScript("OnEnter", function(self)
+        if not self.activityKey then return end
+        local t = Overlord.UI.TooltipPalette()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(self.activityLabel or "", t.HL[1], t.HL[2], t.HL[3])
+        GameTooltip:AddLine(self.activityKey:sub(1, 1) == "#" and L.FA_CLICK_ZONE or L.WR_CLICK_FRONT or "",
+            t.BODY[1], t.BODY[2], t.BODY[3], true)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row:SetScript("OnHide", function(self) if GameTooltip:GetOwner() == self then GameTooltip:Hide() end end)
+    local lit = row:CreateTexture(nil, "HIGHLIGHT")
+    lit:SetAllPoints()
+    lit:SetTexture("Interface\\BUTTONS\\UI-Panel-Button-Highlight")
+    lit:SetTexCoord(0, 0.625, 0, 0.6875)
+    lit:SetBlendMode("ADD")
+    lit:SetAlpha(0.18)
 
     row.content = CreateFrame("Frame", nil, row)
     row.content:SetHeight(FEATURED_FRONT_ACTIVITY_ROW_H)
@@ -1297,6 +1283,10 @@ end
 
 local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSeconds, isFeatured, kills, captures)
     if not row then return end
+    local moved = row.activityKey ~= frontId
+    row.activityKey, row.activityLabel = frontId, label
+    -- (Under the mouse while the rows change order: its tooltip follows.)
+    if moved and GameTooltip and GameTooltip:GetOwner() == row then row:GetScript("OnEnter")(row) end
     row:Show()
     local ageText = FormatFrontActivityAge(active, ageSeconds, kills, captures)
     local cacheKey = (frontId or "") .. "\31" .. (label or "") .. "\31" .. ageText
@@ -1352,6 +1342,7 @@ local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSecon
 end
 -- Tests: paint one activity row (text, colour, value column width).
 Overlord.Popups.SetFeaturedFrontActivityRowForTest = SetFeaturedFrontActivityRow
+Overlord.Popups.CreateFeaturedFrontActivityRowForTest = CreateFeaturedFrontActivityRow
 
 local function HideFeaturedFrontActivityRows(f)
     if not f or not f.activityRows then return end
@@ -1471,7 +1462,11 @@ local function AnchorFeaturedFrontActivityBlock(f, contentH, footerVisible)
     local minActivity = ComputeFeaturedFrontActivityHeight(rows)
     f._objectiveMinimumHeight = math.ceil(fixedH + FEATURED_FRONT_ART_HEIGHT + minActivity)
     local height = math.max(requestedH or 0, f._objectiveMinimumHeight)
-    if f:GetHeight() ~= height then f:SetHeight(height) end
+    if f:GetHeight() ~= height then
+        f:SetHeight(height)
+        -- The Tools flap hangs on this one and shares its height.
+        if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
+    end
     local artH = FEATURED_FRONT_ART_HEIGHT
     if f.artFrame:GetHeight() ~= artH then
         f.artFrame:SetHeight(artH)
@@ -1688,45 +1683,13 @@ EnsureFeaturedFrontToggle = function(mainFrame)
         featuredFrontToggleBtn = nil
     end
 
-    local tab = CreateFrame("Button", "OverlordFeaturedFrontToggle", mainFrame, "BackdropTemplate")
+    local tab = Overlord.UI.CreateFlapTab(mainFrame, "OverlordFeaturedFrontToggle",
+        FEATURED_FRONT_TOGGLE_W, FEATURED_FRONT_TOGGLE_H, ToggleFeaturedFrontExpanded, function()
+            return featuredFrontFrame and featuredFrontFrame:IsShown()
+                and (L.NEXT_OBJECTIVE_COLLAPSE or "Hide next objective")
+                or (L.NEXT_OBJECTIVE_HEADER or "Next Objective")
+        end)
     tab._layoutVersion = FEATURED_FRONT_LAYOUT_VERSION
-    tab:SetSize(FEATURED_FRONT_TOGGLE_W, FEATURED_FRONT_TOGGLE_H)
-    tab:SetFrameLevel(mainFrame:GetFrameLevel() + 12)
-    tab:SetBackdrop({
-        bgFile   = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile     = true,
-        tileSize = 16,
-        edgeSize = 12,
-        insets   = { left = 3, right = 3, top = 4, bottom = 4 },
-    })
-    tab:SetBackdropColor(0.08, 0.08, 0.12, 0.94)
-    tab:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.75)
-
-    local glow = tab:CreateTexture(nil, "HIGHLIGHT")
-    glow:SetAllPoints()
-    glow:SetTexture("Interface\\BUTTONS\\UI-Panel-Button-Highlight")
-    glow:SetTexCoord(0, 0.625, 0, 0.6875)
-    glow:SetBlendMode("ADD")
-    glow:SetAlpha(0.20)
-
-    tab.arrow = tab:CreateTexture(nil, "ARTWORK")
-    tab.arrow:SetSize(12, 12)
-    tab.arrow:SetPoint("CENTER", tab, "CENTER", 0, 0)
-
-    tab.closeMark = CreateFeaturedFrontCloseMark(tab)
-
-    tab:SetScript("OnClick", ToggleFeaturedFrontExpanded)
-    tab:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        local expanded = featuredFrontFrame and featuredFrontFrame:IsShown()
-        GameTooltip:SetText(expanded and (L.NEXT_OBJECTIVE_COLLAPSE or "Hide next objective")
-            or (L.NEXT_OBJECTIVE_HEADER or "Next Objective"))
-        GameTooltip:Show()
-    end)
-    tab:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
 
     featuredFrontToggleBtn = tab
     return tab
@@ -1824,7 +1787,7 @@ EnsureFeaturedFrontFrame = function()
 
     -- Bloc activite recente : hauteur recalee sur la grille d'actions (ApplyFeaturedFrontActivityLayout).
     local actionsCard = Overlord.UI.actionsCard
-    local activityPanelHeight = actionsCard and actionsCard:GetHeight() or 169
+    local activityPanelHeight = actionsCard and actionsCard:GetHeight() or 138
     f.activityPanel = Overlord.UI.CreateWC3SubPanel(
         f, FEATURED_FRONT_PANEL_WIDTH - 48, activityPanelHeight)
     f.activityPanel:SetPoint("TOP", actionsCard, "TOP", 0, 0)
@@ -2064,5 +2027,5 @@ Overlord.Popups:RegisterLoginAnnouncement({
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Popups.lua"] = function() return { GOLD = GOLD, TUTORIAL_ICON = TUTORIAL_ICON, WELCOME_BOOK_ICON_SIZE = WELCOME_BOOK_ICON_SIZE, WELCOME_BOOK_ICON_GAP = WELCOME_BOOK_ICON_GAP, WELCOME_FACTION_SEAL_SIZE = WELCOME_FACTION_SEAL_SIZE, WELCOME_FACTION_SEAL_ATLAS = WELCOME_FACTION_SEAL_ATLAS, WELCOME_POPUP_ID = WELCOME_POPUP_ID, FOREVER_LAUNCH_POPUP_ID = FOREVER_LAUNCH_POPUP_ID, FEATURED_FRONT_POPUP_ID = FEATURED_FRONT_POPUP_ID, FEATURED_FACTION_HEADER_ATLAS = FEATURED_FACTION_HEADER_ATLAS, FEATURED_FACTION_HEADER_YOFFSET = FEATURED_FACTION_HEADER_YOFFSET, FEATURED_FACTION_HEADER_SCALE = FEATURED_FACTION_HEADER_SCALE, FEATURED_FACTION_TITLE_ATLAS = FEATURED_FACTION_TITLE_ATLAS, FEATURED_FRONT_PANEL_WIDTH = FEATURED_FRONT_PANEL_WIDTH, FEATURED_FRONT_TOGGLE_W = FEATURED_FRONT_TOGGLE_W, FEATURED_FRONT_TOGGLE_H = FEATURED_FRONT_TOGGLE_H, FEATURED_FRONT_CLOSE_SIZE = FEATURED_FRONT_CLOSE_SIZE, FEATURED_FRONT_SPINE_OVERLAP = FEATURED_FRONT_SPINE_OVERLAP, FEATURED_FRONT_LAYOUT_VERSION = FEATURED_FRONT_LAYOUT_VERSION, FEATURED_FRONT_ACTIVITY_ROW_H = FEATURED_FRONT_ACTIVITY_ROW_H, FEATURED_FRONT_ACTIVITY_ROW_GAP = FEATURED_FRONT_ACTIVITY_ROW_GAP, FEATURED_FRONT_ACTIVITY_MAX_ROWS = FEATURED_FRONT_ACTIVITY_MAX_ROWS, FEATURED_FRONT_ACTIVITY_VISIBLE_ROWS = FEATURED_FRONT_ACTIVITY_VISIBLE_ROWS, FEATURED_FRONT_ACTIVITY_TITLE_H = FEATURED_FRONT_ACTIVITY_TITLE_H, FEATURED_FRONT_ACTIVITY_BOTTOM_PAD = FEATURED_FRONT_ACTIVITY_BOTTOM_PAD, FEATURED_FRONT_BODY_ACTIVITY_GAP = FEATURED_FRONT_BODY_ACTIVITY_GAP, NEXT_OBJECTIVE_DETAILS_GAP = NEXT_OBJECTIVE_DETAILS_GAP, FEATURED_FRONT_BOTTOM_PAD = FEATURED_FRONT_BOTTOM_PAD, FEATURED_FRONT_ACTIVITY_RAIL_W = FEATURED_FRONT_ACTIVITY_RAIL_W, FEATURED_FRONT_FOOTER_GAP = FEATURED_FRONT_FOOTER_GAP, FEATURED_FRONT_ACTIONS_GAP = FEATURED_FRONT_ACTIONS_GAP, FEATURED_FRONT_ACTIVITY_ICON = FEATURED_FRONT_ACTIVITY_ICON, FEATURED_FRONT_ACTIVITY_STAR = FEATURED_FRONT_ACTIVITY_STAR, FEATURED_FRONT_ACTIVITY_TITLE_ICON = FEATURED_FRONT_ACTIVITY_TITLE_ICON, FEATURED_FRONT_ACTIVITY_STAR_ATLAS = FEATURED_FRONT_ACTIVITY_STAR_ATLAS, FEATURED_FRONT_ART_HEIGHT = FEATURED_FRONT_ART_HEIGHT, FEATURED_FRONT_TOP_Y = FEATURED_FRONT_TOP_Y, PANEL_LINK = PANEL_LINK, dialogFrame = dialogFrame, featuredFrontFrame = featuredFrontFrame, featuredFrontToggleBtn = featuredFrontToggleBtn, pendingSeenId = pendingSeenId, pendingLoginChain = pendingLoginChain, loginAnnouncements = loginAnnouncements, quickGuideFrame = quickGuideFrame, quickGuidePage = quickGuidePage, GUIDE_PAGE_COUNT = GUIDE_PAGE_COUNT, GUIDE_FRAME_W = GUIDE_FRAME_W, GUIDE_FRAME_H = GUIDE_FRAME_H, GUIDE_FRAME_PAD = GUIDE_FRAME_PAD } end
+Overlord.MemoryParts["Popups.lua"] = function() return { GOLD = GOLD, TUTORIAL_ICON = TUTORIAL_ICON, WELCOME_BOOK_ICON_SIZE = WELCOME_BOOK_ICON_SIZE, WELCOME_BOOK_ICON_GAP = WELCOME_BOOK_ICON_GAP, WELCOME_FACTION_SEAL_SIZE = WELCOME_FACTION_SEAL_SIZE, WELCOME_FACTION_SEAL_ATLAS = WELCOME_FACTION_SEAL_ATLAS, WELCOME_POPUP_ID = WELCOME_POPUP_ID, FOREVER_LAUNCH_POPUP_ID = FOREVER_LAUNCH_POPUP_ID, FEATURED_FRONT_POPUP_ID = FEATURED_FRONT_POPUP_ID, FEATURED_FACTION_HEADER_ATLAS = FEATURED_FACTION_HEADER_ATLAS, FEATURED_FACTION_HEADER_YOFFSET = FEATURED_FACTION_HEADER_YOFFSET, FEATURED_FACTION_HEADER_SCALE = FEATURED_FACTION_HEADER_SCALE, FEATURED_FACTION_TITLE_ATLAS = FEATURED_FACTION_TITLE_ATLAS, FEATURED_FRONT_PANEL_WIDTH = FEATURED_FRONT_PANEL_WIDTH, FEATURED_FRONT_TOGGLE_W = FEATURED_FRONT_TOGGLE_W, FEATURED_FRONT_TOGGLE_H = FEATURED_FRONT_TOGGLE_H, FEATURED_FRONT_SPINE_OVERLAP = FEATURED_FRONT_SPINE_OVERLAP, FEATURED_FRONT_LAYOUT_VERSION = FEATURED_FRONT_LAYOUT_VERSION, FEATURED_FRONT_ACTIVITY_ROW_H = FEATURED_FRONT_ACTIVITY_ROW_H, FEATURED_FRONT_ACTIVITY_ROW_GAP = FEATURED_FRONT_ACTIVITY_ROW_GAP, FEATURED_FRONT_ACTIVITY_MAX_ROWS = FEATURED_FRONT_ACTIVITY_MAX_ROWS, FEATURED_FRONT_ACTIVITY_VISIBLE_ROWS = FEATURED_FRONT_ACTIVITY_VISIBLE_ROWS, FEATURED_FRONT_ACTIVITY_TITLE_H = FEATURED_FRONT_ACTIVITY_TITLE_H, FEATURED_FRONT_ACTIVITY_BOTTOM_PAD = FEATURED_FRONT_ACTIVITY_BOTTOM_PAD, FEATURED_FRONT_BODY_ACTIVITY_GAP = FEATURED_FRONT_BODY_ACTIVITY_GAP, NEXT_OBJECTIVE_DETAILS_GAP = NEXT_OBJECTIVE_DETAILS_GAP, FEATURED_FRONT_BOTTOM_PAD = FEATURED_FRONT_BOTTOM_PAD, FEATURED_FRONT_ACTIVITY_RAIL_W = FEATURED_FRONT_ACTIVITY_RAIL_W, FEATURED_FRONT_FOOTER_GAP = FEATURED_FRONT_FOOTER_GAP, FEATURED_FRONT_ACTIONS_GAP = FEATURED_FRONT_ACTIONS_GAP, FEATURED_FRONT_ACTIVITY_ICON = FEATURED_FRONT_ACTIVITY_ICON, FEATURED_FRONT_ACTIVITY_STAR = FEATURED_FRONT_ACTIVITY_STAR, FEATURED_FRONT_ACTIVITY_TITLE_ICON = FEATURED_FRONT_ACTIVITY_TITLE_ICON, FEATURED_FRONT_ACTIVITY_STAR_ATLAS = FEATURED_FRONT_ACTIVITY_STAR_ATLAS, FEATURED_FRONT_ART_HEIGHT = FEATURED_FRONT_ART_HEIGHT, FEATURED_FRONT_TOP_Y = FEATURED_FRONT_TOP_Y, PANEL_LINK = PANEL_LINK, dialogFrame = dialogFrame, featuredFrontFrame = featuredFrontFrame, featuredFrontToggleBtn = featuredFrontToggleBtn, pendingSeenId = pendingSeenId, pendingLoginChain = pendingLoginChain, loginAnnouncements = loginAnnouncements, quickGuideFrame = quickGuideFrame, quickGuidePage = quickGuidePage, GUIDE_PAGE_COUNT = GUIDE_PAGE_COUNT, GUIDE_FRAME_W = GUIDE_FRAME_W, GUIDE_FRAME_H = GUIDE_FRAME_H, GUIDE_FRAME_PAD = GUIDE_FRAME_PAD } end
 Overlord.MemoryParts["Popups.lua#2"] = function() return { GUIDE_MINE_ATLAS = GUIDE_MINE_ATLAS, GUIDE_ICON_SIZE = GUIDE_ICON_SIZE, GUIDE_BULLET = GUIDE_BULLET, GUIDE_COMMANDS = GUIDE_COMMANDS, GUIDE_PAGE_TITLES = GUIDE_PAGE_TITLES, cachedGuideBody = cachedGuideBody, cachedGuideBodyLocale = cachedGuideBodyLocale, cachedGuideScrollHeights = cachedGuideScrollHeights, EnsureFeaturedFrontToggle = EnsureFeaturedFrontToggle, EnsureFeaturedFrontFrame = EnsureFeaturedFrontFrame, ApplyFeaturedFrontContent = ApplyFeaturedFrontContent, ApplyFeaturedFrontActivity = ApplyFeaturedFrontActivity, LoadFeaturedFrontContent = LoadFeaturedFrontContent, ToggleFeaturedFrontExpanded = ToggleFeaturedFrontExpanded, StartFeaturedFrontActivityTicker = StartFeaturedFrontActivityTicker, StopFeaturedFrontActivityTicker = StopFeaturedFrontActivityTicker, lastFeaturedFrontLoadedId = lastFeaturedFrontLoadedId, FEATURED_FRONT_ACTIVITY_REFRESH_INTERVAL = FEATURED_FRONT_ACTIVITY_REFRESH_INTERVAL, featuredFrontActivityTicker = featuredFrontActivityTicker, FRONT_FIGHT_BRACKETS = FRONT_FIGHT_BRACKETS } end

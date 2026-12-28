@@ -564,7 +564,10 @@ local function TruncateFontStringToWidth(fs, maxW, suffix)
     local lo, hi, best = 1, #text, suffix
     while lo <= hi do
         local mid = math.floor((lo + hi) / 2)
-        local candidate = text:sub(1, mid) .. suffix
+        -- (Never in the middle of a letter: Russian and Chinese ones take several bytes.)
+        local cut = mid
+        while cut > 0 and (text:byte(cut + 1) or 0) >= 128 and text:byte(cut + 1) < 192 do cut = cut - 1 end
+        local candidate = text:sub(1, cut) .. suffix
         fs:SetText(candidate)
         if (fs:GetStringWidth() or 0) <= maxW then
             best = candidate
@@ -796,6 +799,8 @@ function Overlord.UI:ApplyUiScale()
     -- Same tolerance as FitLeaderboardFrameScale: a needless SetScale re-lays out the panel.
     if math.abs((mainFrame:GetScale() or 0) - sc) > 0.001 then
         mainFrame:SetScale(sc)
+        -- (More or less room for the flaps beside it.)
+        if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
     end
     if Overlord.LeaderboardUI and Overlord.LeaderboardUI.ApplyFrameScale then
         Overlord.LeaderboardUI:ApplyFrameScale(sc)
@@ -897,6 +902,7 @@ function Overlord.UI:UpdatePanelAnchor()
         and mainFrame:GetNumPoints() == 1) then
         mainFrame:ClearAllPoints()
         mainFrame:SetPoint(point, relativeTo, relPoint, x, 0)
+        if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
     end
     self:ApplyUiScale()
 end
@@ -986,6 +992,7 @@ function Overlord.UI:CreateMainFrame()
         self:StopMovingOrSizing()
         userMovedPanel = true
         SaveFramePosition()
+        if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
     end)
     mainFrame:SetFrameStrata("HIGH")
     mainFrame:SetClampedToScreen(true)
@@ -1553,7 +1560,7 @@ function Overlord.UI:CreateZoneListSection(parent)
     local btnHeight = 28
     local gridRow0Gap = 6
     local gridRowGap = 3
-    local btnRows = 5
+    local btnRows = 4
     local gridPadTop = 8
     local gridPadBottom = 6
     local actionsCardH = gridPadTop + btnRows * btnHeight
@@ -1591,8 +1598,7 @@ function Overlord.UI:CreateZoneListSection(parent)
     end)
     zoneListFrame.lifetimeBtn = lifetimeBtn
 
-    -- The guild window (GuildHallUI.lua: the fortress and the guild's week), row 1, left
-    -- (PvP Groups moved to row 4, in place of the website button).
+    -- The guild window (GuildHallUI.lua: the fortress and the guild's week), row 1, left.
     local guildBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
         L.GUILD_BUTTON or "Guild", "Interface\\Icons\\INV_Shirt_GuildTabard_01")
     guildBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(1))
@@ -1636,7 +1642,7 @@ function Overlord.UI:CreateZoneListSection(parent)
         discordBtn.icon:SetAtlas(Overlord.DISCORD_BUTTON_ATLAS or "UI-ChatIcon-Discord", false)
         discordBtn.icon:SetTexCoord(0, 1, 0, 1)
     end
-    discordBtn:SetPoint("TOPRIGHT", actionsCard, "TOPRIGHT", -4, ActionGridRowY(4))
+    discordBtn:SetPoint("TOPRIGHT", actionsCard, "TOPRIGHT", -4, ActionGridRowY(2))
     AttachGridButtonTooltip(discordBtn, L.DISCORD_BUTTON_TOOLTIP or L.DISCORD_BUTTON)
     discordBtn:SetScript("OnClick", function()
         Overlord.UI:OnDiscordButtonClick()
@@ -1663,26 +1669,18 @@ function Overlord.UI:CreateZoneListSection(parent)
     end)
     zoneListFrame.tutorialBtn = tutorialBtn
 
-    local factionBannerIcon = (Overlord.PlayerFaction == "Horde")
-        and "Interface\\Icons\\INV_BannerPVP_01"
-        or "Interface\\Icons\\INV_BannerPVP_02"
-    local hornBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
-        L.FACTION_CALL_BUTTON, factionBannerIcon)
-    hornBtn:SetPoint("TOPRIGHT", actionsCard, "TOPRIGHT", -4, ActionGridRowY(2))
-    AttachGridButtonTooltip(hornBtn, L.FACTION_CALL_TOOLTIP_TITLE or L.FACTION_CALL_BUTTON)
-
-    local generalTip = (Overlord.PlayerFaction == "Horde")
-        and L.GENERAL_TOOLTIP_TITLE_HORDE
-        or L.GENERAL_TOOLTIP_TITLE_ALLIANCE
-    local generalBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
-        L.GENERAL_BUTTON, "Interface\\Icons\\Ability_Warrior_RallyingCry")
-    generalBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(2))
-    AttachGridButtonTooltip(generalBtn, generalTip)
-    zoneListFrame.factionCallBtn = hornBtn
-    zoneListFrame.generalBtn = generalBtn
-    if Overlord.Button and Overlord.Button.AttachActionGridButtons then
-        Overlord.Button:AttachActionGridButtons(hornBtn, generalBtn)
-    end
+    -- 2.11.0: the war horns, the General, the PvP groups and the layers, in a flap of the panel
+    -- (ToolsUI.lua), which this opens and folds as its tab does. The label carries the number of
+    -- sign-ups waiting for the leader of a PvP group (GroupFinderUI:UpdateGridBadge).
+    local toolsBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
+        L.TOOLS_BUTTON or "Tools", "Interface\\Icons\\INV_Misc_Wrench_01")
+    toolsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(2))
+    AttachGridButtonTooltip(toolsBtn, L.TOOLS_BUTTON_TOOLTIP or L.TOOLS_BUTTON or "Tools")
+    toolsBtn:SetScript("OnClick", function()
+        if Overlord.ToolsUI then Overlord.ToolsUI:Toggle() end
+    end)
+    zoneListFrame.toolsBtn = toolsBtn
+    self.toolsBtn = toolsBtn
 
     local settingsBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
         L.SETTINGS_BUTTON, "Interface\\Icons\\INV_Misc_Gear_01")
@@ -1698,27 +1696,9 @@ function Overlord.UI:CreateZoneListSection(parent)
     -- Keep optional module buttons unavailable only when the module is absent.
     local foreverUnavailable = L.FOREVER_FEATURE_UNAVAILABLE
         or "Unavailable on Overlord Forever."
-    -- PvP group finder (row 4, left). The label carries the number of sign-ups
-    -- waiting for the leader (GroupFinderUI:UpdateGridBadge).
-    local groupsBtn = CreateWC3Button(actionsCard, btnWidth, btnHeight,
-        L.GF_BUTTON or "PvP Groups", "Interface\\Icons\\INV_Misc_GroupNeedMore")
-    groupsBtn:SetPoint("TOPLEFT", actionsCard, "TOPLEFT", 4, ActionGridRowY(4))
-    AttachGridButtonTooltip(groupsBtn, L.GF_BUTTON_TOOLTIP or L.GF_BUTTON or "PvP Groups")
-    groupsBtn:SetScript("OnClick", function()
-        if Overlord.GroupFinderUI then Overlord.GroupFinderUI:Toggle() end
-    end)
-    zoneListFrame.groupsBtn = groupsBtn
-    Overlord.UI.groupFinderBtn = groupsBtn
-
     if self.SetWC3ButtonUnavailable then
         if not Overlord.HallOfFameUI then
             self.SetWC3ButtonUnavailable(hofBtn, foreverUnavailable)
-        end
-        if not Overlord.General then
-            self.SetWC3ButtonUnavailable(generalBtn, foreverUnavailable)
-        end
-        if not Overlord.GroupFinderUI then
-            self.SetWC3ButtonUnavailable(groupsBtn, foreverUnavailable)
         end
     end
     if Overlord.GroupFinderUI and Overlord.GroupFinder then
@@ -2013,10 +1993,11 @@ function Overlord.UI:SyncMainFrameHeight()
     if h == lastMainFrameHeight then return end
     lastMainFrameHeight = h
     mainFrame:SetHeight(h)
-    -- The PvP groups window docks beside the panel at the same height.
+    -- The PvP groups window and the Tools flap stand beside the panel at the same height.
     if Overlord.GroupFinderUI and Overlord.GroupFinderUI.OnPanelLayoutChanged then
         Overlord.GroupFinderUI:OnPanelLayoutChanged()
     end
+    if Overlord.ToolsUI then Overlord.ToolsUI:OnPanelLayoutChanged() end
 end
 
 function Overlord.UI:CreateZoneLine(parent, zone)
@@ -2696,13 +2677,13 @@ function Overlord.UI:PaintWebsiteLink(open)
 end
 
 function Overlord.UI:RefreshActionGridActiveState()
+    if Overlord.ToolsUI then Overlord.ToolsUI:RefreshOpen() end
     if not zoneListFrame or not self.SetWC3ButtonActive then return end
     -- Two tables swapped in turn (no new table per refresh); prev is never the one filled.
     local nextState = self._actionGridSpareState or {}
     self._actionGridSpareState = nil
     nextState.lb = Overlord.LeaderboardUI and Overlord.LeaderboardUI.IsShown and Overlord.LeaderboardUI:IsShown() or false
     nextState.hof = Overlord.HallOfFameUI and Overlord.HallOfFameUI.IsShown and Overlord.HallOfFameUI:IsShown() or false
-    nextState.groups = Overlord.GroupFinderUI and Overlord.GroupFinderUI.IsShown and Overlord.GroupFinderUI:IsShown() or false
     nextState.tutorial = Overlord.Popups and Overlord.Popups.IsQuickGuideShown and Overlord.Popups:IsQuickGuideShown() or false
     nextState.website = discordPopupFrame and discordPopupFrame:IsShown() and linkPopupKind == "website" or false
     nextState.guild = Overlord.GuildHallUI and Overlord.GuildHallUI.IsShown and Overlord.GuildHallUI:IsShown() or false
@@ -2752,7 +2733,6 @@ function Overlord.UI:RefreshActionGridActiveState()
     end
     panelOpen(zoneListFrame.lbBtn, nextState.lb)
     panelOpen(zoneListFrame.hofBtn, nextState.hof)
-    panelOpen(zoneListFrame.groupsBtn, nextState.groups)
     panelOpen(zoneListFrame.tutorialBtn, nextState.tutorial)
     panelOpen(zoneListFrame.guildBtn, nextState.guild)
     self:PaintWebsiteLink(nextState.website)
@@ -2767,24 +2747,7 @@ end
 
 function Overlord.UI:RefreshActionGridLabels()
     if not zoneListFrame then return end
-    -- Le libelle de l'appel aux armes porte le chrono pendant le cooldown : c'est
-    -- Button.lua qui le pose. Le reecrire ici le faisait clignoter a chaque refresh.
-    local hornBtn = zoneListFrame.factionCallBtn
-    if hornBtn and hornBtn.label and Overlord.Button and Overlord.Button.RefreshFactionCallLabel then
-        Overlord.Button:RefreshFactionCallLabel()
-    elseif hornBtn and hornBtn.label and L.FACTION_CALL_BUTTON then
-        -- Constant labels below: written once (_olLabelText), not on every Refresh.
-        if hornBtn.label._olLabelText ~= L.FACTION_CALL_BUTTON then
-            hornBtn.label._olLabelText = L.FACTION_CALL_BUTTON
-            hornBtn.label:SetText(L.FACTION_CALL_BUTTON)
-        end
-    end
-    local generalBtn = zoneListFrame.generalBtn
-    if generalBtn and generalBtn.label and L.GENERAL_BUTTON
-        and generalBtn.label._olLabelText ~= L.GENERAL_BUTTON then
-        generalBtn.label._olLabelText = L.GENERAL_BUTTON
-        generalBtn.label:SetText(L.GENERAL_BUTTON)
-    end
+    -- Constant labels: written once (_olLabelText), not on every Refresh.
     local settingsBtn = zoneListFrame.settingsBtn
     if settingsBtn and settingsBtn.label and L.SETTINGS_BUTTON
         and settingsBtn.label._olLabelText ~= L.SETTINGS_BUTTON then
@@ -3636,6 +3599,7 @@ function Overlord.UI:Show(opts)
         if Overlord.Popups and Overlord.Popups.SyncFeaturedFrontDock then
             Overlord.Popups:SyncFeaturedFrontDock()
         end
+        if Overlord.ToolsUI then Overlord.ToolsUI:SyncDock() end
         if Overlord.CheckActiveFrontZone then
             Overlord:CheckActiveFrontZone()
         end
@@ -3657,18 +3621,12 @@ function Overlord.UI:Show(opts)
         if not Overlord.InActiveFront then
             self:StartSpectatorMode()
         end
-        if Overlord.Button and Overlord.Button.Show then
-            Overlord.Button:Show()
-        end
     end
 end
 
 -- autoHide = true : hors du front monde (masquage auto), preserve uiVisible pour le retour
 function Overlord.UI:Hide(autoHide)
     if mainFrame then
-        if Overlord.Button and Overlord.Button.Hide then
-            Overlord.Button:Hide()
-        end
         mainFrame:Hide()
         hiddenByCombat = false
         self:StopSpectatorMode()

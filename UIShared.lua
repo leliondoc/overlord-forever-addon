@@ -984,6 +984,61 @@ function Overlord.UI.CreateOfficialIconHolder(parent, size, accentRgb, opts)
     return holder
 end
 
+-- The tab of a flap hung on the main panel: a cross while it is open, an arrow to the side it
+-- opens on (left unless told) while it is folded (tab.Paint). tip: a function answering its tooltip.
+function Overlord.UI.CreateFlapTab(parent, name, w, h, onClick, tip, over)
+    local gold = DEFAULT_GOLD
+    local tab = CreateFrame("Button", name, parent, "BackdropTemplate")
+    tab:SetSize(w, h)
+    -- (over: levels above the parent, for a flap that may come over another one.)
+    tab:SetFrameLevel(parent:GetFrameLevel() + (over or 12))
+    tab:SetBackdrop({
+        bgFile   = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile     = true,
+        tileSize = 16,
+        edgeSize = 12,
+        insets   = { left = 3, right = 3, top = 4, bottom = 4 },
+    })
+    tab:SetBackdropColor(0.08, 0.08, 0.12, 0.94)
+    tab:SetBackdropBorderColor(gold[1], gold[2], gold[3], 0.75)
+    local glow = tab:CreateTexture(nil, "HIGHLIGHT")
+    glow:SetAllPoints()
+    glow:SetTexture("Interface\\BUTTONS\\UI-Panel-Button-Highlight")
+    glow:SetTexCoord(0, 0.625, 0, 0.6875)
+    glow:SetBlendMode("ADD")
+    glow:SetAlpha(0.20)
+    local arrow = tab:CreateTexture(nil, "ARTWORK")
+    arrow:SetSize(12, 12)
+    arrow:SetPoint("CENTER", tab, "CENTER", 0, 0)
+    -- Drawn as two strokes: the font's cross sits off centre.
+    local cross = CreateFrame("Frame", nil, tab)
+    cross:SetSize(10, 10)
+    cross:SetPoint("CENTER", tab, "CENTER", 0, 0)
+    for _, angle in ipairs({ 45, -45 }) do
+        local line = cross:CreateTexture(nil, "ARTWORK")
+        line:SetColorTexture(gold[1], gold[2], gold[3], 1)
+        line:SetSize(11, 1.5)
+        line:SetPoint("CENTER", cross, "CENTER", 0, 0)
+        line:SetRotation(math.rad(angle))
+    end
+    function tab.Paint(open, side)
+        cross:SetShown(open)
+        arrow:SetShown(not open)
+        if not open then
+            Overlord.UI.ApplyFlyoutArrowStyle(arrow, side or "LEFT", Overlord.UI.GetBlizzardFlyoutArrowSource(), gold)
+        end
+    end
+    tab:SetScript("OnClick", onClick)
+    tab:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(tip())
+        GameTooltip:Show()
+    end)
+    tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return tab
+end
+
 -- ESC closes an Overlord window without swallowing the game's keys. Keyboard
 -- propagation is protected in combat (ADDON_ACTION_BLOCKED on every key press): it is
 -- only changed out of combat. A window created in combat takes the keyboard on its
