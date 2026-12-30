@@ -5,6 +5,10 @@ Overlord.Fronts = Overlord.Fronts or {}
 
 local L = Overlord.L
 
+-- Trial of 2026-12: one war front open per day, the same for everybody, the others closed.
+-- No option and no end date: the next version decides. Off = another rule set (DAY_TOKEN).
+Overlord.Fronts.ONE_FRONT_PER_DAY = true
+
 -- Cache mapID -> front pour overlays (evite C_Map.GetMapInfo a 60 Hz).
 local overlayFrontByMapID = {}
 
@@ -1017,6 +1021,8 @@ function Overlord.Fronts:Activate(frontId)
         C_Timer.After(0.5, function()
             if not Overlord.IsInitialized or Overlord.InstanceSuspended then return end
             if Overlord.Fronts.activeFrontId ~= front.id then return end
+            -- (The front just opened for everybody: its map is still blank, nobody asks.)
+            if Overlord.IsDayTurnQuiet and Overlord:IsDayTurnQuiet() then return end
             if Overlord.Sync and Overlord.Sync.SendSyncRequest then
                 Overlord.Sync:SendSyncRequest()
             end
@@ -1025,9 +1031,127 @@ function Overlord.Fronts:Activate(frontId)
     return front
 end
 
+-- The rules of the day are part of each front's layout: captures, defence reports and maps no
+-- longer cross with a version that opens every front, and the points saved by it are cleaned
+-- once (ForgetRedrawnFronts). Raise the token with ANY change of the rotation or of the day
+-- rule, the end of the trial included: never put it back to a value already released.
+Overlord.Fronts.DAY_TOKEN = Overlord.Fronts.ONE_FRONT_PER_DAY and 1 or 2
+for _, front in pairs(Overlord.Fronts.Registry) do
+    front.layoutRev = (tonumber(front.layoutRev) or 0) + 10 * Overlord.Fronts.DAY_TOKEN
+end
+
 Overlord.Fronts:Activate(Overlord.Fronts.activeFrontId)
 
--- ==================== Front du jour (rotation serveur) ====================
+-- ==================== One front per day ====================
+-- The front of the day is computed, never told: a pure function of the campaign week and day,
+-- so every client of a region opens the same one with no message. The day turns at the hour of
+-- the region's weekly reset. Nine days hold the nine fronts, in three groups of three always in
+-- the same order; only the order inside a group is drawn. A front comes back after 7 to 11
+-- days: never twice in the same week.
+do
+    local ROTATION = { "arathi", "durotar", "redridge", "loch_modan", "ashenvale", "hillsbrad",
+        "elwynn", "tanaris", "riverglades" }
+    local TRIO_ORDERS = { 0,1,2, 0,2,1, 1,0,2, 1,2,0, 2,0,1, 2,1,0 }
+    -- (A prime under 2^26: the squares below stay exact in a double.)
+    local PRIME, SALT = 67108859, 1789
+    local DAY, WEEK = 86400, 604800
+    -- Tuesday 2020-01-07 08:00 UTC. The regions' weeks start 7, 20 and 39 h after it: same number.
+    local WEEK_ZERO = 1578384000
+
+    local function FrontOfSerial(serial)
+        local block = math.floor(serial / 9)
+        local pos = serial - block * 9
+        local trio = math.floor(pos / 3)
+        local h = (block * 48271 + trio * 7919 + SALT) % PRIME
+        h = (h * h + 12345) % PRIME
+        h = (h * h + 12345) % PRIME
+        return ROTATION[trio * 3 + TRIO_ORDERS[(h % 6) * 3 + (pos - trio * 3) + 1] + 1]
+    end
+
+    -- nil while the region's week is only a guess (Core GetLastResetTimestamp).
+    local function WeekStart()
+        local start = Overlord.GetCurrentCampaignStartTs and Overlord:GetCurrentCampaignStartTs() or 0
+        if start <= 0 or (Overlord.IsCampaignWeekGuessed and Overlord:IsCampaignWeekGuessed()) then return nil end
+        return start
+    end
+
+    local function SerialAt(ts, start)
+        return math.floor((start - WEEK_ZERO) / WEEK + 0.5) * 7 + math.floor((ts - start) / DAY)
+    end
+
+    local today = { from = 0, to = 0 }
+    local function Today()
+        local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+        if now >= today.from and now < today.to then return today end
+        local start = WeekStart()
+        if start then
+            local n = math.floor((now - start) / DAY)
+            today.from, today.to = start + n * DAY, start + (n + 1) * DAY
+            today.serial = SerialAt(now, start)
+            today.id = FrontOfSerial(today.serial)
+        else
+            today.from, today.to, today.serial, today.id = now, now + 5, nil, nil
+        end
+        return today
+    end
+
+    -- The front open now; nil with the trial off, or while the week is unknown.
+    function Overlord.Fronts:GetDayFrontId()
+        if not self.ONE_FRONT_PER_DAY then return nil end
+        return Today().id
+    end
+
+    -- Number of the day (nil: trial off or week unknown) and the second it ends.
+    function Overlord.Fronts:GetDayTurn()
+        if not self.ONE_FRONT_PER_DAY then return nil end
+        local day = Today()
+        return day.serial, day.to
+    end
+
+    function Overlord.Fronts:IsFrontClosed(frontId)
+        return self.ONE_FRONT_PER_DAY == true and frontId ~= nil and Today().id ~= frontId
+    end
+
+    -- Behind a front's name in a menu: "(closed)", or nothing.
+    function Overlord.Fronts:GetClosedTag(frontId)
+        if not self:IsFrontClosed(frontId) or not Today().id or not L or not L.FRONT_CLOSED_TAG then return "" end
+        return " |cFF999999" .. L.FRONT_CLOSED_TAG .. "|r"
+    end
+
+    -- A lasting fact (capture, victory, outpost claim) is judged by its own server time, never
+    -- by its arrival: the same answer on every client, whenever it is heard. true, false, or nil
+    -- while the week is unknown. The second after the turn counts: a victory at V dates the
+    -- fallen capital V + 1 (Zones KeepFrontConquestAtTruceEnd).
+    function Overlord.Fronts:IsFactDateOpen(frontId, ts)
+        if not self.ONE_FRONT_PER_DAY then return true end
+        local start = WeekStart()
+        if not start then return nil end
+        ts = tonumber(ts)
+        if not ts or ts < start or ts > start + WEEK then return false end
+        if ts < start + WEEK and FrontOfSerial(SerialAt(ts, start)) == frontId then return true end
+        return ts > start and FrontOfSerial(SerialAt(ts - 1, start)) == frontId
+    end
+
+    -- A time off the network: NormalizeRemoteTimestamp may replace it by the reader's own clock,
+    -- so the time as written and the one kept must both be in the day.
+    function Overlord.Fronts:IsRemoteFactOpen(frontId, raw, normalized)
+        return self:IsFactDateOpen(frontId, raw) == true and self:IsFactDateOpen(frontId, normalized) == true
+    end
+
+    -- A map or saved entry. Neutral always passes, a capital in its own hands since the week
+    -- start too (an equality: CampaignEpochsMatch would take the whole first day).
+    function Overlord.Fronts:IsEntryOpen(zoneId, owner, capturedAt)
+        if not self.ONE_FRONT_PER_DAY or not owner then return true end
+        local front = select(2, self:GetZone(zoneId))
+        if not front then return true end
+        capturedAt = math.floor(tonumber(capturedAt) or 0)
+        if Overlord.GetCurrentCampaignStartTs and capturedAt == Overlord:GetCurrentCampaignStartTs()
+            and Overlord.Zones and Overlord.Zones:GetBaseZoneFixedOwner(zoneId) == owner then return true end
+        return self:IsFactDateOpen(front.id, capturedAt)
+    end
+end
+
+-- ==================== Front mis en avant (images, noms) ====================
 
 -- Hors rotation bonus : cartes de départ / futurs continents (pas Arathi-Gilneas-Loch-Barrens).
 local FEATURED_FRONT_EXCLUDED = {
@@ -1115,6 +1239,7 @@ local function ResolveFeaturedFrontIndex(dayKey, rotationCount)
 end
 
 function Overlord.Fronts:GetFeaturedFrontId()
+    if self.ONE_FRONT_PER_DAY then return self:GetDayFrontId() end
     local dayKey = date("%Y%m%d", time())
     if not dayKey or dayKey == "" then return nil end
     if featuredFrontCacheDayKey == dayKey and featuredFrontCacheId then

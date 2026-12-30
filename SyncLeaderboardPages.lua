@@ -170,6 +170,7 @@ sync._leaderboardPageStats = stats
 local feed = {
     -- Asked for and served only between clients from MIN_RELEASE on (their own presence says so).
     MIN_RELEASE = { 2, 5, 0 }, RELEASE_AGE = 3 * 3600,
+    DAY_RELEASE = { 2, 12, 0 }, -- reads the count of the day behind a short row (KillBar.lua)
     -- A responder keeps SUBS_MAX subscribers, each SUB_TTL after its last pull or keep-alive. A
     -- requester takes the feed of a peer it asked in the last SOURCE_TTL (the peer has that long to
     -- say its first word) or that feeds it now, and counts a peer as feeding it for LIVE_SEC after
@@ -1190,7 +1191,11 @@ end
 -- v8 transitions: next stream, next differing bucket, next page of wanted rows.
 -- The stream after this one in a sweep, nil at its end. raceless: a 1.8.0 peer, kills and
 -- captures only (see the header); kb: a peer of capability 11, the killing blows last.
+-- captureless: a peer not known to run our rules of the day (one front per day): kills, races and
+-- killing blows only. Its capture totals may count fronts closed here; a peer of ours whose
+-- presence was not heard yet gives its captures at the next pull.
 local function followingStream8(state)
+    if state.stream == "LK" and state.captureless then return not state.raceless and "LR" or nil end
     -- (2.5.5: a pull that compared the captures first does not ask them again after the kills.)
     if state.stream == "LK" and state.capFirstDone then return not state.raceless and "LR" or nil end
     if state.stream == "LK" then return "LC" end
@@ -1686,13 +1691,13 @@ local function feedActive()
     local directory = Overlord.ChannelDirectory
     return directory ~= nil and directory.IsActive ~= nil and directory:IsActive() == true
 end
-function feed.peerOk(peer)
+function feed.peerOk(peer, min)
     local net = Overlord.Relay
     local release = net and net.GetPeerReleaseWithin and net:GetPeerReleaseWithin(peer, feed.RELEASE_AGE)
     local x, y, z = tostring(release or ""):match("^(%d+)%.(%d+)%.(%d+)$")
     if not x then return false end
     x, y, z = tonumber(x), tonumber(y), tonumber(z)
-    local min = feed.MIN_RELEASE
+    min = min or feed.MIN_RELEASE
     if x ~= min[1] then return x > min[1] end
     if y ~= min[2] then return y > min[2] end
     return z >= min[3]
@@ -2346,6 +2351,8 @@ local function feedSend(sub, at)
     local rowsMax = feed.ROWS_MAX - (sub.fights and feed.FIGHT_ROWS or 0)
     -- (zoneOf: the zone of each row kept; zoneSeen: the zones whose marker is counted.)
     local zoneOf, zoneSeen, zoned = {}, {}, false
+    -- (Of each short row kept, its player: his count of the day is added below.)
+    local shortOf = {}
     -- 2.5.5 (audit): WALK_MAX rows looked at per message. A list of two thousand rows that
     -- are mostly not for this subscriber (its faction filter) was walked whole in one frame.
     local walked = 0
@@ -2384,6 +2391,7 @@ local function feedSend(sub, at)
                 end
                 parts[#parts + 1], bytes = encoded, bytes + #encoded + marker
                 if zone then zoneOf[#parts], zoneSeen[zone], zoned = zone, true, true end
+                if kind == "s" then shortOf[#parts] = id:sub(2) end
                 if kind == "k" then wholes[#wholes + 1] = id:sub(2) end
             end
         end
@@ -2392,7 +2400,7 @@ local function feedSend(sub, at)
     local pieces = whispers(bytes)
     if pieces > 1 and cutParts > 0 and bytes - first - (pieces - 2) * piece < feed.FILL * piece then
         -- (Their zones too: a killing blow row added below at one of these places has none.)
-        for i = #parts, cutParts + 1, -1 do parts[i], zoneOf[i] = nil, nil end
+        for i = #parts, cutParts + 1, -1 do parts[i], zoneOf[i], shortOf[i] = nil, nil, nil end
         for i = #wholes, cutWholes + 1, -1 do wholes[i] = nil end
         index, bytes, pieces = cutIndex, cutBytes, pieces - 1
         stats.feedHeldBack = (stats.feedHeldBack or 0) + 1
@@ -2427,6 +2435,25 @@ local function feedSend(sub, at)
         end
     end
     pieces = whispers(bytes)
+    -- 2.12.0: his count on the front of the day behind a player's short row (KillBar.lua), last of
+    -- all and only in the room left of these whispers: never a kill row less nor a whisper more.
+    if next(shortOf) ~= nil and Overlord.KillBar and feed.peerOk(sub.name, feed.DAY_RELEASE) then
+        local capacity = first + (pieces - 1) * piece
+        if sub.fights then capacity = capacity - feed.FIGHT_ROOM end
+        for i = 1, #parts do
+            if bytes + 6 > capacity then break end
+            local body = shortOf[i] and parts[i]:match("^%d+:(.*)$")
+            local name, total = tostring(body):match("^s([^:]+):(%d+)$")
+            local _, _, info = nil, nil, nil
+            if name then _, _, info = lb:GetLiveNetworkRow("LK", shortOf[i]) end
+            local token = info and Overlord.KillBar:TokenFor(name, info.faction, total)
+            if token then
+                local encoded = tostring(#body + 5) .. ":" .. body .. ":" .. token
+                bytes, parts[i] = bytes + #encoded - #parts[i], encoded
+                stats.feedDay = (stats.feedDay or 0) + 1
+            end
+        end
+    end
     local function consume()
         for i = sub.head, index - 1 do
             local id = sub.queue[i]
@@ -2649,7 +2676,7 @@ end
 local function feedApply(item)
     local wireEpoch = epoch()
     local kind, body = item.row:sub(1, 1), item.row:sub(2)
-    local stream, payload
+    local stream, payload, dayOf
     if kind == "b" then
         -- A killing blow total (2.5.2): KillingBlows' own acceptance, as a page row of the stream.
         local blows = Overlord.KillingBlows
@@ -2679,7 +2706,7 @@ local function feedApply(item)
         return
     end
     if kind == "s" then
-        local name, kills = body:match("^([^:]+):(%d+)$")
+        local name, kills, day = body:match("^([^:]+):(%d+):?([%w_-]*)$")
         -- (A total above the global ceiling is refused, as a page row holding it is: completing
         -- the row here would otherwise clamp it to the ceiling and take it.)
         kills = integer(kills, 1, tonumber(Overlord.PLAUSIBLE_SYNC_KILL_CEILING) or 15000)
@@ -2694,6 +2721,8 @@ local function feedApply(item)
         -- Unknown here: not ours to complete. The next pull brings it whole.
         if not canonical or not info then stats.feedUnknown = (stats.feedUnknown or 0) + 1 return end
         if kills <= count then
+            -- (The total may be known here and the count of the day not.)
+            if day ~= "" and Overlord.KillBar then Overlord.KillBar:TakeToken(day, canonical, info.faction, kills) end
             stats.feedKnown = (stats.feedKnown or 0) + 1
             -- This source holds the very total we hold: when it is our subscriber too (two peers
             -- that asked each other), the row waiting for it would tell it nothing (feedRow).
@@ -2719,6 +2748,7 @@ local function feedApply(item)
         stream, payload = "LK", sync:BuildPagedLeaderboardKillPayload(snap, canonical, wireEpoch)
         snap.playerInfo[canonical], snap.kills[canonical] = nil, nil
         if not payload then stats.feedUnknown = (stats.feedUnknown or 0) + 1 return end
+        if day ~= "" then dayOf = { token = day, name = canonical, faction = info.faction } end
     elseif kind == "k" then
         stream, payload = "LK", expandRow8("LK", body, wireEpoch)
     elseif kind == "c" then
@@ -2752,6 +2782,10 @@ local function feedApply(item)
     sync._pagedDelivery = nil
     if net then net.context = previous end
     if not ok then stats.feedError = tostring(accepted) return end
+    -- (His count of the day, never above the total just believed.)
+    if dayOf and Overlord.KillBar then
+        Overlord.KillBar:TakeToken(dayOf.token, dayOf.name, dayOf.faction, lb.kills and lb.kills[dayOf.name] or 0)
+    end
     local changed = lb._snapshotRevision ~= revision
     if changed then stats.feedChanged = (stats.feedChanged or 0) + 1 end
     if accepted then stats.feedRows = (stats.feedRows or 0) + 1
@@ -3245,6 +3279,18 @@ local function respond8(session, q)
             done = function() if serving == session then serving = nil end end })
         return
     end
+    -- One front per day: a peer known to run other rules is told "same as yours" on the captures,
+    -- with its own totals, and goes on with the next stream. (Known: a peer whose presence was
+    -- not heard gets the true answer, told "same" it would believe its captures compared.)
+    local net = Overlord.Relay
+    if q.stream == "LC" and net and net.PeerLayoutDiffers and net:PeerLayoutDiffers(session.peer) then
+        if q.op ~= "V" then return end
+        enqueue({ epoch = session.epoch, peer = session.peer, packets = { { "HA",
+            table.concat({ "8", "S", session.epoch, session.nonce, q.seq, "LC",
+                q.totalCount, q.totalHash }, ":") } },
+            done = function() if serving == session then session.at = GetTime() end end })
+        return
+    end
     if q.op == "V" and q.whole then
         local a, b = saltOf(session.nonce)
         if profileFp(session.profile, a, b, q.filter, session.kb) == q.whole then
@@ -3509,6 +3555,9 @@ function sync:StartPagedLeaderboardCatchup(peer, callback, extended, withRace, d
         and savedStream or "LK"
     -- A sweep left at the races resumes there with a current peer only.
     if raceless and stream == "LR" then stream = "LK" end
+    local rules = Overlord.Relay
+    local captureless = rules ~= nil and rules.IsOutdatedMapPeer ~= nil and rules:IsOutdatedMapPeer(peer) == true
+    if captureless and stream == "LC" then stream = "LK" end
     -- 2.5.5: the killing blows' own turn (see kbTurn), in place of a pull starting at the kills.
     local at = GetTime()
     kbTurn.firstPullAt = kbTurn.firstPullAt or at
@@ -3535,7 +3584,7 @@ function sync:StartPagedLeaderboardCatchup(peer, callback, extended, withRace, d
         and stats.ladderRowsEpoch == epoch() and (tonumber(stats.ladderRows) or 0) >= COLD_PULL_ROWS
         and at - kbTurn.firstPullAt >= (tonumber(capTurn.FIRST_SEC) or 120)
         and (not capTurn.comparedAt or at - capTurn.comparedAt >= capGap)
-        and (not capTurn.at or at - capTurn.at >= capGap) or nil
+        and (not capTurn.at or at - capTurn.at >= capGap) and not captureless or nil
     if capFirst then
         stream, capTurn.at = "LC", at
         stats.capTurns = (stats.capTurns or 0) + 1
@@ -3548,6 +3597,7 @@ function sync:StartPagedLeaderboardCatchup(peer, callback, extended, withRace, d
         completed = resume and savedStream == stream and integer(saved.done, 0, BUCKETS - 1) or 0,
         extended = extended == true, stream = stream, bucket = resume or 1,
         raceless = raceless == true and diff == true or nil,
+        captureless = captureless or nil,
         changedAtStart = stats.changedRows or 0,
         wire = extended and (diff and "8" or withRace and "7" or "6") or "5",
         cursor = "-" }

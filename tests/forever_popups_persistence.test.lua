@@ -33,6 +33,16 @@ end
 -- Battle.net bridges carry the other faction's data since 1.3.
 assert(popups:TryShowNextLoginAnnouncement() == false, "A retired announcement is still registered")
 
+-- 2.12.0: the trial of one front per day is explained once, with every front open never.
+Overlord.L.POPUP_ONE_FRONT_TITLE, Overlord.L.POPUP_ONE_FRONT_BODY = "One front", "Trial"
+local realFronts = Overlord.Fronts
+Overlord.Fronts = { ONE_FRONT_PER_DAY = false }
+assert(popups:TryShowNextLoginAnnouncement() == false, "The trial is announced while it is off")
+Overlord.Fronts.ONE_FRONT_PER_DAY = true
+assert(popups:TryShowNextLoginAnnouncement() == true and shown[1].id == "one_front_per_day_1", "The trial is not explained")
+assert(popups:TryShowNextLoginAnnouncement() == false, "The trial is explained twice")
+Overlord.Fronts, shown = realFronts, {}
+
 popups:RegisterLoginAnnouncement({ id = "fixture_once", title = "Once", body = "Body" })
 assert(popups:TryShowNextLoginAnnouncement() == true, "Saved one-shot announcement was suppressed")
 assert(shown[1].id == "fixture_once")

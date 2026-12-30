@@ -66,13 +66,14 @@ local fr = loadPopups({ FEATURED_FRONT_ACTIVITY_KILL_ONE = "1+ tué",
     FEATURED_FRONT_ACTIVITY_CAPTURES = "%d+ prises" })
 assert(fr(true, 0, 2, 0) == "1+ tué" and fr(true, 0, 0, 6) == "5+ prises",
     tostring(fr(true, 0, 2, 0)) .. " / " .. tostring(fr(true, 0, 0, 6)))
--- A painted row: gold for 1+ kill / captures, and the value column widens (92..120 px)
--- for a long translation instead of cutting it.
+-- A painted row: gold for 1+ kill / captures, and the value column is as wide as its text (120 px
+-- at most), the name takes the rest; a long translation is not cut.
 local function fontString()
     local fs = { width = 92, text = "" }
     function fs:SetText(t) self.text = t end
     function fs:SetTextColor(r, g, b) self.color = { r, g, b } end
     function fs:SetWidth(w) self.width = w end
+    function fs:SetPoint(...) self.point = { ... } end
     -- Like a capped FontString: reports at most its own width unless unconstrained.
     function fs:GetStringWidth()
         local full = #self.text * 7
@@ -112,7 +113,7 @@ assert(deUnbounded.width == #"10+ Eroberungen" * 7 + 2, "unbounded measure: " ..
 local long = paint({ FEATURED_FRONT_ACTIVITY_CAPTURES = "%d+ very long capture wording here" }, 0, 12)
 assert(long.width == 120, "the value column grew past 120 px: " .. tostring(long.width))
 local short = paint({}, 1, 0)
-assert(short.text == "1+ HK" and short.width == 92, "short text changed the column: " .. tostring(short.width))
+assert(short.text == "1+ HK" and short.width == #"1+ HK" * 7 + 2, "a short text keeps more room than it needs: " .. tostring(short.width))
 assert(short.color[1] == 1 and short.color[2] == 0.82, "1+ HK is not gold")
 local caps = paint({}, 0, 3)
 assert(caps.color[1] == 1 and caps.color[2] == 0.82, "captures are not gold")

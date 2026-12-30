@@ -355,7 +355,7 @@ function WR:BuildNow(threatsOnly)
                 end
             elseif site.frontId and not threatsOnly then
                 local _, faction = SiteTenant(op, st, key)
-                if faction ~= pf then openSites[site.frontId] = (openSites[site.frontId] or 0) + 1 end
+                if faction ~= pf and not (frontsMod.IsFrontClosed and frontsMod:IsFrontClosed(site.frontId)) then openSites[site.frontId] = (openSites[site.frontId] or 0) + 1 end
             end
         end
     end
@@ -477,6 +477,8 @@ function WR:BuildVictoryRows()
                 wins = wins[fid] or { Alliance = 0, Horde = 0 },
                 activity = act[fid], missing = {},
             }
+            local tag = frontsMod.GetClosedTag and frontsMod:GetClosedTag(fid) or ""
+            if tag ~= "" then row.closedTag = tag end
             for _, side in ipairs({ "Alliance", "Horde" }) do
                 local capId = frontsMod.GetEnemyCapitalId and frontsMod:GetEnemyCapitalId(side, fid)
                 local missing = 0
@@ -491,12 +493,12 @@ function WR:BuildVictoryRows()
                         row.assault = { faction = side, capital = capName, pct = ZonePct(cap) }
                     elseif ZoneHolder(cap) == side then
                         row.fallen = { faction = side, capital = capName }
-                    elseif missing == 0 then
+                    elseif missing == 0 and not (frontsMod.IsFrontClosed and frontsMod:IsFrontClosed(fid)) then
                         row.open = { faction = side, capital = capName }
                     end
                 end
             end
-            if zonesMod and zonesMod.IsFrontVictoryAllowed then
+            if not row.closedTag and zonesMod and zonesMod.IsFrontVictoryAllowed then
                 local ok, allowed, from = pcall(zonesMod.IsFrontVictoryAllowed, zonesMod, fid, now)
                 from = tonumber(from)
                 if ok and allowed == false and from and from > now then row.nextWinIn = from - now end
@@ -757,10 +759,7 @@ function WR:FocusFront(frontId)
     local front = frontsMod and frontsMod:GetFront(frontId)
     if not front then return end
     -- The same steps as the panel's own front picker.
-    if OverlordDB then
-        OverlordDB.config = OverlordDB.config or {}
-        OverlordDB.config.uiPanelFrontId = frontId
-    end
+    if Overlord.UI and Overlord.UI.PickPanelFront then Overlord.UI:PickPanelFront(frontId) end
     if Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
         pcall(Overlord.Sync.RequestConsultFrontSync, Overlord.Sync, frontId)
     end
@@ -1431,7 +1430,7 @@ local function FillVictory(row, d)
     end
     ApplyFrontThumb(row.icon, d.frontId)
     row.star:SetShown(d.featured == true)
-    SetCell(row.cells[1], d.label, d.featured and SOFT or WHITE)
+    SetCell(row.cells[1], d.label, d.featured and SOFT or d.closedTag and MUTED or WHITE)
     PaintClothTugBar(row.bar, d.alliance, d.horde, d.total)
     SetCell(row.cells[2], string.format("%s - %s", SideNumbers(d.wins.Alliance, d.wins.Horde)), WHITE)
     local state = row.cells[3]
@@ -1442,6 +1441,8 @@ local function FillVictory(row, d)
     elseif side then
         SetCell(state, string.format(T(d.fallen and "WR_CAPITAL_HELD" or "WR_ASSAULT_OPEN"),
             FactionText(side.faction, FactionName(side.faction)), side.capital), SOFT)
+    elseif d.closedTag then
+        SetCell(state, d.closedTag:match("^%s*(.-)%s*$"), MUTED)
     else
         SetCell(state, string.format(T("WR_ASSAULT_LEFT"), SideNumbers(d.missing.Alliance, d.missing.Horde)), WHITE)
     end
@@ -1930,7 +1931,7 @@ end
 function WR:ShowVictoryTooltip(owner, d)
     if not (d and GameTooltip) then return end
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:AddLine(tostring(d.label), 1, 1, 1)
+    GameTooltip:AddLine(tostring(d.label) .. (d.closedTag or ""), 1, 1, 1)
     if d.featured then GameTooltip:AddLine(T("WR_FEATURED"), GOLD[1], GOLD[2], GOLD[3]) end
     local wins = string.format(T("WR_WINS"), SideNumbers(d.wins.Alliance, d.wins.Horde))
     if d.nextWinIn then wins = wins .. ", " .. string.format(T("WR_NEXT_WIN"), FormatWait(d.nextWinIn)) end

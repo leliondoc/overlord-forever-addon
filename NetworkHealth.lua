@@ -259,6 +259,14 @@ function NH:Compute()
         add("lifetime", "ok", "All-time kills",
             string.format("%d players of %d at most%s%s", rows, lifetime.ROWS_MAX,
                 rowEvicted > 0 and string.format(", %d left for a higher total", rowEvicted) or "", causes(rowRefused)))
+        local killBar = Overlord.KillBar
+        local ally, horde, _, players = nil, nil, nil, nil
+        if killBar then ally, horde, _, players = killBar:Totals() end
+        if ally then
+            add("killBar", "ok", "Kills on the front of the day",
+                string.format("%d - %d, %d players counted%s", ally, horde, players,
+                    killBar.stats.refused > 0 and string.format(", %d rows refused", killBar.stats.refused) or ""))
+        end
         local st = side.stats
         add("sideBoards", "ok", "Side boards catch-up",
             string.format("%d pages asked, %d given, %d asks unanswered%s", st.asked, st.answered, st.silent,

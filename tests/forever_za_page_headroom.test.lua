@@ -34,4 +34,29 @@ local cap = sync.ZA_SNAPSHOT_MAX_PAGES
 local margin = 4
 assert(#pages <= cap - margin, ("the worst-case map takes %d pages of %d: less than %d left before no map is built at all")
     :format(#pages, cap, margin))
+-- 2.12.0: with the longest guild and name on every point, dated one after the other, the map is
+-- still built, within the pages kept for names, and it is whole: the oldest captures lose theirs.
+assert(loadfile("Outpost.lua"))()
+OverlordDB.pointHolders = {}
+for i, zone in ipairs(zones) do
+    zone.capturedTime, zone.updatedAt = 1999990000 + i, 1999990000 + i
+    Overlord.Zones:SetPointHolder(zone.id, zone.owner, zone.capturedTime, string.rep("G", 24),
+        "Abcdefghijklmnopqrstuvwx Abcdefghijklmnopqrstuvwx", true)
+end
+assert(Overlord.Zones:GetPointHolder(zones[1]) and Overlord.Zones:GetPointHolder(zones[count]), "fixture: no holders")
+local named = sync:BuildZoneAllSnapshotPages(zones, "G")
+assert(#named > 0 and #named <= sync.ZA_NAMED_MAX_PAGES and sync.ZA_NAMED_MAX_PAGES <= cap - margin,
+    "with names everywhere the map takes " .. #named .. " pages: none is served, or it is too long")
+local wireAll, entries = {}, 0
+for _, page in ipairs(named) do
+    assert(#page <= 250, "a page of " .. #page .. " bytes")
+    wireAll[#wireAll + 1] = page:match("|(.*)$")
+end
+wireAll = "," .. table.concat(wireAll, ",") .. ","
+for _, zone in ipairs(zones) do
+    if wireAll:find("," .. zone.id .. ":[AH]:[^,]*" .. zone.capturedTime) then entries = entries + 1 end
+end
+assert(entries == count, entries .. " points of " .. count .. " in the map with names")
+assert(wireAll:find("," .. zones[count].id .. ":[AH]::" .. zones[count].capturedTime .. ":GGG"), "the newest capture lost its name")
+assert(not wireAll:find("," .. zones[1].id .. ":[AH]::"), "the oldest capture kept its name before a newer one")
 print(("ZA headroom: worst-case whole map of %d points = %d pages of %d"):format(count, #pages, cap))

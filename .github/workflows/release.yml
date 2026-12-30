@@ -66,6 +66,9 @@ jobs:
 
           mapfile -t LUA_FILES < <(find . -maxdepth 1 -type f -name '*.lua' -print | sort)
           lua5.1 tests/lua_syntax_check.lua "${LUA_FILES[@]}"
+          # 2.12.0: the tests of the trial run on the real calendar, the others with every front open.
+          lua5.1 tests/forever_front_day.test.lua
+          export LUA_INIT=@tests/front_day_prelude.lua
           lua5.1 tests/zone_capture_lease.test.lua
           lua5.1 tests/forever_zone_defense.test.lua
           lua5.1 tests/forever_ladder_10k.test.lua
@@ -194,6 +197,9 @@ jobs:
           lua5.1 tests/forever_riverglades_front.test.lua
           lua5.1 tests/forever_city_bosses.test.lua
           lua5.1 tests/forever_lifetime_board.test.lua
+          lua5.1 tests/forever_kill_bar.test.lua
+          lua5.1 tests/forever_map_closed_front.test.lua
+          lua5.1 tests/forever_help_call.test.lua
           lua5.1 tests/forever_lifetime_window.test.lua
           lua5.1 tests/forever_tools_window.test.lua
           lua5.1 tests/forever_battle_report.test.lua

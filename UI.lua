@@ -26,7 +26,6 @@ local lastPanelLayoutKey = nil
 local lastForcesOffZone = nil -- nil: unknown, so the first refresh always paints one of the two styles
 local lastForcesDisplayKey = nil
 local lastHeaderBandHeight = nil
-local lastDominationPaintKey = nil
 
 -- Palette Alliance - WC3 Human design tokens
 local C_ALLIANCE = {
@@ -1078,7 +1077,8 @@ function Overlord.UI:CreateMainFrame()
             GameTooltip:AddLine(btn._fullLabel, 0.85, 0.85, 0.85, true)
         end
         if Overlord.UI:IsFrontPanelReadOnly() then
-            GameTooltip:AddLine(L.UI_FRONT_READONLY_TOOLTIP, 0.9, 0.75, 0.45, true)
+            local closed = Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(Overlord.UI:GetPanelViewFrontId())
+            GameTooltip:AddLine(closed and L.UI_CAPTURE_CLOSED or L.UI_FRONT_READONLY_TOOLTIP, 0.9, 0.75, 0.45, true)
         end
         GameTooltip:Show()
     end)
@@ -1296,11 +1296,23 @@ function Overlord.UI:GetPanelViewFrontId()
     if OverlordDB then
         OverlordDB.config = OverlordDB.config or {}
     end
-    local sel = OverlordDB and OverlordDB.config and OverlordDB.config.uiPanelFrontId
-    if sel and Overlord.Fronts:GetFront(sel) then
+    local cfg = OverlordDB and OverlordDB.config
+    local sel = cfg and cfg.uiPanelFrontId
+    -- (One front per day: a choice made another day no longer holds.)
+    local day = Overlord.Fronts.GetDayTurn and Overlord.Fronts:GetDayTurn()
+    if sel and Overlord.Fronts:GetFront(sel) and (not day or cfg.uiPanelFrontDay == day) then
         return sel
     end
+    if day and not Overlord.InActiveFront then return Overlord.Fronts:GetDayFrontId() end
     return Overlord.Fronts.activeFrontId
+end
+
+-- The player picks a front to look at (this menu, the War Room).
+function Overlord.UI:PickPanelFront(frontId)
+    if not OverlordDB then return end
+    OverlordDB.config = OverlordDB.config or {}
+    OverlordDB.config.uiPanelFrontId = frontId
+    OverlordDB.config.uiPanelFrontDay = Overlord.Fronts.GetDayTurn and Overlord.Fronts:GetDayTurn() or nil
 end
 
 -- Lecture seule : carte liste != carte de combat, ou hors front (pas de capture).
@@ -1321,9 +1333,12 @@ function Overlord.UI:SyncFrontPickerButtonText()
     local fr = Overlord.Fronts and Overlord.Fronts:GetFront(fid)
     local label = FrontPickerDropdownLabel(fr)
     local readonly = self:IsFrontPanelReadOnly()
-    local syncKey = tostring(fid) .. "|" .. label .. "|" .. orderCount .. "|" .. (readonly and 1 or 0)
+    local closed = Overlord.Fronts and Overlord.Fronts.GetClosedTag and Overlord.Fronts:GetClosedTag(fid) or ""
+    local syncKey = tostring(fid) .. "|" .. label .. "|" .. orderCount .. "|" .. (readonly and 1 or 0) .. closed
     if btn._pickerSyncKey == syncKey and btn:IsShown() == shouldShow then return end
     btn._pickerSyncKey = syncKey
+    -- (A closed front picked in the menu: its name and "(closed)" head the list.)
+    if zoneListFrame and zoneListFrame.zoneListHeader then zoneListFrame.zoneListHeader:SetText(closed ~= "" and label .. closed or L.CONTROL_ZONES) end
     btn._fullLabel = label
     if shouldShow then
         btn:Show()
@@ -1382,11 +1397,9 @@ function Overlord.UI:OpenFrontPickerMenu(anchor)
                 for _, fid in ipairs(order) do
                     local fr = Overlord.Fronts:GetFront(fid)
                     if fr then
-                        rootDescription:CreateButton(FrontPickerDropdownLabel(fr), function()
-                            if OverlordDB then
-                                OverlordDB.config = OverlordDB.config or {}
-                                OverlordDB.config.uiPanelFrontId = fid
-                            end
+                        local closed = Overlord.Fronts.GetClosedTag and Overlord.Fronts:GetClosedTag(fid) or ""
+                        rootDescription:CreateButton(FrontPickerDropdownLabel(fr) .. closed, function()
+                            Overlord.UI:PickPanelFront(fid)
                             if Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
                                 Overlord.Sync:RequestConsultFrontSync(fid)
                             end
@@ -1475,10 +1488,7 @@ function Overlord.UI:OpenFrontPickerMenuFallback(anchor)
             row:Show()
             row:SetScript("OnClick", function()
                 f:Hide()
-                if OverlordDB then
-                    OverlordDB.config = OverlordDB.config or {}
-                    OverlordDB.config.uiPanelFrontId = fid
-                end
+                Overlord.UI:PickPanelFront(fid)
                 if Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
                     Overlord.Sync:RequestConsultFrontSync(fid)
                 end
@@ -1541,6 +1551,116 @@ function Overlord.UI.ShowDominationTooltip(owner)
         GameTooltip:AddLine(string.format(L.DOM_TIP_RESET or "%s", left), 0.7, 0.7, 0.7, true)
     end
     GameTooltip:Show()
+end
+
+-- A bar split between the two factions, its title above it: the weekly domination, and the
+-- honorable kills of the front of the day (KillBar.lua). Its painting: PaintSplitBar.
+function Overlord.UI:CreateSplitBar(parent, titleText, tooltip)
+    local domBar = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    domBar:SetSize(256, 16)
+    domBar:SetBackdrop({
+        bgFile   = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile     = true, tileSize = 16, edgeSize = 8,
+        insets   = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    domBar:SetBackdropColor(0.08, 0.08, 0.10, 0.75)
+    domBar:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.45)
+
+    local domBg = domBar:CreateTexture(nil, "BACKGROUND", nil, -1)
+    domBg:SetPoint("TOPLEFT", 3, -3)
+    domBg:SetPoint("BOTTOMRIGHT", -3, 3)
+    domBg:SetColorTexture(0.1, 0.1, 0.1, 0.55)
+
+    -- Same game status-bar texture as the capture hold bar, tinted per faction.
+    local domAlly = domBar:CreateTexture(nil, "ARTWORK")
+    domAlly:SetPoint("TOPLEFT", 3, -3)
+    domAlly:SetPoint("BOTTOMLEFT", 3, 3)
+    domAlly:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    domAlly:SetVertexColor(0.2, 0.45, 0.85, 0.9)
+    domBar.allyFill = domAlly
+
+    local domHorde = domBar:CreateTexture(nil, "ARTWORK")
+    domHorde:SetPoint("TOPRIGHT", -3, -3)
+    domHorde:SetPoint("BOTTOMRIGHT", -3, 3)
+    domHorde:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    domHorde:SetVertexColor(0.75, 0.15, 0.15, 0.9)
+    domBar.hordeFill = domHorde
+
+    -- Alliance crest left of the blue side, Horde crest right of the red side
+    -- (the logos of the chat alerts).
+    local allyCrest = domBar:CreateTexture(nil, "OVERLAY")
+    allyCrest:SetSize(22, 22)
+    allyCrest:SetPoint("RIGHT", domBar, "LEFT", -3, 0)
+    allyCrest:SetTexture("Interface\\Timer\\Alliance-Logo")
+    local hordeCrest = domBar:CreateTexture(nil, "OVERLAY")
+    hordeCrest:SetSize(22, 22)
+    hordeCrest:SetPoint("LEFT", domBar, "RIGHT", 3, 0)
+    hordeCrest:SetTexture("Interface\\Timer\\Horde-Logo")
+    domBar.allyCrest, domBar.hordeCrest = allyCrest, hordeCrest
+
+    -- Tissus bleu et rouge des scenarios BfA (meme fichier que les bannieres
+    -- AllianceScenario-TitleBG du panneau), lion a gauche, blason Horde a droite.
+    -- Sans ce fichier, la barre teintee ci-dessus reste telle quelle.
+    local clothFile
+    if C_Texture and C_Texture.GetAtlasInfo then
+        local okInfo, info = pcall(C_Texture.GetAtlasInfo, "AllianceScenario-TitleBG")
+        clothFile = okInfo and type(info) == "table" and (info.file or info.filename) or nil
+    end
+    if clothFile then
+        domBar:SetHeight(28)
+        domBar:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.8)
+        domAlly:SetTexture(clothFile)
+        domAlly:SetVertexColor(1, 1, 1, 1)
+        domHorde:SetTexture(clothFile)
+        domHorde:SetVertexColor(1, 1, 1, 1)
+        -- Le tissu bleu est plus sombre que le rouge : une copie en mode additif
+        -- l'eclaircit un peu (memes coordonnees, suit la largeur du bleu).
+        local allyLift = domBar:CreateTexture(nil, "ARTWORK", nil, 1)
+        allyLift:SetPoint("TOPLEFT", domAlly, "TOPLEFT")
+        allyLift:SetPoint("BOTTOMRIGHT", domAlly, "BOTTOMRIGHT")
+        allyLift:SetTexture(clothFile)
+        allyLift:SetBlendMode("ADD")
+        allyLift:SetVertexColor(1, 1, 1, 0.22)
+        domBar.allyLift = allyLift
+        -- Blasons de faction de part et d'autre, a la hauteur de la barre.
+        allyCrest:SetSize(28, 28)
+        hordeCrest:SetSize(28, 28)
+        domBar._cloth = true
+    end
+
+    local domLabel = domBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    domLabel:SetPoint("CENTER")
+    domLabel:SetTextColor(0.95, 0.92, 0.82)
+    domLabel:SetShadowOffset(1, -1)
+    domLabel:SetFont(domLabel:GetFont(), domBar._cloth and 12 or 10)
+    domBar.label = domLabel
+
+    local domTitle = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    -- BOTTOMLEFT + BOTTOMRIGHT sur domBar : largeur de la barre (256 px), texte centre
+    domTitle:SetPoint("BOTTOMLEFT",  domBar, "TOPLEFT",  0, 2)
+    domTitle:SetPoint("BOTTOMRIGHT", domBar, "TOPRIGHT", 0, 2)
+    domTitle:SetJustifyH("CENTER")
+    domTitle:SetText(titleText or "")
+    domTitle:SetTextColor(0.82, 0.74, 0.52, 0.95)
+    domTitle:SetFont(domTitle:GetFont(), 10)
+
+    -- Largeur de reference : GetWidth() peut etre 0 avant layout / premier Show (barre invisible).
+    domBar._nominalWidth = 256
+    domBar:EnableMouse(true)
+    domBar:SetScript("OnEnter", tooltip)
+    domBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Le survol prend la souris : glisser la barre deplace toujours le panneau.
+    domBar:RegisterForDrag("LeftButton")
+    domBar:SetScript("OnDragStart", function()
+        local start = mainFrame and mainFrame:GetScript("OnDragStart")
+        if start then start(mainFrame) end
+    end)
+    domBar:SetScript("OnDragStop", function()
+        local stop = mainFrame and mainFrame:GetScript("OnDragStop")
+        if stop then stop(mainFrame) end
+    end)
+    return domBar, domTitle
 end
 
 -- ---------- Section liste des zones ----------
@@ -1711,118 +1831,29 @@ function Overlord.UI:CreateZoneListSection(parent)
 
     -- Barre de domination hebdomadaire (Alliance vs Horde), en tete de la section.
     -- 256 px (was 300): room on each side for the faction crests below.
-    local domBar = CreateFrame("Frame", nil, zoneListFrame, "BackdropTemplate")
-    domBar:SetSize(256, 16)
+    local domBar, domTitle = self:CreateSplitBar(zoneListFrame, L.DOMINATION_LABEL,
+        function(bar) Overlord.UI.ShowDominationTooltip(bar) end)
     domBar:SetPoint("TOP", zoneListFrame, "TOP", 0, -14)
-    domBar:SetBackdrop({
-        bgFile   = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile     = true, tileSize = 16, edgeSize = 8,
-        insets   = { left = 2, right = 2, top = 2, bottom = 2 },
-    })
-    domBar:SetBackdropColor(0.08, 0.08, 0.10, 0.75)
-    domBar:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.45)
-
-    local domBg = domBar:CreateTexture(nil, "BACKGROUND", nil, -1)
-    domBg:SetPoint("TOPLEFT", 3, -3)
-    domBg:SetPoint("BOTTOMRIGHT", -3, 3)
-    domBg:SetColorTexture(0.1, 0.1, 0.1, 0.55)
-
-    -- Same game status-bar texture as the capture hold bar, tinted per faction.
-    local domAlly = domBar:CreateTexture(nil, "ARTWORK")
-    domAlly:SetPoint("TOPLEFT", 3, -3)
-    domAlly:SetPoint("BOTTOMLEFT", 3, 3)
-    domAlly:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
-    domAlly:SetVertexColor(0.2, 0.45, 0.85, 0.9)
-    domBar.allyFill = domAlly
-
-    local domHorde = domBar:CreateTexture(nil, "ARTWORK")
-    domHorde:SetPoint("TOPRIGHT", -3, -3)
-    domHorde:SetPoint("BOTTOMRIGHT", -3, 3)
-    domHorde:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
-    domHorde:SetVertexColor(0.75, 0.15, 0.15, 0.9)
-    domBar.hordeFill = domHorde
-
-    -- Alliance crest left of the blue side, Horde crest right of the red side
-    -- (the logos of the chat alerts).
-    local allyCrest = domBar:CreateTexture(nil, "OVERLAY")
-    allyCrest:SetSize(22, 22)
-    allyCrest:SetPoint("RIGHT", domBar, "LEFT", -3, 0)
-    allyCrest:SetTexture("Interface\\Timer\\Alliance-Logo")
-    local hordeCrest = domBar:CreateTexture(nil, "OVERLAY")
-    hordeCrest:SetSize(22, 22)
-    hordeCrest:SetPoint("LEFT", domBar, "RIGHT", 3, 0)
-    hordeCrest:SetTexture("Interface\\Timer\\Horde-Logo")
-    domBar.allyCrest, domBar.hordeCrest = allyCrest, hordeCrest
-
-    -- Tissus bleu et rouge des scenarios BfA (meme fichier que les bannieres
-    -- AllianceScenario-TitleBG du panneau), lion a gauche, blason Horde a droite.
-    -- Sans ce fichier, la barre teintee ci-dessus reste telle quelle.
-    local clothFile
-    if C_Texture and C_Texture.GetAtlasInfo then
-        local okInfo, info = pcall(C_Texture.GetAtlasInfo, "AllianceScenario-TitleBG")
-        clothFile = okInfo and type(info) == "table" and (info.file or info.filename) or nil
-    end
-    if clothFile then
-        domBar:SetHeight(28)
-        domBar:SetBackdropBorderColor(C.goldDim[1], C.goldDim[2], C.goldDim[3], 0.8)
-        domAlly:SetTexture(clothFile)
-        domAlly:SetVertexColor(1, 1, 1, 1)
-        domHorde:SetTexture(clothFile)
-        domHorde:SetVertexColor(1, 1, 1, 1)
-        -- Le tissu bleu est plus sombre que le rouge : une copie en mode additif
-        -- l'eclaircit un peu (memes coordonnees, suit la largeur du bleu).
-        local allyLift = domBar:CreateTexture(nil, "ARTWORK", nil, 1)
-        allyLift:SetPoint("TOPLEFT", domAlly, "TOPLEFT")
-        allyLift:SetPoint("BOTTOMRIGHT", domAlly, "BOTTOMRIGHT")
-        allyLift:SetTexture(clothFile)
-        allyLift:SetBlendMode("ADD")
-        allyLift:SetVertexColor(1, 1, 1, 0.22)
-        domBar.allyLift = allyLift
-        -- Blasons de faction de part et d'autre, a la hauteur de la barre.
-        allyCrest:SetSize(28, 28)
-        hordeCrest:SetSize(28, 28)
-        domBar._cloth = true
-    end
-
-    local domLabel = domBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    domLabel:SetPoint("CENTER")
-    domLabel:SetTextColor(0.95, 0.92, 0.82)
-    domLabel:SetShadowOffset(1, -1)
-    domLabel:SetFont(domLabel:GetFont(), domBar._cloth and 12 or 10)
-    domBar.label = domLabel
-
-    local domTitle = zoneListFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    -- BOTTOMLEFT + BOTTOMRIGHT sur domBar : largeur de la barre (256 px), texte centre
-    domTitle:SetPoint("BOTTOMLEFT",  domBar, "TOPLEFT",  0, 2)
-    domTitle:SetPoint("BOTTOMRIGHT", domBar, "TOPRIGHT", 0, 2)
-    domTitle:SetJustifyH("CENTER")
-    domTitle:SetText(L.DOMINATION_LABEL)
-    domTitle:SetTextColor(0.82, 0.74, 0.52, 0.95)
-    domTitle:SetFont(domTitle:GetFont(), 10)
-
-    -- Largeur de reference : GetWidth() peut etre 0 avant layout / premier Show (barre invisible).
-    domBar._nominalWidth = 256
     Overlord.UI.domBar = domBar
     zoneListFrame.domTitleLabel = domTitle
     zoneListFrame.domBarFrame = domBar
-    domBar:EnableMouse(true)
-    domBar:SetScript("OnEnter", function(self) Overlord.UI.ShowDominationTooltip(self) end)
-    domBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    -- Le survol prend la souris : glisser la barre deplace toujours le panneau.
-    domBar:RegisterForDrag("LeftButton")
-    domBar:SetScript("OnDragStart", function()
-        local start = mainFrame and mainFrame:GetScript("OnDragStart")
-        if start then start(mainFrame) end
-    end)
-    domBar:SetScript("OnDragStop", function()
-        local stop = mainFrame and mainFrame:GetScript("OnDragStop")
-        if stop then stop(mainFrame) end
-    end)
+
+    -- 2.12.0: under it, the honorable kills made on the front of the day.
+    if Overlord.KillBar and Overlord.Fronts and Overlord.Fronts.ONE_FRONT_PER_DAY then
+        local killBar, killTitle = self:CreateSplitBar(zoneListFrame, "",
+            function(bar) Overlord.UI.ShowKillBarTooltip(bar) end)
+        killBar:SetPoint("TOP", domBar, "BOTTOM", 0, -20)
+        -- (Wider than its bar, on one line: 270 in French and Portuguese for Hillsbrad.)
+        killTitle:ClearAllPoints()
+        killTitle:SetPoint("BOTTOM", killBar, "TOP", 0, 1)
+        killTitle:SetWidth(312)
+        killTitle:SetWordWrap(false)
+        Overlord.UI.killBar, Overlord.UI.killBarTitle = killBar, killTitle
+    end
 
     -- Sous-panneau zones de controle (deux colonnes)
     local zonesPanel = CreateDarkPanel(zoneListFrame, ZONES_PANEL_W, 180)
-    zonesPanel:SetPoint("TOP", domBar, "BOTTOM", 0, -8)
+    zonesPanel:SetPoint("TOP", self.killBar or domBar, "BOTTOM", 0, -8)
     zoneListFrame.zonesPanel = zonesPanel
 
     local header = zonesPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1831,6 +1862,7 @@ function Overlord.UI:CreateZoneListSection(parent)
     header:SetTextColor(C.gold[1], C.gold[2], C.gold[3], 0.95)
     header:SetJustifyH("CENTER")
     zoneListFrame.zoneListHeader = header
+    if self.frontPickerBtn then self.frontPickerBtn._pickerSyncKey = nil end
 
     local truceLabel = zonesPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     truceLabel:SetPoint("TOPLEFT", zonesPanel, "TOPLEFT", 8, -20)
@@ -1902,7 +1934,7 @@ function Overlord.UI:ApplyPanelLayout()
     domTitle:SetPoint("BOTTOMRIGHT", domBar, "TOPRIGHT", 0, 1)
 
     zf.zonesPanel:ClearAllPoints()
-    zf.zonesPanel:SetPoint("TOP", domBar, "BOTTOM", 0, -zonesGap)
+    zf.zonesPanel:SetPoint("TOP", self.killBar or domBar, "BOTTOM", 0, -zonesGap)
 
     local panelW = zf.zonesPanel:GetWidth() or ZONES_PANEL_W
     local colW = math.floor((panelW - ZONES_COL_PAD * 2 - ZONES_COL_GAP) / 2)
@@ -1970,7 +2002,7 @@ function Overlord.UI:ApplyPanelLayout()
     local activeBlockH = activeVisible and (activeZoneGap + activeH) or 0
     -- (+ the website address written under the grid.)
     local actionsBlockH = actionsGap + actionsH + (zf.websiteLink and (zf.websiteLink:GetHeight() + 3) or 0)
-    local zfHeight = domTop + domBar:GetHeight() + zonesGap + panelH
+    local zfHeight = domTop + domBar:GetHeight() + (self.killBar and 20 + self.killBar:GetHeight() or 0) + zonesGap + panelH
         + activeBlockH + actionsBlockH + 8
     zf:SetSize(320, zfHeight)
 
@@ -2033,7 +2065,8 @@ function Overlord.UI:CreateZoneLine(parent, zone)
         end
         if Overlord.UI:IsFrontPanelReadOnly() then
             if z.status == "available" then
-                Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. L.UI_CAPTURE_READONLY)
+                local closed = Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(viewFront)
+                Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (closed and L.UI_CAPTURE_CLOSED or L.UI_CAPTURE_READONLY))
             end
             return
         end
@@ -2089,6 +2122,7 @@ function Overlord.UI:CreateZoneLine(parent, zone)
             if status and status ~= "" then
                 GameTooltip:AddLine(status, 0.82, 0.82, 0.82)
             end
+            Overlord.UI.AddPointHolderLines(z)
             GameTooltip:Show()
         end
         if z and (z.status == "available" or self._attackable) and not self._zoneLineHover then
@@ -2517,6 +2551,7 @@ function Overlord.UI:UpdateTick()
     self:RefreshActiveZone()
     self:UpdateZoneListTimers()
     self:RefreshForces()
+    self:RefreshKillBar()
     if Overlord.Popups and Overlord.Popups.RefreshNextObjective then
         Overlord.Popups:RefreshNextObjective()
     end
@@ -2528,6 +2563,8 @@ function Overlord.UI:RefreshPanelState(force)
     local viewId = self:GetPanelViewFrontId() or ""
     local activeId = (Overlord.Fronts and Overlord.Fronts.activeFrontId) or ""
     local key = tostring(Overlord.InActiveFront) .. "|" .. activeId .. "|" .. viewId
+        .. "|" .. tostring(Overlord.ClosedFrontHere)
+        .. "|" .. (Overlord.Fronts and Overlord.Fronts.GetClosedTag and Overlord.Fronts:GetClosedTag(viewId) or "")
     if not force and key == lastPanelStateKey then return end
     lastPanelStateKey = key
     self:SyncFrontPickerButtonText()
@@ -2916,7 +2953,45 @@ local function GlideDomination(bar, elapsed)
     PaintDominationSplit(bar, innerWidth, current + (target > current and step or -step))
 end
 
+-- 2.12.0: the honorable kills made today on the front of the day, per faction (KillBar.lua).
+-- Looked at every 5 s at most, painted when the counts moved: no kill ever asks for it.
+function Overlord.UI:RefreshKillBar()
+    local bar, now = self.killBar, GetTime()
+    if not bar or (bar._lookedAt and now - bar._lookedAt < 5 and now >= bar._lookedAt) then return end
+    bar._lookedAt = now
+    local ally, horde, day = Overlord.KillBar:Totals()
+    local revision = Overlord.KillBar.revision
+    if bar._day == day and bar._revision == revision and bar._paintKey then return end
+    local frontId = Overlord.Fronts:GetDayFrontId()
+    if bar._day ~= day or not bar._paintKey then
+        self.killBarTitle:SetText(string.format(L.KILLBAR_TITLE or "Honorable kills today: %s",
+            frontId and Overlord.Fronts:GetFeaturedFrontDisplayName(frontId) or "..."))
+    end
+    bar._day, bar._revision = day, revision
+    ally, horde = ally or 0, horde or 0
+    self:PaintSplitBar(bar, ally + horde > 0 and ally / (ally + horde) or 0.5, 250,
+        string.format("%d - %d", ally, horde))
+end
+
+function Overlord.UI.ShowKillBarTooltip(owner)
+    local bar, serial, ends = Overlord.UI.killBar, Overlord.Fronts:GetDayTurn()
+    local ally, horde = Overlord.KillBar:Totals()
+    GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(Overlord.UI.killBarTitle:GetText() or "", 1, 0.82, 0)
+    GameTooltip:AddLine(string.format("|cFF4D9EFF%d|r - |cFFFF4D4D%d|r", ally or 0, horde or 0), 1, 1, 1)
+    GameTooltip:AddLine(L.KILLBAR_TIP_RULE or "", 1, 1, 1, true)
+    GameTooltip:AddLine(L.KILLBAR_TIP_SHOW or "", 0.7, 0.7, 0.7, true)
+    if serial and ends then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(string.format(L.KILLBAR_TIP_NEXT or "%s",
+            Overlord.Zones:FormatDuration(ends - Overlord.ServerNow())), 0.7, 0.7, 0.7, true)
+    end
+    GameTooltip:Show()
+    if bar then bar._lookedAt = nil end
+end
+
 function Overlord.UI:RefreshDomination()
+    self:RefreshKillBar()
     if not self.domBar then return end
     if not OverlordDB then return end
     local bar = self.domBar
@@ -2935,15 +3010,16 @@ function Overlord.UI:RefreshDomination()
     if allyPct == bar._lastAllyPct and hordePct == bar._lastHordePct and innerWidth == bar._lastInnerWidth then
         return
     end
-    local allyW = math.floor(innerWidth * allyPct + 0.5)
-    if allyW < 0 then allyW = 0 end
-    if allyW > innerWidth then allyW = innerWidth end
-    local hordeW = innerWidth - allyW
-    local label = FormatDominationPctLine(allyPct, hordePct)
-    local paintKey = label .. "|" .. allyW .. "|" .. hordeW
     bar._lastAllyPct, bar._lastHordePct, bar._lastInnerWidth = allyPct, hordePct, innerWidth
-    if paintKey == lastDominationPaintKey then return end
-    lastDominationPaintKey = paintKey
+    self:PaintSplitBar(bar, allyPct, innerWidth, FormatDominationPctLine(allyPct, hordePct))
+end
+
+-- Label and split of a two-faction bar, nothing when neither moved.
+function Overlord.UI:PaintSplitBar(bar, allyPct, innerWidth, label)
+    local allyW = math.max(0, math.min(innerWidth, math.floor(innerWidth * allyPct + 0.5)))
+    local paintKey = label .. "|" .. allyW .. "|" .. innerWidth
+    if paintKey == bar._paintKey then return end
+    bar._paintKey = paintKey
     bar.label:SetText(label)
     bar._targetAllyW, bar._innerWidth = allyW, innerWidth
     -- Premier dessin, largeur changee ou panneau cache : directement a la valeur.
@@ -2988,6 +3064,12 @@ local function CountVisibleEnemyNameplates()
     return n
 end
 
+-- Enemy players whose nameplate is up now, anywhere (HelpCall.lua).
+function Overlord.UI:CountEnemiesInSight()
+    local ok, n = pcall(CountVisibleEnemyNameplates)
+    return ok and n or 0
+end
+
 function Overlord.UI:GetDisplayedNearbyEnemyCount(forceRefresh)
     if not Overlord.InActiveFront then
         cachedDisplayEnemyCount = 0
@@ -3012,12 +3094,15 @@ end
 function Overlord.UI:RefreshForces()
     if not self.forcesText then return end
     if not Overlord.InActiveFront then
-        if not lastForcesOffZone then
-            lastForcesOffZone = true
+        -- (On the map of a front that is closed today: say so, and which one is open.)
+        local text = Overlord.ClosedFrontHere and Overlord.GetDayFrontClosedText and Overlord:GetDayFrontClosedText(true)
+            or L.NOT_IN_WARZONE
+        if lastForcesOffZone ~= text then
+            lastForcesOffZone = text
             lastForcesDisplayKey = nil
             self._lastForcesNearby = nil
             self._lastForcesEF = nil
-            self.forcesText:SetText(L.NOT_IN_WARZONE)
+            self.forcesText:SetText(text)
             self.forcesText:SetTextColor(0.58, 0.58, 0.58, 0.85)
             if self.knightTex then self.knightTex:SetAlpha(0.6) end
             if self.gruntTex then self.gruntTex:SetAlpha(0.6) end
@@ -3334,6 +3419,8 @@ end
 function Overlord.UI:GetActiveZone()
     local zones
     local readOnlyPanel = self:IsFrontPanelReadOnly()
+    if Overlord.Fronts and Overlord.Fronts.IsFrontClosed
+        and Overlord.Fronts:IsFrontClosed(self:GetPanelViewFrontId()) then return nil end
     if readOnlyPanel and Overlord.Zones and Overlord.Zones.GetDisplayOrderForFront then
         zones = Overlord.Zones:GetDisplayOrderForFront(self:GetPanelViewFrontId())
     elseif Overlord.ZoneIndicator and Overlord.ZoneIndicator.FindActiveZone then
@@ -3465,7 +3552,8 @@ function Overlord.UI:RefreshSpectatorLocal()
     end
 end
 
-function Overlord.UI:StartSpectatorMode()
+-- noAsk: the panel was hidden by a fight only, no map is asked for at once.
+function Overlord.UI:StartSpectatorMode(noAsk)
     if Overlord.InActiveFront then return end
     -- Refresh UI depuis les donnees locales (zero cout reseau)
     if not spectatorRefreshTicker then
@@ -3490,10 +3578,13 @@ function Overlord.UI:StartSpectatorMode()
     -- Sync territoriale legere toutes les 2 min. Le mode spectateur ne doit jamais
     -- demander la construction du classement entier chez les receveurs idle.
     if not spectatorSyncTicker then
-        if Overlord.Sync then
+        local quiet = Overlord.IsDayTurnQuiet and Overlord:IsDayTurnQuiet()
+        if Overlord.Sync and not quiet and not noAsk then
             Overlord.Sync:SendSyncRequest()
         end
-        spectatorSyncTicker = C_Timer.NewTicker(120, function()
+        -- (At the turn of the day every panel left open starts here in the same second: a period
+        -- of its own for each, or they would all ask together every two minutes.)
+        spectatorSyncTicker = C_Timer.NewTicker(quiet and 120 + math.random() * 120 or 120, function()
             if Overlord.InActiveFront or Overlord.InstanceSuspended or not Overlord.UI or not Overlord.UI:IsVisible() then
                 Overlord.UI:StopSpectatorMode()
                 return
@@ -3549,6 +3640,8 @@ combatFrame:SetScript("OnEvent", function(_, event)
             -- restores the panel from the saved setting.
             if Overlord.InstanceSuspended then return end
             mainFrame:Show()
+            -- (Out of a front the panel's own loop ended with the fight, or never began.)
+            if not Overlord.InActiveFront then Overlord.UI:StartSpectatorMode(true) end
             -- Full repaint in its own frame, as OnEnterFront and the instance exit do
             -- (Show fires the dock's OnShow: both in one frame at every combat end).
             C_Timer.After(0, function()
@@ -3652,5 +3745,5 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["UI.lua"] = function() return { mainFrame = mainFrame, mainFrameShell = mainFrameShell, zoneListFrame = zoneListFrame, activeZoneFrame = activeZoneFrame, lastPanelLayoutKey = lastPanelLayoutKey, lastForcesOffZone = lastForcesOffZone, lastForcesDisplayKey = lastForcesDisplayKey, lastHeaderBandHeight = lastHeaderBandHeight, lastDominationPaintKey = lastDominationPaintKey, C_ALLIANCE = C_ALLIANCE, C_HORDE = C_HORDE, C = C, PANEL_LINK = PANEL_LINK, SCROLL_IND_UP = SCROLL_IND_UP, SCROLL_IND_DOWN = SCROLL_IND_DOWN, ZONE_LINE_ICON = ZONE_LINE_ICON, ZONE_LINE_NORMAL_H = ZONE_LINE_NORMAL_H, ZONE_LINE_ROW_GAP = ZONE_LINE_ROW_GAP, ZONES_PANEL_W = ZONES_PANEL_W, ZONES_COL_PAD = ZONES_COL_PAD, ZONES_COL_GAP = ZONES_COL_GAP, ZONE_LINE_NAME_GAP = ZONE_LINE_NAME_GAP, ZONE_LINE_STATUS_GAP = ZONE_LINE_STATUS_GAP, ZONES_CONTENT_TOP = ZONES_CONTENT_TOP, ZONES_TRUCE_CONTENT_TOP = ZONES_TRUCE_CONTENT_TOP, FRONT_PICKER_PAD_LEFT = FRONT_PICKER_PAD_LEFT, FRONT_PICKER_PAD_RIGHT = FRONT_PICKER_PAD_RIGHT, FRONT_PICKER_CHEVRON = FRONT_PICKER_CHEVRON, FRONT_PICKER_TEXT_GAP = FRONT_PICKER_TEXT_GAP, FRONT_PICKER_MIN_W = FRONT_PICKER_MIN_W, FRONT_PICKER_SINGLE_H = FRONT_PICKER_SINGLE_H, FRONT_PICKER_TEXT_MIN_W = FRONT_PICKER_TEXT_MIN_W, FRONT_ART_DISPLAY_ASPECT = FRONT_ART_DISPLAY_ASPECT, userMovedPanel = userMovedPanel, UI_SCALE_MIN = UI_SCALE_MIN, UI_SCALE_MAX = UI_SCALE_MAX, worldMapPanelRetryFrame = worldMapPanelRetryFrame, worldMapPanelFrameHooked = worldMapPanelFrameHooked, worldMapMaximizeHooked = worldMapMaximizeHooked, worldMapMinimizeHooked = worldMapMinimizeHooked, lastMainFrameHeight = lastMainFrameHeight, lastForcesAnchorMode = lastForcesAnchorMode, lastFrontEmblemKey = lastFrontEmblemKey, lastActiveZoneStatusKey = lastActiveZoneStatusKey, lastActiveZoneTimerAt = lastActiveZoneTimerAt, ACTIVE_ZONE_TIMER_INTERVAL = ACTIVE_ZONE_TIMER_INTERVAL, cachedRefreshActiveZone = cachedRefreshActiveZone, cachedRefreshActiveZoneAt = cachedRefreshActiveZoneAt, REFRESH_ACTIVE_ZONE_LOOKUP_SEC = REFRESH_ACTIVE_ZONE_LOOKUP_SEC, lastShardScanFromUiAt = lastShardScanFromUiAt } end
+Overlord.MemoryParts["UI.lua"] = function() return { mainFrame = mainFrame, mainFrameShell = mainFrameShell, zoneListFrame = zoneListFrame, activeZoneFrame = activeZoneFrame, lastPanelLayoutKey = lastPanelLayoutKey, lastForcesOffZone = lastForcesOffZone, lastForcesDisplayKey = lastForcesDisplayKey, lastHeaderBandHeight = lastHeaderBandHeight, C_ALLIANCE = C_ALLIANCE, C_HORDE = C_HORDE, C = C, PANEL_LINK = PANEL_LINK, SCROLL_IND_UP = SCROLL_IND_UP, SCROLL_IND_DOWN = SCROLL_IND_DOWN, ZONE_LINE_ICON = ZONE_LINE_ICON, ZONE_LINE_NORMAL_H = ZONE_LINE_NORMAL_H, ZONE_LINE_ROW_GAP = ZONE_LINE_ROW_GAP, ZONES_PANEL_W = ZONES_PANEL_W, ZONES_COL_PAD = ZONES_COL_PAD, ZONES_COL_GAP = ZONES_COL_GAP, ZONE_LINE_NAME_GAP = ZONE_LINE_NAME_GAP, ZONE_LINE_STATUS_GAP = ZONE_LINE_STATUS_GAP, ZONES_CONTENT_TOP = ZONES_CONTENT_TOP, ZONES_TRUCE_CONTENT_TOP = ZONES_TRUCE_CONTENT_TOP, FRONT_PICKER_PAD_LEFT = FRONT_PICKER_PAD_LEFT, FRONT_PICKER_PAD_RIGHT = FRONT_PICKER_PAD_RIGHT, FRONT_PICKER_CHEVRON = FRONT_PICKER_CHEVRON, FRONT_PICKER_TEXT_GAP = FRONT_PICKER_TEXT_GAP, FRONT_PICKER_MIN_W = FRONT_PICKER_MIN_W, FRONT_PICKER_SINGLE_H = FRONT_PICKER_SINGLE_H, FRONT_PICKER_TEXT_MIN_W = FRONT_PICKER_TEXT_MIN_W, FRONT_ART_DISPLAY_ASPECT = FRONT_ART_DISPLAY_ASPECT, userMovedPanel = userMovedPanel, UI_SCALE_MIN = UI_SCALE_MIN, UI_SCALE_MAX = UI_SCALE_MAX, worldMapPanelRetryFrame = worldMapPanelRetryFrame, worldMapPanelFrameHooked = worldMapPanelFrameHooked, worldMapMaximizeHooked = worldMapMaximizeHooked, worldMapMinimizeHooked = worldMapMinimizeHooked, lastMainFrameHeight = lastMainFrameHeight, lastForcesAnchorMode = lastForcesAnchorMode, lastFrontEmblemKey = lastFrontEmblemKey, lastActiveZoneStatusKey = lastActiveZoneStatusKey, lastActiveZoneTimerAt = lastActiveZoneTimerAt, ACTIVE_ZONE_TIMER_INTERVAL = ACTIVE_ZONE_TIMER_INTERVAL, cachedRefreshActiveZone = cachedRefreshActiveZone, cachedRefreshActiveZoneAt = cachedRefreshActiveZoneAt, REFRESH_ACTIVE_ZONE_LOOKUP_SEC = REFRESH_ACTIVE_ZONE_LOOKUP_SEC, lastShardScanFromUiAt = lastShardScanFromUiAt } end
 Overlord.MemoryParts["UI.lua#2"] = function() return { SHARD_UI_SCAN_INTERVAL = SHARD_UI_SCAN_INTERVAL, lastActiveZoneTagText = lastActiveZoneTagText, lastActiveZoneFrameHeight = lastActiveZoneFrameHeight, lastActiveZoneIdle = lastActiveZoneIdle, discordPopupFrame = discordPopupFrame, linkPopupKind = linkPopupKind, lastPanelStateKey = lastPanelStateKey, lastShardBadgeID = lastShardBadgeID,lastZoneListRefreshAt = lastZoneListRefreshAt, ZONE_LIST_REFRESH_INTERVAL = ZONE_LIST_REFRESH_INTERVAL, ZONE_LIST_SYNC_INTERVAL = ZONE_LIST_SYNC_INTERVAL, lastZoneListSyncRefreshAt = lastZoneListSyncRefreshAt, zoneListRefreshForced = zoneListRefreshForced, uiRefreshPending = uiRefreshPending, uiRefreshLastAt = uiRefreshLastAt, UI_REFRESH_MIN_INTERVAL = UI_REFRESH_MIN_INTERVAL, actionGridRefreshPending = actionGridRefreshPending, lastIndicatorInvalidateAt = lastIndicatorInvalidateAt, INDICATOR_INVALIDATE_INTERVAL = INDICATOR_INVALIDATE_INTERVAL, mapOverlayRefreshPending = mapOverlayRefreshPending, mapOverlayRefreshLastAt = mapOverlayRefreshLastAt, MAP_OVERLAY_REFRESH_MIN_INTERVAL = MAP_OVERLAY_REFRESH_MIN_INTERVAL, DOMINATION_GLIDE_SPEED = DOMINATION_GLIDE_SPEED, FORCES_SCAN_INTERVAL = FORCES_SCAN_INTERVAL, lastForcesDisplayScan = lastForcesDisplayScan, cachedDisplayEnemyCount = cachedDisplayEnemyCount, lastForcesButtonRefreshCount = lastForcesButtonRefreshCount, lastVictoryAlertFaction = lastVictoryAlertFaction, lastVictoryAlertAt = lastVictoryAlertAt, spectatorRefreshTicker = spectatorRefreshTicker, spectatorSyncTicker = spectatorSyncTicker, SPECTATOR_TIMER_INTERVAL = SPECTATOR_TIMER_INTERVAL, SPECTATOR_FULL_REFRESH_INTERVAL = SPECTATOR_FULL_REFRESH_INTERVAL, spectatorLastFullRefresh = spectatorLastFullRefresh, spectatorLastTimerTick = spectatorLastTimerTick, hiddenByCombat = hiddenByCombat, combatFrame = combatFrame } end

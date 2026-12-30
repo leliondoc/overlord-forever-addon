@@ -151,6 +151,11 @@ local function NormalizeVictoryEvent(ev)
     local campaignStart = GetCurrentVictoryCampaignStart()
     if victoryTs < campaignStart or rangeMaxTs >= campaignStart + VB_SECONDS_PER_WEEK then return nil end
     if rangeMaxTs > VBNow() + VB_MAX_FUTURE_SKEW then return nil end
+    -- One front per day: a victory dated on a day its front was closed is none (nil, the week
+    -- unknown yet: a saved one is left alone).
+    if Overlord.Fronts.IsFactDateOpen and Overlord.Fronts:IsFactDateOpen(frontId, victoryTs) == false then
+        return nil
+    end
     return {
         eventId = BuildVictoryEventId(frontId, victoryTs),
         frontId = frontId,
@@ -163,6 +168,12 @@ local function NormalizeVictoryEvent(ev)
         source = tostring(ev.source or ""),
         appliedAt = NormalizeFiniteInteger(ev.appliedAt) or VBNow(),
     }
+end
+
+-- First part of the events of every packet: the rules of the day they were won under. A version
+-- without them decodes it as an event, fails and drops the packet; one without it is dropped here.
+local function VictoryRulesPart()
+    return "~d" .. tostring(Overlord.Fronts and Overlord.Fronts.DAY_TOKEN or 0)
 end
 
 local function BuildVictoryRawEventId(ev)
@@ -307,7 +318,7 @@ BeginVictoryProjection = function(store, state)
             return a.eventId <= b.eventId
         end, function(sortedAccepted)
             local pool = CurrentVictoryPoolTag()
-            local prefix = tostring(store.epoch) .. ":" .. pool .. ":"
+            local prefix = tostring(store.epoch) .. ":" .. pool .. ":" .. VictoryRulesPart() .. "|"
             local payloads, batch, batchLen = {}, {}, 0
             -- 1.3.6: the same rows packed per winning faction, for the opposite-faction
             -- Battle.net friends (AppendOwnFactionVictoriesForEnemyFriend).
@@ -1083,7 +1094,7 @@ function Overlord.Sync:BuildVictoryBonusPayload(events, epoch, pool)
         if encoded then parts[#parts + 1] = encoded end
     end
     if #parts == 0 then return nil end
-    local payload = tostring(epoch) .. ":" .. pool .. ":" .. table.concat(parts, "|")
+    local payload = tostring(epoch) .. ":" .. pool .. ":" .. VictoryRulesPart() .. "|" .. table.concat(parts, "|")
     if #payload > VB_MAX_PAYLOAD then return nil end
     return payload
 end
@@ -1093,6 +1104,12 @@ local function ParseVictoryBonusPayload(payload, sender, sourceChannel)
     local epochStr, poolStr, eventsStr = strsplit(":", payload, 3)
     local epoch = NormalizeFiniteInteger(epochStr)
     if not epoch or not eventsStr or eventsStr == "" then return nil end
+    local rules
+    rules, eventsStr = eventsStr:match("^(~d%d+)|(.+)$")
+    if rules ~= VictoryRulesPart() then return nil end
+    -- (Which day is which is not known yet: nothing is judged, nothing is taken.)
+    local fronts = Overlord.Fronts
+    if fronts and fronts.ONE_FRONT_PER_DAY and fronts.GetDayTurn and not fronts:GetDayTurn() then return nil end
     local effectivePool
     if Overlord.Sync and Overlord.Sync.ResolveDirectGroupTerritorialPool then
         effectivePool = Overlord.Sync:ResolveDirectGroupTerritorialPool(
@@ -1106,7 +1123,11 @@ local function ParseVictoryBonusPayload(payload, sender, sourceChannel)
     local out = {}
     for part in string.gmatch(eventsStr, "[^|]+") do
         local ev = DecodeVictoryEventPart(part, epoch)
-        if not ev then return nil end
+        -- (An event out of its front's day is left out alone: the others of the packet are read.)
+        local _, frontId, ts = strsplit(",", part, 4)
+        if not ev and not (fronts and fronts.IsFactDateOpen and fronts:IsFactDateOpen(frontId, ts) == false) then
+            return nil
+        end
         out[#out + 1] = ev
     end
     if #out == 0 then return nil end

@@ -317,6 +317,7 @@ local LEVELS = {
     { "ZD", "elwynn_goldshire:w1:Dwarf Tester:3:7", own, 2 }, { "ZD", "elwynn_goldshire:w1:Dwarf Tester:3:7", other, 2 },
     { "NH", "2.1.1", own, 1 }, { "NH", "2.1.1", other, nil },
     { "OC", "x", own, 3 }, { "OC", "x", other, nil }, { "GW", "x", own, 1 }, { "GW", "x", other, nil },
+    { "CH", "x", own, 1 }, { "CH", "x", other, nil },
     { "OP", "v1:site:in_progress:x", own, 1 }, { "OP", "v1:site:captured:x", own, nil },
     { "ZA", "@P-1-2:1:1|x", own, 1 }, { "ZA", "@P-1-2:1:1|x", other, nil }, { "ZA", "@P-1-2:1:2|x", own, nil },
     { "ZA", "G:1:1:x", own, nil },

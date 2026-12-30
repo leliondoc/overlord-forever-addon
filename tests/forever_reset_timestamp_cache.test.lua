@@ -6,6 +6,7 @@ assert(loadfile("tests/forever_leaderboard.test.lua"))()
 -- That fixture stubs GetLastResetTimestamp with a fixed date: reload the real one.
 assert(loadfile("Core.lua"))()
 local WEEK = 7 * 24 * 3600
+GetCurrentRegionName = function() return "EU" end -- (without a name the week is a guess, asked again)
 local clock = 1790100000
 local realServerTime, realDate = GetServerTime, date
 GetServerTime = function() return clock end

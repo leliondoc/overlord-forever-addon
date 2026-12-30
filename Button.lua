@@ -231,7 +231,8 @@ local function WireFactionCallRow(btn)
         if rem > 0 then
             GameTooltip:AddLine(string.format(L.FACTION_CALL_TOOLTIP_CD, FormatCooldown(rem)), t.MUTED[1], t.MUTED[2], t.MUTED[3])
         elseif not Overlord.InActiveFront then
-            GameTooltip:AddLine(L.FACTION_CALL_TOOLTIP_NOT_IN_FRONT, t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+            GameTooltip:AddLine(Overlord.ClosedFrontHere and Overlord:GetDayFrontClosedText()
+                or L.FACTION_CALL_TOOLTIP_NOT_IN_FRONT, t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         else
             GameTooltip:AddLine(L.FACTION_CALL_TOOLTIP_SHARED, t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         end
@@ -350,6 +351,10 @@ end
 
 local function CreateCallHorn(f, kind)
     local spec = CALL_HORNS[kind]
+    -- (On a front closed today, the reason is the day, not the place.)
+    local function closedText()
+        return kind == "faction" and Overlord.ClosedFrontHere and Overlord:GetDayFrontClosedText() or nil
+    end
     local box = CreateFrame("Frame", nil, f)
     box:SetSize(256, 128)
 
@@ -385,7 +390,7 @@ local function CreateCallHorn(f, kind)
         if GetTime() - (f._shownAt or 0) < CALL_PROMPT_ARM_DELAY then return end
         if spec.remaining() > 0 then return end
         if not spec.ready() then
-            Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (L[spec.blockedMsg] or ""))
+            Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (closedText() or L[spec.blockedMsg] or ""))
             return
         end
         HideCallPrompt()
@@ -406,7 +411,7 @@ local function CreateCallHorn(f, kind)
         if rem > 0 then
             GameTooltip:AddLine(string.format(L.FACTION_CALL_TOOLTIP_CD, FormatCooldown(rem)), t.MUTED[1], t.MUTED[2], t.MUTED[3])
         elseif not spec.ready() then
-            GameTooltip:AddLine(L[spec.blockedTip] or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+            GameTooltip:AddLine(closedText() or L[spec.blockedTip] or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         else
             GameTooltip:AddLine(L[spec.shared] or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
         end
@@ -524,7 +529,8 @@ function Overlord.Button:OnClick(confirmed)
         return
     end
     if not Overlord.InActiveFront then
-        Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. L.FACTION_CALL_NOT_IN_FRONT)
+        Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (Overlord.ClosedFrontHere
+            and Overlord:GetDayFrontClosedText() or L.FACTION_CALL_NOT_IN_FRONT))
         return
     end
     -- Seul le clic sur le cor envoie : sans invite possible, rien ne part.

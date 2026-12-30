@@ -161,6 +161,26 @@ Overlord.InActiveFront = false
 popups:RefreshNextObjective()
 assert(panel.vignette.texture == 'home.blp' and panel.bodyFs.text == 'Enter a war front', 'Leaving a front did not show the homeland art')
 assert(panel.frontNameFs.text == "Lok'tar ogar!", 'Leaving a front did not show the race motto')
+-- 2.12.0, one front per day: outside the fronts the panel names the only one open, says so instead
+-- of a point nobody there can take, and its last hour; no point is looked for.
+do
+    local day, ends, now = 'elwynn', 100000, 90000
+    Overlord.Fronts.GetDayFrontId = function() return day end
+    Overlord.Fronts.GetDayTurn = function() if day then return 7, ends end end
+    Overlord.ServerNow = function() return now end
+    Overlord.L.NEXT_OBJECTIVE_DAY_FRONT, Overlord.L.DAY_FRONT_ENDS_IN = 'Open today', 'Closes in %d min'
+    local scansBefore = scans
+    popups:RefreshNextObjective()
+    assert(panel.vignette.texture == 'elwynn.blp' and panel.frontNameFs.text == 'Elwynn Forest' and panel.bodyFs.text == 'Open today'
+        and not panel.objectiveDetailsFs:IsShown() and scans == scansBefore, 'The front of the day is not named')
+    now = ends - 601
+    popups:RefreshNextObjective()
+    assert(panel.objectiveDetailsFs.text == 'Closes in 11 min', 'The last hour is not said')
+    day = nil
+    popups:RefreshNextObjective()
+    assert(panel.vignette.texture == 'home.blp' and not panel.objectiveDetailsFs:IsShown(), 'A week not known yet named a front')
+    Overlord.Fronts.GetDayFrontId, Overlord.Fronts.GetDayTurn = nil, nil
+end
 
 -- Both guidance and regular capture progress belong to the side panel. Keep
 -- the waypoint, but never resurrect the floating HUD through capture/manual calls.
@@ -394,5 +414,30 @@ do
     GameTooltip = { GetOwner = function() return row end, SetOwner = function() tip = {} end, AddLine = function(_, text) tip[#tip + 1] = text end, Show = function() end }
     paint(row, 'tanaris', 'Tanaris', true, 30, false, 20, 0)
     assert(tip[1] == 'Tanaris', 'the tooltip tells of the row that was there before')
+    -- 2.12.0: the Join button of a place with ten honorable kills or more: made once, told its battle and its
+    -- state at every paint, even while the row's own text stays the same; the text leaves it its room.
+    local builds, last = 0, nil
+    Overlord.UI.CreateJoinButton = function() builds = builds + 1 return widget() end
+    Overlord.UI.SetJoinButton = function(_, state, key, place, count) last = { state, key, place, count } end
+    row.join = nil
+    paint(row, 'tanaris', 'Tanaris', true, 30, false, 20, 0, false, nil, nil, {})
+    assert(builds == 0 and not row.join, 'a button for a place nobody can join')
+    local insets = {}
+    row.valueFs.SetPoint = function(_, _, _, _, x) insets[#insets + 1] = x end
+    paint(row, 'tanaris', 'Tanaris', true, 30, false, 20, 0, true, 'ready', 2, {})
+    assert(builds == 1 and last[1] == 'ready' and last[2] == 'tanaris' and last[3] == 'Tanaris' and last[4] == 2 and insets[1] == -26, 'button: ' .. tostring(insets[1]))
+    paint(row, 'tanaris', 'Tanaris', true, 30, false, 20, 0, true, 'asking', 2, {})
+    assert(last[1] == 'asking' and #insets == 1 and builds == 1, 'the state is lost when the text stays the same')
+    paint(row, 'arathi', 'Arathi', true, 30, false, 0, 6, true, nil, nil, {})
+    assert(last[1] == nil and last[2] == 'arathi' and insets[2] == -3, 'the button of the row before stays')
+    assert(went[3] == nil, 'a paint led somewhere')
+    -- (On our own layer already: no button, the tooltip says it.)
+    L.GATE_FIGHT_OURS = 'on your layer'
+    row.join.state = 'ours'
+    scripts.OnEnter(row)
+    assert(tip[3] == 'on your layer')
+    row.join.state = 'here'
+    scripts.OnEnter(row)
+    assert(tip[3] == nil)
 end
 print('Next objective layout: 45 short/tall/long-text/activity cases; normal image + five-row viewport, no overlap, cached idle OK')

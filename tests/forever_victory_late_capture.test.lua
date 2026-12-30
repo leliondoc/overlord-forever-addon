@@ -70,7 +70,7 @@ local late, missing = "elwynn_stone_cairn", "elwynn_tower_of_azora"
 local function announced(side, lateAt, missingOwner, capitalOwner)
     fresh(side)
     local V = clock
-    TV = "Alliance:" .. V .. ":0:0:elwynn"
+    TV = "Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn")
     -- The Alliance holds the front except the Horde capital; this client's map lacks one
     -- of its captures (still Horde here).
     allExcept("Alliance", V - 3000, { [elwynn.hordeCapitalId] = true })
@@ -203,7 +203,7 @@ do
         set(elwynn.hordeCapitalId, "Alliance", V)
         if lateAt then set(late, "Horde", V + lateAt) end
         clock = V + 60
-        TV = "Alliance:" .. V .. ":3:4:elwynn"
+        TV = "Alliance:" .. V .. ":3:4:" .. sync:VictoryFrontField("elwynn")
         sync:OnReceiveTotalVictory(TV, sender, channel)
         return V
     end
@@ -212,7 +212,7 @@ do
     assert(truce() and truce().timestamp == V, "fixture: the victory of the friend's answer was not believed")
     assert(#said == 0, "the victory was said before the map news could leave")
     fire()
-    assert(#said == 1 and said[1] == "TV:Alliance:" .. V .. ":3:4:elwynn:critical",
+    assert(#said == 1 and said[1] == "TV:Alliance:" .. V .. ":3:4:" .. sync:VictoryFrontField("elwynn") .. ":critical",
         "a victory learnt from a friend of the other faction was not said once to our faction: " .. table.concat(said, " | "))
     sync:OnReceiveTotalVictory(TV, "Alliance Friend", "BNET")
     sync:SayVictoryNews("elwynn", "Alliance", V, "3", "4")
@@ -225,9 +225,9 @@ do
     allExcept("Alliance", V - 3000)
     set(elwynn.hordeCapitalId, "Alliance", V)
     clock = V + 60
-    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":x9:-4:elwynn", "Alliance Friend", "BNET")
+    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":x9:-4:" .. sync:VictoryFrontField("elwynn"), "Alliance Friend", "BNET")
     fire()
-    assert(#said == 1 and said[1] == "TV:Alliance:" .. V .. ":0:0:elwynn:critical",
+    assert(#said == 1 and said[1] == "TV:Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn") .. ":critical",
         "the totals of a victory news are not plain numbers: " .. table.concat(said, " | "))
     -- The answer taught us nothing to tell (our faction was up to date): believed, not said.
     teaching = false
@@ -251,17 +251,17 @@ do
     Overlord.Relay.context = { transport = "BNET", hops = 1 }
     sync:OnReceiveTotalVictory(TV, "Horde Mate", "BETA")
     Overlord.Relay.context = nil
-    sync:OnReceiveTotalVictory("Horde:" .. V .. ":0:0:elwynn", "Horde Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Horde:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Horde Mate", "CHANNEL")
     fire()
     assert(#said == 1, "a copy that did not come from our channel, or a victory of the other faction, silenced ours")
     -- An announcement of another moment heard on our channel (forged: nobody can prove it)
     -- does not keep us quiet; only one of the same moment (+-5 s) does.
     V = won("Alliance Friend", "BNET")
-    sync:OnReceiveTotalVictory("Alliance:" .. (V + 50) .. ":0:0:elwynn", "Forger Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. (V + 50) .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Forger Mate", "CHANNEL")
     fire()
     assert(#said == 1, "an announcement of another moment heard on our channel silenced ours")
     V = won("Alliance Friend", "BNET")
-    sync:OnReceiveTotalVictory("Alliance:" .. (V + 4) .. ":0:0:elwynn", "Horde Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. (V + 4) .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Horde Mate", "CHANNEL")
     fire()
     assert(#said == 0, "an announcement of the same moment (4 s apart) did not keep us quiet")
     -- 2.1.1: heard in the guild keeps us quiet too; without a channel, the relay says it.
@@ -276,7 +276,7 @@ do
     channelUp = false
     fire()
     channelUp = true
-    assert(#said == 0 and #relayedNews == 1 and relayedNews[1] == "TV:Alliance:" .. V .. ":3:4:elwynn",
+    assert(#said == 0 and #relayedNews == 1 and relayedNews[1] == "TV:Alliance:" .. V .. ":3:4:" .. sync:VictoryFrontField("elwynn"),
         "without a channel a victory news must go by the relay: " .. table.concat(relayedNews, " | "))
     -- Its truce is over when our turn comes: nothing to say.
     V = won("Alliance Friend", "BNET")
@@ -307,7 +307,7 @@ do
     allExcept("Alliance", V - 3000)
     set(missing, "Horde", V - 4000)
     set(elwynn.hordeCapitalId, "Alliance", V)
-    TV = "Alliance:" .. V .. ":0:0:elwynn"
+    TV = "Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn")
     sync:OnReceiveTotalVictory(TV, "Alliance Friend", "BNET")
     assert(not truce(), "fixture: a victory without its proof was believed")
     set(missing, "Alliance", V)
@@ -325,7 +325,7 @@ do
     allExcept("Alliance", V - 3000)
     set(missing, "Horde", V - 4000)
     set(elwynn.hordeCapitalId, "Alliance", V)
-    TV = "Alliance:" .. V .. ":0:0:elwynn"
+    TV = "Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn")
     sync:OnReceiveTotalVictory(TV, "Alliance Friend", "BNET")
     set(missing, "Alliance", V)
     again("map")

@@ -1932,6 +1932,15 @@ end
 
 -- Capture une zone (objectif atteint)
 function Overlord.ZoneControl:CaptureZone(zone)
+    -- One front per day: a hold that ends at or after the turn is no capture. The clock is read
+    -- once, before the test, and that second dates the capture and the victory it may be.
+    local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+    local fronts = Overlord.Fronts
+    local ownFront = fronts and fronts.IsFrontClosed and select(2, fronts:GetZone(zone.id))
+    if ownFront and fronts:IsFrontClosed(ownFront.id) then
+        Overlord.Zones:RevertInterruptedCapture(zone, false)
+        return
+    end
     -- Avant d'ecraser owner : necessaire pour ClearLbCaptureBatchDedup (recapture depuis l'ennemi).
     local ownerBeforeCapture = zone.owner
     -- Conserver le contrat termine avant de remettre l'etat stable a 120. Il est
@@ -1958,9 +1967,14 @@ function Overlord.ZoneControl:CaptureZone(zone)
     zone.holdStartTime = nil
     -- Heure serveur : ce timestamp part dans C/ZS/ZA et sert d'ordre LWW chez tous
     -- les clients. Avec time(), un PC en avance faisait rejeter les vraies captures
-    -- suivantes comme "stale" pendant plusieurs minutes.
-    local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+    -- suivantes comme "stale" pendant plusieurs minutes. (Lue en tete de fonction.)
     zone.capturedTime = now
+    if Overlord.Zones.SetPointHolder then
+        local OP, sync = Overlord.Outpost, Overlord.Sync
+        Overlord.Zones:SetPointHolder(zone.id, Overlord.PlayerFaction, now,
+            OP and OP.GetLocalPlayerGuild and OP:GetLocalPlayerGuild(),
+            sync and sync.GetPlayerFullName and sync:GetPlayerFullName(), true)
+    end
     zone.updatedAt = now
     zone.holdTimeRequired = 120
     -- Vu en direct ici (ligne "Capitale liberee", garde des cartes ZA surprenantes).
@@ -2043,7 +2057,7 @@ function Overlord.ZoneControl:CaptureZone(zone)
             allowed, allowedFrom = Overlord.Zones:IsFrontVictoryAllowed(front.id, capTs)
         end
         if allowed then
-            self:OnTotalVictory()
+            self:OnTotalVictory(capTs)
         elseif L.FRONT_VICTORY_TOO_SOON then
             Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.FRONT_VICTORY_TOO_SOON,
                 Overlord.Zones:GetFrontMapDisplayName(front.id) or front.id, date("%H:%M", allowedFrom)))
@@ -2129,9 +2143,10 @@ function Overlord.ZoneControl:WriteLastCampaignStatsFromCurrentZones(factionUppe
 end
 
 -- Victoire totale (toutes les zones capturees)
-function Overlord.ZoneControl:OnTotalVictory()
+-- capturedAt: the second the capital was taken, the victory's own date.
+function Overlord.ZoneControl:OnTotalVictory(capturedAt)
     local factionUpper = (Overlord.PlayerFaction == "Horde") and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-    local victoryTs = Overlord.ServerNow and Overlord.ServerNow() or time()
+    local victoryTs = capturedAt or (Overlord.ServerNow and Overlord.ServerNow()) or time()
     local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
     local frontId = front and front.id
     local victoryBonusGranted = false

@@ -8,13 +8,14 @@ local sync = addon.Sync
 local net = { peers = {}, stats = { sent = 0, received = 0, dropped = 0 } }
 addon.Relay = net
 local allowed = {}
-for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GW GE GP GX GD GM AC AQ AL BC SQ SL LW"):gmatch("%S+") do
+for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC CH GW GE GP GX GD GM AC AQ AL BC SQ SL LW"):gmatch("%S+") do
     allowed[kind] = true
 end
 -- AC/AQ/AL: the Gurubashi Arena (Arena.lua), a capture broadcast and its point-to-point catch-up.
 -- BC/SQ/SL (2.9.0): city leaders slain (CityBosses.lua), and the catch-up it shares with the
 -- all-time board (SideBoards.lua). Everything said of the arena below holds for them (ARENA.kinds).
 -- LW: an ally whose game shows an enemy capturer (LayerGate.lua), sent as they are; own faction only.
+-- CH: a call for help (HelpCall.lua), own faction only, in turn with our kills (never URGENT).
 -- ZD (2.4.0: defenders a capturer cannot see, ZoneDefense.lua) is read and passed on only while
 -- ZoneDefense.HOLDS_CAPTURES is on: off, it means nothing, and nobody's relay pays for it. A relay
 -- before 2.4.0 neither reads nor passes it on.
@@ -685,7 +686,8 @@ local function holdsChannelCopy(item)
 end
 local function waitingKillItem(p)
     if p.kind ~= "K" or p.target ~= "*" or #p.path ~= 1 or type(p.payload) ~= "string" then return nil end
-    local zone = p.payload:match("^[^:]*:([^:]*):")
+    -- (The place without the count of the day behind it: KillBar.lua.)
+    local zone = p.payload:match("^[^:]*:([^:~]*)")
     if not zone then return nil end
     local withRace = killFieldCount(p.payload) >= 13
     local origin = p.path[1]:lower()
@@ -694,7 +696,7 @@ local function waitingKillItem(p)
         local q = item and item.p
         if q and item.index == 1 and not item.tasks[1].sending and q.kind == "K" and q.target == "*"
             and #q.path == 1 and q.path[1]:lower() == origin
-            and q.payload:match("^[^:]*:([^:]*):") == zone
+            and q.payload:match("^[^:]*:([^:~]*)") == zone
             and (withRace or killFieldCount(q.payload) < 13) and not holdsChannelCopy(item) then
             return item
         end
@@ -939,7 +941,6 @@ local function localMapStamp()
             local code, served
             if view and view.owner and not zone._loginSyncUnconfirmed then
                 local ct = math.floor(tonumber(view.capturedTime) or 0)
-                if ct > best then best = ct end
                 code, served = view.owner == "Alliance" and "A" or "H", ct
             end
             if sync.BuildZoneAllSnapshotPart then
@@ -949,6 +950,7 @@ local function localMapStamp()
                 served = tonumber(served)
             end
             if code and served then
+                if served > best then best = served end
                 sum = sum + served
                 -- Order-free: the registry is not walked in the same order everywhere.
                 local text = tostring(zone.id) .. code .. served
@@ -2161,7 +2163,7 @@ local function tasksFor(p, wire)
         -- (2.5.0: never to the partner of a layer change, a two-player group of a few seconds.)
         local groupCopy = not p.skipGroup
             and not (Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup())
-            and (not sync.GroupCarries or sync:GroupCarries(p.kind, p.payload))
+            and (not sync.GroupCarries or sync:GroupCarries(p.kind, p.payload, #p.path == 1))
         groupSuppressed = not p.skipGroup and not groupCopy
         -- Group all GROUP fragments together before CHANNEL fragments so a multi-fragment packet
         -- finishes one transport cleanly instead of interleaving and stalling both on the shared token.
@@ -2199,8 +2201,8 @@ local function tasksFor(p, wire)
         -- faction's bridges dropped it after spending budget and a channel slot.
         -- 2.0.1: map news (a small partial map, see Sync:QueueMapNews) tells our faction
         -- what the other one already knows: no copy goes back there.
-        -- LW names an ally who can be joined: nothing for the other faction.
-        local ownFactionOnly = p.kind == "FC" or p.kind == "LW" or net.IsMapNews(p)
+        -- LW names an ally who can be joined, CH says where a lone player stands: nothing for the other faction.
+        local ownFactionOnly = p.kind == "FC" or p.kind == "LW" or p.kind == "CH" or net.IsMapNews(p)
         -- A capture (C, or ZS in progress / captured) is only ever accepted from its
         -- author: relayed for someone else, the side that made it already has it, and
         -- a copy sent back there over Battle.net only burnt the bridge's budget.
@@ -3502,6 +3504,16 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
     local relayable = not captureClaim and not isPointToPointCatchup(p.kind, p.target)
         and not ((p.kind == "SR" or p.kind == "GR" or p.kind == "CR") and p.target == "*")
         and p.kind ~= "GI" and not (p.kind == "ZA" and self:IsOutdatedMapPeer(origin) and not p.vouched)
+    -- A live capture or zone state of another layout of its front is refused by every client of
+    -- our version (Sync:FrontMarkRefuses): not carried further.
+    if relayable and (p.kind == "C" or p.kind == "ZS") and sync.TakeFrontMark then
+        local body, mark = sync:TakeFrontMark(p.payload)
+        local ours = type(body) == "string" and sync:GetFrontMark(body:match("^([^:]+)"))
+        if ours and ours ~= mark then relayable = false end
+    end
+    -- A call for help nobody of our faction would take (malformed, or the other faction's, heard in a
+    -- mixed group): it says where a lone player stands.
+    if relayable and p.kind == "CH" and not (addon.HelpCall and addon.HelpCall:Valid(p.payload)) then relayable = false end
     if p.kind == "GI" then
         self.stats.giForwardSkipped = (self.stats.giForwardSkipped or 0) + 1
     end
@@ -4021,6 +4033,9 @@ local function queueBridgeRow(state, name, faction, total, before, class, locale
     local payload = table.concat({ name, tostring(total), class, faction, tostring(epoch), locale,
         "", "0", bucketToken, levelToken }, ":")
     if #payload > 250 then return false end
+    -- 2.12.0: his honorable kills on the front of the day, when known (KillBar.lua).
+    local dayKills = Overlord.KillBar and Overlord.KillBar:TokenFor(name, faction, total)
+    if dayKills and #payload + 5 <= 250 then payload = payload .. ":" .. dayKills end
     row.name, row.trusted, row.trustedAt = name, total, now
     if not row.pending then
         state.queue[#state.queue + 1] = key

@@ -528,9 +528,9 @@ end
 
 -- 5. Wiring: last of all in the relay, never on the channel, cut in instances, loaded.
 local function read(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
-assert(read("Overlord.toc"):find("\nSideBoards%.lua\r?\nLayerGate%.lua\r?\nCityBosses%.lua\r?\nLifetimeBoard%.lua\r?\n"), "modules not loaded in order")
+assert(read("Overlord.toc"):find("\nSideBoards%.lua\r?\nLayerGate%.lua\r?\nHelpAlert%.lua\r?\nHelpCall%.lua\r?\nCityBosses%.lua\r?\nKillBar%.lua\r?\nLifetimeBoard%.lua\r?\n"), "modules not loaded in order")
 assert(read("SyncRelay.lua"):find("BC = true, SQ = true, SL = true }, admitBelow", 1, true), "not sent last")
 for _, kind in ipairs({ "BC", "SQ", "SL" }) do assert(s.CHANNEL_OFF_KINDS[kind], kind .. " may go on the channel") end
-local _, cuts = read("Core.lua"):gsub('in ipairs%(%{ "SideBoards", "CityBosses" %}%)', "")
+local _, cuts = read("Core.lua"):gsub('in ipairs%(%{ "SideBoards", "CityBosses", "HelpCall" %}%)', "")
 assert(cuts == 3, "not cut in instances on both paths and resumed: " .. cuts)
 print("City leaders: largest guild credited, two ways to see a kill, one telling per kill, trust, week, relay and chain OK")

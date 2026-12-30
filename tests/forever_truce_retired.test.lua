@@ -159,7 +159,7 @@ do
         "A truce-less victory's own stamp was read as a truce end's")
     clock = V + 20
     assert(sync:RemoteVictoryProven("elwynn", "Alliance", V), "The victory was not proven on the repainted front")
-    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:elwynn", "Alliance Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Alliance Mate", "CHANNEL")
     assert(tonumber(OverlordDB.lastVictoryTimestamp) == V and OverlordDB.lastVictoryFrontId == "elwynn",
         "A client that got the repainted front first did not believe the victory: " .. tostring(OverlordDB.lastVictoryTimestamp))
     -- The loser takes a point back ten seconds after the victory, inside the minute that
@@ -189,7 +189,7 @@ do
     assert(fv == V and fw == "Alliance", "The filed truce-less victory is not read from the map: " .. tostring(fv) .. " " .. tostring(fw))
     sync:GetPriv().totalVictoryDeliveredAt = {}
     local printedBefore = #printed
-    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:elwynn", "Alliance Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Alliance Mate", "CHANNEL")
     assert(OverlordDB.lastVictoryTimestamp == nil and #printed == printedBefore,
         "A filed victory was believed again after a reload: " .. tostring(printed[#printed]))
     -- Kept stamp of a truce that ended after the date (victory before it): still kept.
@@ -222,7 +222,7 @@ do
     old.owner, old.capturedTime, old.updatedAt = "Alliance", V, V
     assert(zones:LocalStateSupportsVictoryTruce("elwynn", "Alliance", V),
         "The loser's capture after a truce-less victory kept a late learner from believing it")
-    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:elwynn", "Alliance Friend", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Alliance Friend", "CHANNEL")
     assert(tonumber(OverlordDB.lastVictoryTimestamp) == V, "A late learner did not believe the truce-less victory")
     assert(q.owner == "Horde" and q.capturedTime == V + 130, "The late learner's repaint erased the loser's capture")
     assert(retaken.owner == "Alliance" and retaken.capturedTime == V + 300,
@@ -249,7 +249,7 @@ do
     local V = clock
     before(V)
     clock = V + 20
-    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:elwynn", "Alliance Mate", "CHANNEL")
+    sync:OnReceiveTotalVictory("Alliance:" .. V .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Alliance Mate", "CHANNEL")
     assert(OverlordDB.lastVictoryTimestamp == nil, "A victory was believed without its proof")
     for _, zone in ipairs(elwynn.zones) do
         zone.owner, zone.status, zone.capturedTime, zone.updatedAt = "Alliance", "captured", V, V

@@ -18,6 +18,7 @@
 -- and, without a click, one player at a time (Core.lua Shard:Greet):
 --   M:<mark>:<front or outpost>   you are on my screen: this is our layer's mark
 --   N:<mark>:<front or outpost>   answers M when the other mark is the one that stays
+--   C:h  J:h          the same two for a call for help (HelpCall.lua): its caller invites whoever answers
 -- The horn itself says that its caller answers (Sync's FC and CG payloads end with ":j"): a horn
 -- of an earlier version prints no link. A request nobody answers is said by the asker's own clock.
 --
@@ -37,6 +38,7 @@ local L = Overlord.L
 CA.PREFIX = "OverlordCA"
 CA.CALL_SEC = 600            -- a horn is answered for ten minutes
 CA.SITE_SEC = 300            -- an assault line for five
+CA.HELP_SEC = 180            -- a call for help for three
 CA.ANSWER_SEC = 25           -- nothing seen by then: the asker is told
 CA.PASS_AGAIN = 20           -- the same request is passed on again after that (its line may be used up)
 CA.ASK_GAP = 20              -- the same player is asked again after that
@@ -70,6 +72,7 @@ CA.own = {}                  -- kind -> GetTime() of our own horn
 CA.askedAt = {}              -- player -> when we asked him
 CA.guests = {}               -- player -> when we invited him to our layer
 CA.guestSeen = {}            -- player -> he did come
+CA.helpers = {}              -- player -> { at, mate }: came by our call for help
 CA.stats = { read = 0, dropped = 0, invited = 0 }
 
 local function Tell(text)
@@ -107,6 +110,9 @@ local function Roams(call) return call.kind == "w" or call.kind == "b" end
 -- A horn, or the line of a capture (k, z, w) or a battle (b)?
 local function IsHorn(call) return call.kind == "g" or call.kind == "f" end
 
+-- How long a horn or a call for help is answered.
+local function Life(kind) return kind == "h" and CA.HELP_SEC or CA.CALL_SEC end
+
 local function LiveSite(key)
     local OP = Overlord.Outpost
     return type(key) == "string" and key ~= "" and OP and OP.GetSite and OP:GetSite(key) or nil
@@ -142,7 +148,7 @@ function CA:AddCall(call)
 end
 
 function CA:CallIsLive(call)
-    if not call or GetTime() - call.at >= (IsHorn(call) and self.CALL_SEC or self.SITE_SEC) then return false end
+    if not call or GetTime() - call.at >= ((IsHorn(call) or call.kind == "h") and Life(call.kind) or self.SITE_SEC) then return false end
     if call.kind ~= "k" then return true end
     -- (An assault is over once the site is taken or the attack is off.)
     local st = Overlord.Outpost:GetState(call.place.site)
@@ -155,11 +161,12 @@ function CA:FindCall(id)
 end
 
 -- The newest call still open: what the keys and /ov join answer. coming: horns only.
-function CA:LatestCall(coming)
+-- help: the keys, which answer a call for help too.
+function CA:LatestCall(coming, help)
     for i = #self.calls, 1, -1 do
         local call = self.calls[i]
         -- (z, w and b: a capture's or a battle's line is answered by its own link only, never by the key.)
-        if self:CallIsLive(call) and (IsHorn(call) or (call.kind == "k" and not call.gate and not coming)) then return call end
+        if self:CallIsLive(call) and (IsHorn(call) or (help and call.kind == "h" and not (coming and call.comingSent)) or (call.kind == "k" and not call.gate and not coming)) then return call end
     end
 end
 
@@ -174,6 +181,15 @@ function CA:HornLinks(kind, sender, place)
     if InInstance() or not self:CanAnswer(sender) then return "" end
     local call = self:AddCall({ kind = kind, name = sender, place = place })
     return " " .. Link("c", call.id, L.CALL_COMING_LINK) .. " " .. Link("j", call.id, L.CALL_JOIN_LINK)
+end
+
+-- The links of a call for help (HelpCall.lua), and its call; "" and nil when its caller cannot be
+-- answered. zone: his zone's map. age: seconds since he said it. join: a Join leads to his layer.
+function CA:HelpLinks(name, zone, place, age, join)
+    if InInstance() or not self:CanAnswer(name) then return "", nil end
+    local call = self:AddCall({ kind = "h", name = name, zone = zone, place = place, join = join })
+    call.at = call.at - age
+    return " " .. Link("c", call.id, L.CALL_COMING_LINK) .. (join and " " .. Link("j", call.id, L.CALL_JOIN_LINK) or ""), call
 end
 
 -- The link of an assault by our faction on a keep or an outpost: the player taking it is asked.
@@ -212,20 +228,24 @@ function CA:PlaceLink(place, name, enemy)
     return call and " " .. Link("j", call.id, L.CALL_JOIN_LINK) or ""
 end
 
--- The line of a battle or of a guild's rampage. key: a front id or "#<map>"; guild: an allied guild
+-- The call of a battle or of a guild's rampage. key: a front id or "#<map>"; guild: an allied guild
 -- on a rampage there, its members are asked first.
-function CA:FightLink(key, guild)
-    if InInstance() or not (EventRegistry and EventRegistry.RegisterCallback) then return "" end
-    local place = "b." .. key
-    local label = Overlord.LayerGate:PlaceLabel(place)
-    local call
+function CA:FightCall(key, guild)
+    if InInstance() or not (EventRegistry and EventRegistry.RegisterCallback) then return nil end
+    local place, call = "b." .. key, nil
     for _, other in ipairs(self.calls) do
         if other.gate == place and other.guild == guild and self:CallIsLive(other) then call = other end
     end
-    if call then call.at = GetTime() else
-        call = self:AddCall({ kind = "b", name = label, gate = place, guild = guild, fight = key })
+    if call then
+        call.at = GetTime()
+        return call
     end
-    return " " .. Link("j", call.id, L.CALL_JOIN_LINK)
+    return self:AddCall({ kind = "b", name = Overlord.LayerGate:PlaceLabel(place), gate = place, guild = guild, fight = key })
+end
+
+function CA:FightLink(key, guild)
+    local call = self:FightCall(key, guild)
+    return call and " " .. Link("j", call.id, L.CALL_JOIN_LINK) or ""
 end
 
 -- ---------------------------------------------------------------------------
@@ -280,7 +300,7 @@ end
 
 function CA:Coming(call)
     call = self:Open(call)
-    if not call or not IsHorn(call) then return false end
+    if not call or not (IsHorn(call) or call.kind == "h") then return false end
     local marked = self:ShowPlace(call)
     if call.comingSent then return true end
     if not self:Whisper(call.name, "C:" .. call.kind, true) then
@@ -302,6 +322,11 @@ function CA:Join(call)
     call = self:Open(call)
     if not call then return false end
     if self:Grouped() then Tell(L.CALL_GROUPED) return false end
+    if call.kind == "h" then
+        if not call.join then return self:Coming(call) end
+        -- (From another zone the border would pass for the move to his layer.)
+        if Overlord.GuildKillAlert:GetLocalMapRef() ~= "#" .. call.zone then Tell(L.CALLHELP_FAR) return false end
+    end
     call.leaders, call.refused = nil, nil
     if Roams(call) then
         call.tries, call.silent = 0, nil
@@ -361,16 +386,16 @@ end
 
 -- The ally we asked cannot invite, and sent our request to one who can (his leader, or an assistant):
 -- that player needs the time to see it and click. Said once per click of ours and per player (a whole
--- raid may be fighting there). Only a request for a layer is passed on so.
+-- raid may be fighting there). Only a request for a layer, or to help, is passed on so.
 function CA:OnPassedOn(ask, leader)
     local key, canon = Key(leader)
     local call, sync = ask.call, Overlord.Sync
-    if ask.leader or not key or key == ask.key or not (call.kind == "z" or Roams(call)) or self:Grouped()
+    if ask.leader or not key or key == ask.key or not (call.kind == "z" or call.kind == "h" or Roams(call)) or self:Grouped()
         or (sync.IsSenderLocalPlayer and sync:IsSenderLocalPlayer(canon))
         or (sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon)) then return end
     ask.leader = key
-    -- (His invitation is the one we asked for: the group is left once moved.)
-    if Overlord.LayerGate then Overlord.LayerGate:Follow(Shown(canon), key, true,
+    -- (His invitation is the one we asked for: the group is left once moved, but by who came to help.)
+    if Overlord.LayerGate then Overlord.LayerGate:Follow(Shown(canon), key, call.kind ~= "h",
         call.kind == "w" and Key(call.name) or nil, call.gate, ask.name) end
     call.leaders = call.leaders or {}
     if call.leaders[key] then return end
@@ -396,20 +421,16 @@ function CA:JoinEnemy(call)
         return true
     end
     call.asked = call.asked or {}
-    local who = fight and call.guild or call.name
+    -- (A battle has no guild but a rampage's: its name is a place, never a guild to look for.)
+    local who = call.name
+    if fight then who = call.guild end
     if (call.tries or 0) >= self.TRIES_MAX then
         self.wish = nil
         Tell(string.format(NOBODY, enemy))
         return false
     end
-    local witness = gate:WitnessFor(call.gate, who, call.asked)
+    local witness, ours = gate:WitnessFor(call.gate, who, call.asked, fight)
     while witness do
-        local mark, shard = fight and witness.mark, Overlord.Shard
-        if mark and shard and shard.IsOurLayer and shard:IsOurLayer(mark) then
-            self.wish = nil
-            Tell(L.GATE_FIGHT_OURS)
-            return true
-        end
         local key, now = Key(witness.name), GetTime()
         call.asked[witness.key] = now
         if key and self.askedAt[key] and now - self.askedAt[key] < self.ASK_GAP then
@@ -424,12 +445,19 @@ function CA:JoinEnemy(call)
             local first = (call.tries or 0) == 0
             call.tries = (call.tries or 0) + 1
             if self:Ask(call, witness.name, fight and "J:b:" .. call.fight or "J:w:" .. call.gate .. ":" .. enemy,
-                first and string.format(ASKED, witness.name, enemy)) then return true end
+                first and string.format(ASKED, witness.name, enemy)
+                    .. (fight and not gate:AtPlace(call.gate) and " " .. L.GATE_FIGHT_TRAVEL or "")) then return true end
             -- (The game refused the whisper, and would refuse the next one: said once, he stays to be asked.)
             call.asked[witness.key], call.tries = nil, call.tries - 1
             return false
         end
-        witness = gate:WitnessFor(call.gate, who, call.asked)
+        witness, ours = gate:WitnessFor(call.gate, who, call.asked, fight)
+    end
+    -- (Nobody left to ask but an ally on our own layer: we are there.)
+    if ours then
+        self.wish = nil
+        Tell(L.GATE_FIGHT_OURS)
+        return true
     end
     if self.wish and self.wish.call == call then
         Tell(string.format(SEARCH, enemy))
@@ -466,8 +494,71 @@ function CA:OnWitness(place)
     if not wish or wish.call.gate ~= place or InInstance() or self:Grouped() then return end
     if not self:CallIsLive(wish.call) then return end
     if wish.call.refused and GetTime() - wish.call.refused < 5 then return end
-    if not Overlord.LayerGate:WitnessFor(place, wish.call.kind == "b" and wish.call.guild or wish.call.name, wish.call.asked) then return end
+    local who = wish.call.name
+    if wish.call.kind == "b" then who = wish.call.guild end
+    local witness, ours = Overlord.LayerGate:WitnessFor(place, who, wish.call.asked)
+    if not witness and not ours then return end
     self:JoinEnemy(wish.call)
+end
+
+-- ---------------------------------------------------------------------------
+-- The Join buttons of Recent activity and of the Layers window
+-- ---------------------------------------------------------------------------
+
+-- What the button of that place shows, and how many allies were heard there. nil: no button; ready: a
+-- click asks; asking, moving: a request is out, or we are in the group; none: nobody known to ask;
+-- grouped: in a group of ours; here, ours: already there. (Read at every paint: sends nothing.)
+function CA:FightState(key)
+    local gate = Overlord.LayerGate
+    if not gate or type(key) ~= "string" or InInstance() then return nil end
+    local place, asked = "b." .. key, nil
+    for _, call in ipairs(self.calls) do
+        if call.gate == place and not call.guild and self:CallIsLive(call) then asked = call.asked end
+    end
+    local any, ours, count = gate:JoinView(key, asked)
+    local follow, ask, wish = gate.follow, self.ask, self.wish
+    local host = follow and follow.joined and follow.host
+    if host and host.leave and host.place == place and self:Grouped() then return "moving", count end
+    if (ask and ask.call.gate == place) or (wish and wish.call.gate == place) then return "asking", count end
+    if gate:InFight(key) and GetTime() - gate.ownKill.at <= gate.HERE_SEC then return "here", count end
+    -- (Just moved there by a Join, no kill made yet.)
+    local reached = gate.reached
+    if reached and reached.place == place and GetTime() - reached.at <= gate.KILL_SEC and gate:AtPlace(place) then return "here", count end
+    if not any then return ours and "ours" or "none", count end
+    return self:Grouped() and "grouped" or "ready", count
+end
+
+-- The button of a row (Recent activity, Layers window). The call is made here, never while painting (CALLS_MAX).
+function CA:JoinFight(key)
+    local now, state = GetTime(), self:FightState(key)
+    if state ~= "ready" and state ~= "grouped" then return false end
+    if now - (self._fightClickAt or -1e9) < 1 or not Overlord.LayerGate:Split("b." .. key) then return false end
+    self._fightClickAt = now
+    local call = self:FightCall(key)
+    local sent = call ~= nil and self:Join(call)     -- (grouped: Join says so)
+    self:WatchFight()
+    return sent
+end
+
+-- While a request is out: one look a second, both windows repainted when it changes. Ends with it.
+function CA:WatchFight()
+    if self._watchingFight then return end
+    self._watchingFight = true
+    local wasAsk, wasWish = nil, nil
+    local function paint()
+        if Overlord.Popups and Overlord.Popups.RefreshFeaturedFrontActivity then pcall(Overlord.Popups.RefreshFeaturedFrontActivity, Overlord.Popups) end
+        if Overlord.LayerJumper then pcall(Overlord.LayerJumper.RefreshUI, Overlord.LayerJumper) end
+    end
+    local function look()
+        if self.ask ~= wasAsk or self.wish ~= wasWish then
+            wasAsk, wasWish = self.ask, self.wish
+            paint()
+        end
+        if (self.ask or self.wish) and not InInstance() then C_Timer.After(1, look) return end
+        self._watchingFight = nil
+        C_Timer.After(2, paint)     -- (invited: the request is over a moment before we are in the group)
+    end
+    look()
 end
 
 -- ---------------------------------------------------------------------------
@@ -478,7 +569,8 @@ end
 function CA:NoteOwnCall(kind)
     local own = { at = GetTime(), coming = {}, count = 0, names = {}, sent = {} }
     self.own[kind] = own
-    self.invitedAt, self.forwarded, self.told, self._fullSaidAt = nil, nil, nil, nil
+    -- (A call for help leaves a horn under way as it is.)
+    if kind ~= "h" then self.invitedAt, self.forwarded, self.told, self._fullSaidAt = nil, nil, nil, nil end
     if type(OverlordCharDB) == "table" then
         if type(OverlordCharDB.hornAt) ~= "table" then OverlordCharDB.hornAt = {} end
         OverlordCharDB.hornAt[kind] = GetServerTime()
@@ -493,7 +585,7 @@ function CA:OwnCall(kind)
         self._restored = true
         for saved, at in pairs(type(OverlordCharDB.hornAt) == "table" and OverlordCharDB.hornAt or {}) do
             local age = GetServerTime() - (tonumber(at) or 0)
-            if not self.own[saved] and age >= 0 and age < self.CALL_SEC then
+            if not self.own[saved] and age >= 0 and age < Life(saved) then
                 local coming = type(OverlordCharDB.hornComing) == "table" and OverlordCharDB.hornComing[saved]
                 local own = { at = GetTime() - age, coming = {}, count = 0, sent = {},
                     names = type(coming) == "table" and coming or {} }
@@ -507,7 +599,7 @@ function CA:OwnCall(kind)
         end
     end
     local own = self.own[kind]
-    return own and GetTime() - own.at < self.CALL_SEC and own or nil
+    return own and GetTime() - own.at < Life(kind) and own or nil
 end
 
 function CA:TakeIntake(now)
@@ -567,7 +659,7 @@ CA.MayInvite = MayInvite
 function CA:NoteArrivals()
     local sync = Overlord.Sync
     if not sync.IsGroupMember then return end
-    for _, kind in ipairs({ "g", "f" }) do
+    for _, kind in ipairs({ "g", "f", "h" }) do
         local names = (self:OwnCall(kind) or {}).names or {}
         for i = #names, 1, -1 do
             if sync:IsGroupMember(names[i]) then table.remove(names, i) end
@@ -686,7 +778,7 @@ function CA:HelpsLayers()
     local follow = gate and gate.follow
     if follow and not follow.joined and GetTime() - follow.at <= gate.ASKED_SEC then return false end
     if not self:LendsLayer() or not GF or Recruits(GF) or self.ask or self.wish or InInstance()
-        or self:SigningUp() or self:OwnCall("g") or self:OwnCall("f") then return false end
+        or self:SigningUp() or self:OwnCall("g") or self:OwnCall("f") or self:OwnCall("h") then return false end
     local ok, queued = pcall(InQueue)
     if ok and queued then return false end
     if not GF:IsGrouped() then return true end
@@ -699,6 +791,20 @@ function CA:HelpsLayers()
         end
     end
     return true
+end
+
+-- Our call for help: does joining us lead to our layer, by us or by who leads our group?
+-- (Nobody is taken while queued, nor in a group we only pass through for its layer.)
+function CA:HelpersWait()
+    local ok, queued = pcall(InQueue)
+    local follow = Overlord.LayerGate and Overlord.LayerGate.follow
+    return (ok and queued) or (follow and follow.joined and follow.host and follow.host.leave) or false
+end
+function CA:TakesHelpers()
+    if self:HelpersWait() then return false end
+    if MayInvite() then return self:LeadsHere() and (self:HasRoom() or not Overlord.GroupFinder:IsRaid()) end
+    local leader, runs = self:WhoInvites()
+    return leader ~= nil and runs and self:LeaderNear()
 end
 
 -- The guests, kept with the character: a /reload does not make them members we chose.
@@ -728,6 +834,7 @@ end
 -- earns the trust of a member we chose. Gone, or never come: the next time he may be one.
 function CA:OnRoster()
     self:NoteArrivals()
+    for other, row in pairs(self.helpers) do if GetTime() - row.at >= self.GUEST_SEC then self.helpers[other] = nil end end
     if not next(self.guests) then return end
     local now, sync, changed = GetTime(), Overlord.Sync, false
     for key, at in pairs(self.guests) do
@@ -947,7 +1054,10 @@ function CA:FillRoom()
     if not waiting or InInstance() or not MayInvite() then return end
     while waiting[1] and self:HasRoom() do
         local row = table.remove(waiting, 1)
-        if GetTime() - row.at < self.CALL_SEC
+        local helper = self.helpers[row.key]
+        -- (Nobody comes to help any more once that call is over; he may have asked again since, for
+        -- a horn: that request stands.)
+        if GetTime() - row.at < self.CALL_SEC and not (helper and helper.at >= row.at and not self:OwnCall("h"))
             and not (sync.IsGroupMember and sync:IsGroupMember(row.name)) then
             self:Invite(row.name)
         end
@@ -1014,7 +1124,8 @@ end
 -- removed from the group who asks again is for our own hand.
 -- place: the capture or battle whose layer he wants to reach (z, w, b), nil for a horn or a keep:
 -- anybody then, a guild mate too, only as HelpsLayers says. The option off: no line for a stranger.
-function CA:Receive(name, known, place)
+-- help: he answers our call for help.
+function CA:Receive(name, known, place, help)
     local key, canon = Key(name)
     local sync = Overlord.Sync
     if not key or (sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon)) then return end
@@ -1028,9 +1139,17 @@ function CA:Receive(name, known, place)
         if GF:GroupSize() >= (GF:IsRaid() and 40 or 5) then self:TellFull(name, key) end
         return
     end
+    local own = help and self:OwnCall("h")
+    if own then
+        for other, row in pairs(self.helpers) do if GetTime() - row.at >= self.GUEST_SEC then self.helpers[other] = nil end end
+        self.helpers[key] = { at = GetTime(), mate = self:IsGuildMate(name) }
+    else
+        self.helpers[key] = nil
+    end
     if MayInvite() then
         local at, muted = self.invitedAt and self.invitedAt[key], Overlord.GroupFinder.muted[key]
-        local again = place and self.GUEST_AGAIN or self.CALL_SEC
+        -- (Once without a click for each call for help.)
+        local again = own and GetTime() - own.at or place and self.GUEST_AGAIN or self.CALL_SEC
         local welcome = known
         if place then welcome = self:HelpsLayers() and not self:CameEnough(key) end
         if welcome and not (at and GetTime() - at < again)
@@ -1063,7 +1182,7 @@ function CA:Receive(name, known, place)
         self.forwarded[id] = { at = row and row.at or now, sent = now, to = leader, place = place }
     end
     -- (Said only of a player who can see it, and who leads to this layer.)
-    if place and runs and self:LeaderNear() then self:Answer(name, "R:l:" .. leader) end
+    if (place or own) and runs and self:LeaderNear() then self:Answer(name, "R:l:" .. leader) end
 end
 
 -- A member of our raid was asked for our layer and passed the request on: in a raid opened to these
@@ -1126,14 +1245,17 @@ function CA:OnMessage(text, channel, sender)
     -- Only what concerns us costs a place in the bucket: an answer to our own horn, the site we are
     -- taking, a member of the group we lead, the capture of a point, an enemy we see capturing.
     local key = Key(sender)
-    local horn = (field == "g" or field == "f") and self:OwnCall(field) ~= nil
+    local horn = (field == "g" or field == "f" or field == "h") and self:OwnCall(field) ~= nil
     local gate = Overlord.LayerGate
     local where = word == "J" and gate and site and ((field == "z" and gate:TakesZone(site) and (not MayInvite() or self:LeaderNear()) and "z." .. site)
         or (field == "w" and enemy and gate:Hosts(site, enemy) and self:LeaderNear() and site)
         or (field == "b" and gate:Hosts("b." .. site) and self:LeaderNear() and "b." .. site)) or nil
     local concerns = (word == "C" and horn) or where ~= nil or (word == "J" and (horn or field == "k" and self:TakingSite(site)))
         -- (Sent on by a member for our layer: only if we lend it.)
-        or (word == "F" and (self:LendsLayer() or not (gate and gate:Split(site))) and MayInvite() and self:Grouped() and sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(sender))
+        or (word == "F" and (self:LendsLayer() or not (gate and gate:Split(site))) and MayInvite() and self:Grouped()
+            -- (One who came to our call for help is a member like another here: a line and our click.)
+            and ((sync.SenderIsInOurGroup and sync:SenderIsInOurGroup(sender))
+                or (key and self.helpers[key] and sync.IsGroupMember and sync:IsGroupMember(sender))))
     if not key or not concerns then return end
     local label = word == "F" and gate and gate:Split(site) and gate:PlaceLabel(site) or nil
     local open = label ~= nil and self:HostsRaid()
@@ -1148,7 +1270,10 @@ function CA:OnMessage(text, channel, sender)
     if word == "C" then
         self:OnComing(field, sender)
     elseif word == "J" then
-        self:Receive(sender, field == "f" or self:IsGuildMate(sender), where)
+        -- (Counted and named like one who said "On my way".)
+        if field == "h" then self:OnComing("h", sender) end
+        if field == "h" and self:HelpersWait() then return end
+        self:Receive(sender, field == "f" or field == "h" or self:IsGuildMate(sender), where, field == "h")
     elseif sync.IsValidWhisperTarget and sync:IsValidWhisperTarget(field) then
         -- (A member's word, so our click, but in a raid we opened to these players.)
         if not (open and self:TakePassedOn(field, site, sender)) then self:Offer(field, label) end
@@ -1219,7 +1344,7 @@ function CA:OnLink(action, id)
     if action == "i" then
         local row = self.offers and self.offers[tonumber(id) or 0]
         if not row or GetTime() - row.at >= self.CALL_SEC then Tell(L.CALL_ENDED) return false end
-        self.guests[row.key], self.guestSeen[row.key] = nil, nil
+        self.guests[row.key], self.guestSeen[row.key], self.helpers[row.key] = nil, nil, nil
         self:SaveGuests()
         -- (Asked again later, he is a new line.)
         row.done = self:Invite(row.name, true)
@@ -1228,15 +1353,28 @@ function CA:OnLink(action, id)
     return false
 end
 
--- The game's Key Bindings window (Bindings.xml) and /ov horn, /ov coming, /ov join. Never the
--- faction horn: one slip would cost the whole faction its four hours.
+-- The game's Key Bindings window (Bindings.xml) and /ov horn, /ov coming, /ov join, /ov sos. Never the
+-- faction horn: one slip would cost the whole faction its four hours. A call for help on screen is
+-- answered before a horn.
 function CA:OnKey(what)
+    local HC = Overlord.HelpCall
+    -- (The call whose window is on screen, else the last one, a horn or a call for help; the
+    -- window goes with the answer.)
+    local call = nil
+    if what == "coming" or what == "join" then
+        local shown = HC and HC.card and HC.card.row
+        if shown and self:CallIsLive(shown) and not (what == "coming" and shown.comingSent) then call = shown
+        else call = self:LatestCall(what == "coming", true) end
+    end
+    local open = call and HC and HC.card and HC.card.row == call
     if what == "horn" then
         if Overlord.Button and Overlord.Button.OnGuildCallClick then Overlord.Button:OnGuildCallClick() end
     elseif what == "coming" then
-        self:Coming(self:LatestCall(true))
+        if self:Coming(call) and open then HC:HideCard() end
     elseif what == "join" then
-        self:Join(self:LatestCall())
+        if self:Join(call) and open then HC:HideCard() end
+    elseif what == "help" then
+        if HC then HC:Call() end
     end
 end
 
@@ -1289,6 +1427,7 @@ function CA:Initialize()
     BINDING_NAME_OVERLORD_GUILD_HORN = L.CALL_KEY_HORN
     BINDING_NAME_OVERLORD_CALL_COMING = L.CALL_KEY_COMING
     BINDING_NAME_OVERLORD_CALL_JOIN = L.CALL_KEY_JOIN
+    BINDING_NAME_OVERLORD_CALL_HELP = L.CALL_KEY_HELP
 end
 
 CA:Initialize()

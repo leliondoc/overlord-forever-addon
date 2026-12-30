@@ -1,19 +1,15 @@
-2.11.0
+2.12.0
 
-**Overlord Forever 2.11.0**
+**Overlord Forever 2.12.0**
 
-- **Tools panel.** A new panel on the left of the main one gathers everything that helps players and guilds: Call to arms, Answer the call, Command, PvP Groups, War Room, Your battles and Layers, then your options (lend my layer, open my raid, Nemesis alerts, corner widget). Its cross folds it away. Tools button of the main panel, or /ov tools.
-- **Your battles.** A fourth panel sums up your last ten open-world battles: place, time, your honorable kills, killing blows and deaths, the allies and guilds Overlord heard there, the enemies you met and the points taken. It opens by itself beside the Tools when there is room; its cross folds it away for good. Also /ov battles.
-- **Call to arms.** After your call, the row tells how many players are on the way, their names under the mouse. A right-click invites them; when the group is full, Overlord offers to make it a raid.
-- **War Room.** Its row in the Tools shows the captures under way against your faction and the time left.
-- **Command.** Its row names the General, or says why the button is grey.
-- **Recent activity.** Click a row to open that front, or the map of that zone.
-- **Your own marked enemies.** Target an enemy player, then right-click Nemesis alerts in the Tools (or /ov mark): a mark on the nameplate, and a chat line when that player is near. Up to 20 for each character.
-- **Planned PvP groups.** Publish a group that starts up to about three hours later. Players sign up in advance, get a reminder ten minutes before, and are invited at the start.
-- **Join a layer.** When an ally answers your click on Join, Overlord accepts the invitation for you, and a message on screen reminds you of the game's refresh button. New option "Open my raid to layer requests" (off by default): a raid leader or assistant lets allies who want his layer in without a click.
-- The Layers window now explains how to reach a layer, how to lend yours and how to open your raid.
+- **One front per day (trial).** For one or two weeks, a single war front is open each day, the same for everybody. The other fronts are closed: no captures, no sieges, no victories there. The front changes every day at the hour of your region's weekly reset; a capture not finished by then is lost. Guild Keeps, the outposts outside the fronts, Gurubashi Arena and your kills everywhere go on as before.
+- **Front of the day.** Next Objective names it, with the time left in the last hour. The front menu and the War Room show which fronts are closed; the maps draw the open one only. A window explains the trial once.
+- **Kill bar.** Under the domination bar, a second bar counts the honorable kills of both factions on the front of the day, since it opened.
+- **Who took it.** The tooltip of a front point, in the panel and on the world map, names the guild that captured it. So does the chat line of a capture.
+- **Join any active zone.** In Recent activity, every fight of 10+ honorable kills has a Join button; the Layers window lists up to four of them. It asks an ally heard fighting there for an invitation. When nobody can be asked, the button is grey and says why.
+- **Call for help.** New row in the Tools (also a key binding, or /ov sos). Overlord users of your faction in the same zone see your name, your position and how many enemies are in sight, and answer with Join or On my way. One call every five minutes. "Help alerts" in the Tools or the options turns them off.
 - The tutorial is updated.
 
 New files: restart the game completely, a /reload is not enough.
 
-Update required: everybody needs 2.11.0 to see planned groups before they start.
+Update required: everybody needs 2.12.0. Older versions no longer share front captures with it.

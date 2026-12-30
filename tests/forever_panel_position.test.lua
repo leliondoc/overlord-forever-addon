@@ -56,7 +56,7 @@ setmetatable(methods, { __index = function(_, key)
 end })
 UIParent = widget(nil)
 UIParent.width, UIParent.height, UIParent.scale = 1920, 1080, 0.8
-C_Timer = { After = noop }
+C_Timer = { After = noop, NewTicker = function() return { Cancel = noop } end }
 hooksecurefunc, GameTooltip_Hide = noop, noop
 local function close(a, b) assert(math.abs(a - b) < 0.00001, tostring(a) .. " != " .. tostring(b)) end
 local function loadSession(db, cachedPoint)

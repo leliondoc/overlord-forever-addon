@@ -101,7 +101,7 @@ local TERMINAL, ALERT, ROUTINE = 3, 2, 1
 local FIXED_LEVEL = { C = TERMINAL, TV = TERMINAL, GE = TERMINAL, GX = TERMINAL,
     GD = TERMINAL, FC = ALERT, ZD = ALERT }
 -- Our own only: nobody relays a presence or a keep claim.
-local OWN_LEVEL = { NH = ROUTINE, OC = TERMINAL, GW = ROUTINE }
+local OWN_LEVEL = { NH = ROUTINE, OC = TERMINAL, GW = ROUTINE, CH = ROUTINE }
 -- 2.5.1: a guild rampage relayed to us (a chain contact's whisper, a Battle.net friend's) is said
 -- too, by a few of its holders (isSpeaker), once per guild (CoverKey: one rampage per guild and
 -- side). Only its author's guild heard it so far: everybody else had it from the chain's random
@@ -493,6 +493,9 @@ function lane:CoverKey(p)
         local gka = addon.GuildKillAlert
         local key = gka and gka.ChainCoverKey and gka:ChainCoverKey(payload)
         return key, key and self.GW_COVER_SEC or nil
+    elseif kind == "CH" then
+        -- (A call for help does not say whose it is: two callers side by side are two calls.)
+        return "CH|" .. tostring(p.path and p.path[1] or ""):lower() .. "|" .. payload, self.COVER_SEC
     end
     return kind .. "|" .. payload, self.COVER_SEC
 end

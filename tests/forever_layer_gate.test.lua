@@ -458,6 +458,175 @@ local call = bob.CA:PlaceCall(PLACE, "Gor Mash", true)
 bob.CA:Join(call)
 assert(#bob.printed == 1 and next(call.asked) == nil, "refused whispers: " .. #bob.printed .. " lines")
 
+-- 14b. 2.12.0: Join from Recent activity. Allies are kept for every place, battle or not; nothing is sent.
+do
+    local function ally(i) return "Al" .. string.char(97 + math.floor(i / 26)) .. string.char(97 + i % 26) .. " Rider" end
+    local function kill(c, name, ref, fed) c.Gate:NoteKill(name, "Alliance", ref or "stromgarde", fed) end
+    reset()
+    bob, wes = newClient("Bob Rider"), newClient("Wes Watcher")
+    bob.here, bob.O.InActiveFront = "#1453", false
+    assert(bob.CA:FightState("arathi") == "none")
+    bob.Gate:NoteKill("Foe Man", "Horde", "stromgarde")
+    assert(not next(bob.Gate.fighters), "an enemy is kept as somebody to ask")
+    kill(bob, "Wes Watcher")
+    local state, n = bob.CA:FightState("arathi")
+    assert(state == "ready" and n == 1 and #log == 0 and not next(bob.Gate.fights), "an ally heard there: " .. tostring(state))
+    -- (He fights there with ten kills and no big battle: he invites by himself, the guest leaves once moved.)
+    wes.here = "arathi"
+    kill(wes, "Wes Watcher")
+    assert(bob.CA:JoinFight("arathi") == true); advance(1)
+    assert(whispers(bob, "^J:b:arathi$") == 1 and wes.invites[1] == "Bob Rider", "nobody invited")
+    local f = bob.Gate.follow.names["wes watcher"]
+    assert(f.leave == true and f.place == "b.arathi", "the guest would stay, or watches the wrong place")
+    assert(said(bob, bob.O.L.GATE_FIGHT_TRAVEL), "from afar, nothing says he must go there")
+    -- (Asked: a second click sends nothing.)
+    assert(bob.CA:FightState("arathi") == "asking")
+    advance(2); assert(not bob.CA:JoinFight("arathi")); advance(1)
+    assert(whispers(bob, "^J") == 1, "asked twice")
+    -- (At the place: no such line.)
+    reset()
+    bob = newClient("Bob Rider"); bob.here = "arathi"
+    kill(bob, "Wes Watcher"); bob.CA:JoinFight("arathi")
+    assert(#bob.printed == 1 and not said(bob, bob.O.L.GATE_FIGHT_TRAVEL))
+    -- Bounded: 20 names a place, 24 places, the oldest out; a known name is one row, its own table.
+    reset()
+    bob = newClient("Bob Rider")
+    for i = 1, 30 do now = now + 1 kill(bob, ally(i)) end
+    local list = bob.Gate.fighters.arathi
+    assert(#list == bob.Gate.FIGHTERS_MAX and list[1].name == ally(30) and list[#list].name == ally(11), "names kept: " .. #list)
+    local row = list[5]
+    kill(bob, row.name)
+    assert(list[1] == row and #list == bob.Gate.FIGHTERS_MAX and list[2].name == ally(30), "the same name twice")
+    for i = 1, 40 do now = now + 1 kill(bob, ally(1), "#" .. (2000 + i)) end
+    local places = 0
+    for _ in pairs(bob.Gate.fighters) do places = places + 1 end
+    assert(places == bob.Gate.FIGHTER_KEYS_MAX and not bob.Gate.fighters.arathi and bob.Gate.fighters["#2040"], "places kept: " .. places)
+    advance(400)
+    assert(not next(bob.Gate.fighters) and #timers == 0, "allies of long ago are kept, or a timer runs for nothing")
+    -- 150 s without a word: nobody to ask any more.
+    kill(bob, "Wes Watcher"); now = now + 149
+    assert(bob.CA:FightState("arathi") == "ready"); now = now + 2
+    assert(bob.CA:FightState("arathi") == "none")
+    assert(select(2, bob.CA:FightState("arathi")) == 0, "a grey button says that allies are there, and nobody was asked")
+    -- Layers: the only ally is on ours; then one of another layer is known; one without a mark is not asked.
+    reset()
+    bob = newClient("Bob Rider"); bob.mark = 482137
+    local shard = bob.O.Shard
+    shard.saidMarks, shard.knownShardSaidAt = {}, {}
+    local function says(name, mark) shard.saidMarks[name], shard.knownShardSaidAt[name] = mark, now end
+    kill(bob, "Wes Watcher"); says("Wes Watcher", 482137)
+    assert(bob.CA:FightState("arathi") == "ours" and not bob.CA:JoinFight("arathi") and #log == 0, "Join towards our own layer")
+    kill(bob, "Cat Rider")
+    assert(bob.CA:FightState("arathi") == "ours", "an ally whose layer nobody knows was offered instead of ours")
+    kill(bob, "Dan Rider"); says("Dan Rider", 999)
+    assert(bob.CA:FightState("arathi") == "ready" and bob.CA:JoinFight("arathi")); advance(1)
+    assert(#log == 1 and log[1].target == "Dan Rider", "asked " .. tostring(log[1] and log[1].target))
+    -- Everybody does not ask the same one: those heard live a moment ago share the clicks; one known by
+    -- the ranking feed only is the last resort. Through the click itself.
+    local first, SPREAD = {}, 200
+    for _ = 1, SPREAD do
+        reset()
+        bob = newClient("Bob Rider")
+        for i = 1, 8 do kill(bob, ally(i)) end
+        kill(bob, "Fed Rider", nil, true)
+        bob.CA:JoinFight("arathi")
+        first[log[1].target] = (first[log[1].target] or 0) + 1
+    end
+    assert(not first["Fed Rider"], "an ally of the feed was asked before those who fight now")
+    for i = 1, 8 do assert((first[ally(i)] or 0) >= 5, ally(i) .. " asked first " .. tostring(first[ally(i)]) .. " times in " .. SPREAD) end
+    reset()
+    bob = newClient("Bob Rider"); kill(bob, "Fed Rider", nil, true); bob.CA:JoinFight("arathi")
+    assert(log[1].target == "Fed Rider", "the only ally known is not asked")
+    -- (From afar all the names come from the ranking: shared too. One heard live keeps that.)
+    first = {}
+    for _ = 1, SPREAD do
+        reset()
+        bob = newClient("Bob Rider")
+        for i = 1, 8 do kill(bob, ally(i), nil, true) end
+        bob.CA:JoinFight("arathi")
+        first[log[1].target] = (first[log[1].target] or 0) + 1
+    end
+    for i = 1, 8 do assert((first[ally(i)] or 0) >= 5, "from the ranking, " .. ally(i) .. " asked first " .. tostring(first[ally(i)])) end
+    reset()
+    bob = newClient("Bob Rider"); kill(bob, "Cat Rider"); now = now + 20; kill(bob, "Cat Rider", nil, true)
+    assert(not bob.Gate.fighters.arathi[1].fed and bob.Gate.fighters.arathi[1].at == now - 20, "the ranking covered a kill just heard")
+    assert(#bob.Gate:HeardIn("1", 5) == 0)
+    kill(bob, "Dan Rider", "#1453"); kill(bob, "Eve Rider", "#1453", true)
+    assert(table.concat(bob.Gate:HeardIn("1453", 5), ",") == "Dan Rider")
+    -- A guild on a rampage: its member is asked, whoever else is on our own layer.
+    reset()
+    bob = newClient("Bob Rider"); bob.mark = 482137
+    bob.O.Shard.saidMarks, bob.O.Shard.knownShardSaidAt = { ["Cat Rider"] = 482137 }, { ["Cat Rider"] = now }
+    bob.O.Leaderboard.playerInfo = { ["Dan Rider"] = { guild = "Rampagers" }, ["Cat Rider"] = { guild = "Others" } }
+    kill(bob, "Dan Rider"); kill(bob, "Cat Rider")
+    local who, ours = bob.Gate:FighterFor("arathi", nil, "Rampagers")
+    assert(who and who.name == "Dan Rider" and not ours, "a rampage cannot be joined")
+    who, ours = bob.Gate:FighterFor("arathi")
+    assert(who == nil and ours and ours.name == "Cat Rider")
+    -- (Nobody of that guild was heard: an ally of our layer there says nothing of the guild's.)
+    kill(bob, "Eve Rider")
+    who, ours = bob.Gate:FighterFor("arathi", nil, "Nobody Heard")
+    assert(who and who.name ~= "Cat Rider" and not ours, "a rampage loses its Join because of an ally of ours")
+    -- In a group, whoever invited: the search is over, no second request leaves by itself.
+    reset()
+    bob, wes = newClient("Bob Rider"), newClient("Wes Watcher")
+    kill(bob, "Wes Watcher"); bob.CA:JoinFight("arathi"); advance(30)
+    assert(bob.CA.wish, "fixture: no search")
+    group(wes, bob); gameEvent(bob, "GROUP_JOINED"); advance(1)
+    assert(bob.CA.wish == nil and bob.CA.ask == nil, "the search outlives the group")
+    bob.group = { size = 0, members = {}, units = {} }
+    local asked = whispers(bob, "^J")
+    kill(bob, "Dan Rider"); advance(3)
+    assert(whispers(bob, "^J") == asked, "somebody else asked without a click")
+    -- Moved by a Join: no button there until the game moves us again, or two or three minutes later.
+    reset()
+    bob, wes = newClient("Bob Rider"), newClient("Wes Watcher")
+    bob.here = "arathi"; kill(bob, "Wes Watcher")
+    group(wes, bob)
+    local follow = { joined = now, moved = now, names = {}, host = { key = "wes watcher", name = "Wes Watcher", place = "b.arathi", leave = true } }
+    bob.Gate.follow = follow; bob.Gate.Host = function() return follow.host end
+    assert(bob.Gate:LeaveHost(follow, bob.O.L.GATE_DONE)); bob.Gate.follow = nil
+    assert(bob.left == 1 and bob.CA:FightState("arathi") == "here", "on his layer, Join is offered again: " .. tostring(bob.CA:FightState("arathi")))
+    bob.Gate:Moved()
+    assert(bob.CA:FightState("arathi") == "ready")
+    -- In a group: said, nobody asked. In an instance: nothing at all. Fighting there ourselves: no button.
+    reset()
+    bob, wes = newClient("Bob Rider"), newClient("Wes Watcher")
+    kill(bob, "Cat Rider"); group(bob, wes)
+    assert(bob.CA:FightState("arathi") == "grouped")
+    bob.CA:JoinFight("arathi")
+    assert(#log == 0 and last(bob):find(bob.O.L.CALL_GROUPED, 1, true))
+    bob.inInstance = true
+    assert(bob.CA:FightState("arathi") == nil and not bob.CA:JoinFight("arathi"))
+    bob.O.InstanceSuspended = true
+    bob.Gate.fighters = {}; kill(bob, "Dan Rider")
+    assert(not next(bob.Gate.fighters), "kept in an instance")
+    reset()
+    bob = newClient("Bob Rider"); bob.here = "arathi"
+    kill(bob, "Cat Rider"); kill(bob, "Bob Rider")
+    now = now + 89; assert(bob.CA:FightState("arathi") == "here")
+    now = now + 2; assert(bob.CA:FightState("arathi") == "ready", "one kill of ours a minute and a half ago still hides the button")
+    -- Out of the fronts: the same. A key nobody could name: nothing.
+    reset()
+    bob = newClient("Bob Rider"); kill(bob, "Cat Rider", "#1453")
+    assert(bob.CA:FightState("#1453") == "ready" and bob.CA:JoinFight("#1453")); advance(1)
+    assert(whispers(bob, "^J:b:#1453$") == 1)
+    kill(bob, "Cat Rider", "#999")
+    now = now + 5
+    assert(not bob.CA:JoinFight("#999"), "asked for a place without a name")
+    -- Everybody known was asked and nobody came: grey for two minutes, then again.
+    reset()
+    bob = newClient("Bob Rider"); kill(bob, "Cat Rider"); bob.CA:JoinFight("arathi"); advance(30)
+    assert(whispers(bob, "^J") == 1 and bob.CA:FightState("arathi") == "asking", "the search ended with the first silence")
+    -- A search still on, and the ally heard is on our own layer: said once, the search over.
+    bob.mark = 482137
+    bob.O.Shard.saidMarks, bob.O.Shard.knownShardSaidAt = { ["Dan Rider"] = 482137 }, { ["Dan Rider"] = now }
+    local lines = #bob.printed
+    kill(bob, "Dan Rider"); kill(bob, "Dan Rider")
+    assert(bob.CA.wish == nil and #bob.printed == lines + 1 and last(bob):find(bob.O.L.GATE_FIGHT_OURS, 1, true), "found on our own layer: " .. last(bob))
+    assert(read("GuildKillAlert.lua"):find("NoteKill, gate, playerName, info.faction, zoneRef, true)", 1, true), "the kills of the feed are not heard")
+end
+
 -- 15. The capture failed: its line leaves the list soon after, and nobody offers himself for it.
 reset()
 bob = newClient("Bob Rider")

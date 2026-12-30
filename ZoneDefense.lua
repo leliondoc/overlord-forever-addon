@@ -358,6 +358,7 @@ function Defense:OnReport(payload, sender, channel)
     local zone = zoneOf(zoneId)
     if not zone or not holdsOn(zone) then return false end
     local sync, mine, now = Overlord.Sync, Overlord.PlayerFaction, GetTime()
+    if sync and sync.IsPointClosedToday and sync:IsPointClosedToday(zoneId) then return false end
     if Overlord.FrontLayoutOf and Overlord:FrontLayoutOf(zoneId) and mark ~= sync:GetFrontMark(zoneId) then return false end
     local saidAt = math.min(now, sync and sync.WordSaidAt and tonumber(sync:WordSaidAt(channel)) or now)
     if now - saidAt > self.TTL then

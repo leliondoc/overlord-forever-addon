@@ -8,4 +8,7 @@
   <Binding name="OVERLORD_CALL_JOIN" category="Overlord">
     if Overlord and Overlord.CallAnswer then Overlord.CallAnswer:OnKey("join") end
   </Binding>
+  <Binding name="OVERLORD_CALL_HELP" category="Overlord">
+    if Overlord and Overlord.CallAnswer then Overlord.CallAnswer:OnKey("help") end
+  </Binding>
 </Bindings>

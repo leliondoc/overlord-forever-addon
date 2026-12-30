@@ -884,6 +884,40 @@ function Overlord.Sync:FrontMarkRefuses(zoneId, mark)
     return true
 end
 
+-- One front per day (Fronts.ONE_FRONT_PER_DAY). A lasting fact about a front (capture, victory)
+-- is judged by its own date, so every client gives the same answer whenever it hears it; what
+-- only passes (an assault under way, a defence report) must also be about the front open now.
+-- owner: for a point said held (a capital given back to its own side keeps the date of the week's
+-- start: that end of an assault passes any day, as in the maps).
+function Overlord.Sync:DayRefusesFact(zoneId, rawTs, ts, owner)
+    local fronts = Overlord.Fronts
+    if owner and fronts and fronts.IsEntryOpen and fronts:IsEntryOpen(zoneId, owner, rawTs) == true
+        and fronts:IsEntryOpen(zoneId, owner, ts) == true then return false end
+    if not fronts or not fronts.IsRemoteFactOpen or not fronts.GetZone then return false end
+    local front = select(2, fronts:GetZone(zoneId))
+    return front ~= nil and not fronts:IsRemoteFactOpen(front.id, rawTs, ts)
+end
+function Overlord.Sync:IsPointClosedToday(zoneId)
+    local fronts = Overlord.Fronts
+    if not fronts or not fronts.IsFrontClosed or not fronts.GetZone then return false end
+    local front = select(2, fronts:GetZone(zoneId))
+    return front ~= nil and fronts:IsFrontClosed(front.id)
+end
+
+-- A victory (TV) names its front with the mark of that front, "arathi~x7k2": a version with
+-- other rules knows no front of that name and drops it. Read back: the front, or nil.
+function Overlord.Sync:VictoryFrontField(frontId)
+    local front = frontId and Overlord.Fronts and Overlord.Fronts:GetFront(frontId)
+    local first = front and front.zones and front.zones[1]
+    local mark = first and self:GetFrontMark(first.id)
+    return mark and (frontId .. "~" .. mark) or ""
+end
+function Overlord.Sync:TakeVictoryFront(field)
+    local frontId = type(field) == "string" and field:match("^([%w_]+)~%w%w%w%w$")
+    if not frontId or self:VictoryFrontField(frontId) ~= field then return nil end
+    return frontId
+end
+
 -- 2.0.8: where our channel lands. The game never saves it (chat-cache.txt keeps server
 -- channels only): every login joins it again, and a join takes the lowest free number.
 -- Joined before the server channels, it took their numbers: they slid, the game saved the
@@ -1261,6 +1295,10 @@ function Overlord.Sync:OnReceiveFactionCall(payload, sender)
     elseif facCode == "H" then senderFaction = "Horde" end
     if not senderFaction or senderFaction ~= Overlord.PlayerFaction then return end
     if Overlord.InstanceSuspended then return end
+    -- A call for a front closed today (an older version, a late copy) must not use up the
+    -- faction's own.
+    if frontId and frontId ~= "" and Overlord.Fronts and Overlord.Fronts.IsFrontClosed
+        and Overlord.Fronts:IsFrontClosed(frontId) then return end
     local myName = self.GetPlayerFullName and self:GetPlayerFullName()
     if myName and sender:lower() == myName:lower() then return end
 
@@ -2805,11 +2843,11 @@ end
 -- lignes par type sur cinq secondes laisse une marge superieure au debit legitime
 -- (~42) tout en coupant les rafales avant les allocations et mutations suivantes.
 -- Les snapshots territoriaux (OP/LO/LOC/ZA/ZS...) gardent leurs propres bornes.
-local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true }
+local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true, CH = true }
 -- K : un proprietaire honnete emet son total au plus toutes les 30 s (trois copies
 -- directes au plus) ; 8 par 5 s coupe un flood de totaux sans toucher au legitime.
--- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still. LW (who sees an enemy capturer): one per place and 90 s.
-local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8, LW = 8 }
+-- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still. LW (who sees an enemy capturer): one per place and 90 s. CH (a call for help): one per caller and 5 min.
+local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8, LW = 8, CH = 4 }
 local senderBurstWindow = {}      -- sender -> { counts = { K=.. }, windowStart }
 local senderBurstQuarantine = {}  -- sender -> msgType -> expiration (GetTime)
 local BURST_WINDOW = 5

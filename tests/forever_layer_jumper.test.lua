@@ -20,6 +20,7 @@ local function widget(kind)
     function w:Show() self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end
     function w:Hide() self.shown = false; if self.scripts.OnHide then self.scripts.OnHide(self) end end
     function w:IsShown() return self.shown end
+    function w:SetShown(v) if v then self:Show() else self:Hide() end end
     function w:SetScript(name, fn) self.scripts[name] = fn end
     function w:CreateFontString() local s = widget("text"); local list = rawget(self, "strings") or {}; self.strings = list; list[#list + 1] = s; return s end
     function w:CreateTexture() return widget("texture") end
@@ -110,7 +111,48 @@ do
     assert(window.height == before and not one.join:IsShown() and not one.text:IsShown() and window.listNone:IsShown(), "a capture that is over stays listed")
     one.join.scripts.OnClick(one.join)
     assert(#joined == 1, "a row that is gone still asks")
-    Overlord.LayerGate, Overlord.CallAnswer = nil, nil
+    -- 2.12.0: "Battles right now", ten honorable kills at least, four lines at most, seven in all with the
+    -- captures; no line moves under the mouse, but its button still says where the request stands.
+    local states, moments, hovered = {}, {}, false
+    Overlord.UI = { CreateJoinButton = function() local b = widget("Button") return b end,
+        SetJoinButton = function(b, state, key, place, count) b.state, b.key, b.place, b.count = state, key, place, count b.shown = state ~= nil end,
+        IsMouseOnJoin = function() return hovered end,
+        RefreshJoinButtons = function(list) for _, r in ipairs(list) do if r.join.key then r.join.state = states[r.join.key] end end end }
+    Overlord.CallAnswer.FightState = function(_, key) return states[key], 3 end
+    Overlord.Popups = { FrontActivityValueColor = function() return 1, 0.5, 0.15 end,
+        FormatFrontActivityText = function(_, _, kills) return kills .. "+ HK" end }
+    Overlord.FrontActivity = { GetActivityRows = function() return moments end }
+    Overlord.LayerGate.JOIN_MIN = 10
+    local function moment(key, kills, state) moments[#moments + 1] = { frontId = key, label = "In " .. key, active = true, kills = kills, ageSeconds = 5 } states[key] = state end
+    LJ:RefreshUI()
+    assert(window.fightNone:IsShown() and #window.fights == 0 and window.height == before, "lines made for no battle")
+    moment("a", 9, "ready")
+    LJ:RefreshUI()
+    assert(#window.fights == 0, "nine honorable kills are a battle")
+    moment("b", 10, "ready")
+    LJ:RefreshUI()
+    local fight = window.fights[1]
+    assert(#window.fights == 1 and not window.fightNone:IsShown() and fight.text.text:find("10+ HK", 1, true) and fight.text.text:find("In b", 1, true)
+        and fight.text.text:find("3+", 1, true) and fight.join.state == "ready" and fight.join.key == "b", "the battle's line: " .. tostring(fight.text.text))
+    for _, key in ipairs({ "c", "d", "e", "f" }) do moment(key, 30, "none") end
+    rows = {}
+    for i = 1, 7 do rows[i] = { place = "z.p" .. i, label = "Point " .. i, name = "Bad Guy", faction = "Horde", enemy = true } end
+    LJ:RefreshUI()
+    local shownRows = 0
+    for _, r in ipairs(window.rows) do if r.text:IsShown() then shownRows = shownRows + 1 end end
+    assert(window.fightCount == 4 and shownRows == 3, "lines: " .. shownRows .. " captures, " .. window.fightCount .. " battles")
+    hovered = true
+    table.remove(moments, 2)
+    states.b = "asking"
+    LJ:RefreshUI()
+    assert(window.fights[1].join.key == "b" and window.fights[1].join.state == "asking" and window.fightCount == 4, "a line moved under the mouse, or its button says nothing")
+    hovered = false
+    LJ:RefreshUI()
+    assert(window.fights[1].join.key == "c", "the list stays still once the mouse is gone")
+    moments, rows = {}, {}
+    LJ:RefreshUI()
+    assert(window.height == before and window.fightNone:IsShown() and not window.fights[1].text:IsShown() and rawget(window.fights[1].join, "state") == nil, "a battle that is over stays listed")
+    Overlord.LayerGate, Overlord.CallAnswer, Overlord.UI, Overlord.Popups, Overlord.FrontActivity = nil, nil, nil, nil, nil
 end
 LJ:HandleCommand({ "layer", "help", "on" })
 assert(not LJ:IsShown(), "/ov layer did not close the window")
@@ -126,6 +168,35 @@ LJ:Show()
 assert(LJ:IsShown(), "fixture: the window did not open again")
 LJ:OnInstanceSuspend()
 assert(not LJ:IsShown(), "the window stayed open in an instance")
+-- 2.12.0: it opens with room for its longest lists: whole on a small screen, where it always was on a large one.
+do
+    local f, points = LJ.frame, nil
+    f.moved = false
+    function f:GetHeight() return self.height end
+    function f:GetScale() return self.scale or 1 end
+    function f:SetScale(v) self.scale = v end
+    function f:SetPoint(...) points = { ... } end
+    local function top(high)
+        UIParent.GetHeight = function() return high end
+        LJ:OnInstanceSuspend()
+        f.scale = 1
+        LJ:Show()
+        return -points[5], (f.height + 5 * 24) * f.scale
+    end
+    local real, h = Overlord.UI, nil
+    local at = top(4000)
+    assert(at == 120 and f.scale == 1, "moved on a large screen: " .. at)
+    at, h = top(f.height + 5 * 24 + 100)
+    assert(at == 88 and f.scale == 1, "its longest lists leave a small screen: " .. at)
+    at, h = top(300)
+    assert(f.scale < 1 and h <= 300 - 24 + 0.01, "taller than the screen")
+    f.moved = true
+    local before = points
+    top(300)
+    assert(points == before, "taken back from where the player put it")
+    f.moved, UIParent.GetHeight = false, nil
+    LJ:OnInstanceSuspend()
+end
 LJ:OnInstanceResume()
 
 -- 4. The window asks nobody by itself, and the old layer link stays gone.

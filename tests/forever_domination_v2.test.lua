@@ -43,6 +43,8 @@ end
 Overlord.Fronts.activeFrontId = nil
 Overlord.Fronts.GetFront = function(_, id) return Overlord.Fronts.Registry[id] end
 Overlord.Fronts.GetCurrentFront = function() return nil end
+-- 2.12.0: a TV names its front with the mark of its rules, "f1~m0rk".
+sync.VictoryFrontField = function(_, id) return id .. "~m0rk" end
 -- Truce bookkeeping the TV receiver leans on (the victory record is the local proof).
 Overlord.Zones.SetVictoryCooldown = function(_, frontId, faction, ts)
     OverlordDB.frontVictories[frontId] = { faction = faction, timestamp = ts }
@@ -105,7 +107,7 @@ local function receive(to, fromName, kind, payload)
         -- Each client has its own "already announced" state; the harness shares one process.
         sync:ResetVictoryFlag()
         local _, ts, _, _, fid = strsplit(":", payload)
-        capitals[fid .. "-capital"] = { capturedTime = tonumber(ts) }
+        capitals[fid:match("^[^~]+") .. "-capital"] = { capturedTime = tonumber(ts) }
         sync:OnReceiveTotalVictory(payload, fromName, "BETA")
     end
 end
@@ -151,7 +153,7 @@ local function victory(c, frontId, faction, ts)
     assert(Overlord:TryGrantVictoryDominationBonus(frontId, faction, ts, true) == true,
         "Local victory was not journaled")
     local vb = assert(sync:BuildVictoryBonusPayloadForVictory(frontId, faction, ts), "No VB for the local victory")
-    local tv = faction .. ":" .. ts .. ":0:0:" .. frontId
+    local tv = faction .. ":" .. ts .. ":0:0:" .. sync:VictoryFrontField(frontId)
     -- BroadcastTotalVictory fan-out: TV precedes VB on every route; duplicate copies per route.
     emit("TV", tv); emit("VB", vb); emit("TV", tv); emit("VB", vb)
 end
@@ -191,13 +193,13 @@ do
     assert(bar(H1) == 51, "A VB without any victory proof moved the bar")
     -- (the proof-less VB stays queued: it is not counted until its TV shows up)
     local tsTv = S - 201
-    receive(H1, "Alliance Two", "TV", "Alliance:" .. tsTv .. ":0:0:f3") -- TV whose VB was lost
+    receive(H1, "Alliance Two", "TV", "Alliance:" .. tsTv .. ":0:0:f3~m0rk") -- TV whose VB was lost
     assert(bar(H1) == 52, "A validated TV alone did not journal its victory")
     local lateVb = assert(sync:BuildVictoryBonusPayload({ { frontId = "f3", faction = "Alliance", victoryTs = tsTv,
         rangeMaxTs = tsTv, bonusSeconds = 50, totalAtApply = 2500, campaignEpoch = campaign } }, campaign, "global"))
     receive(H1, "Alliance Two", "VB", lateVb) -- the late VB merges on the same victory
     assert(bar(H1) == 52, "The late VB counted the TV's victory twice")
-    receive(H1, "Alliance Two", "TV", "Alliance:" .. ts .. ":0:0:f4") -- now the pending VB has its proof
+    receive(H1, "Alliance Two", "TV", "Alliance:" .. ts .. ":0:0:f4~m0rk") -- now the pending VB has its proof
     assert(bar(H1) == 53, "The queued VB did not apply once its TV arrived")
     -- Undo for the rest of the scenario: H1 forgets this victory and re-learns the real history.
     H1.db.dominationVictoryEvents = { byPool = {} }
@@ -234,7 +236,7 @@ do
     local ts = S - 40
     local oldVb = string.format("%d:global:A,f3,%d,%d,180000,9000000", campaign, ts, ts)
     for _, c in ipairs(everyone) do
-        receive(c, "Old Client", "TV", "Alliance:" .. ts .. ":0:0:f3")
+        receive(c, "Old Client", "TV", "Alliance:" .. ts .. ":0:0:f3~m0rk")
         receive(c, "Old Client", "VB", oldVb)
     end
     sameBar(everyone, 52, "old client's TV+VB (huge totalAtApply)")
@@ -389,11 +391,11 @@ do
     local repainted = false
     local savedForce = Overlord.Zones.ForceSyncFrontToWinner
     Overlord.Zones.ForceSyncFrontToWinner = function() repainted = true end
-    receive(fresh, "Alliance Two", "TV", "Alliance:" .. (campaign - 60) .. ":0:0:f2")
+    receive(fresh, "Alliance Two", "TV", "Alliance:" .. (campaign - 60) .. ":0:0:f2~m0rk")
     assert(not repainted and fresh.db.frontVictories.f2 == nil,
         "A previous-week total victory was applied after the weekly reset")
     sameBar({ fresh }, 50, "previous-week TV after the reset")
-    receive(fresh, "Alliance Two", "TV", "Alliance:" .. (campaign + 30) .. ":0:0:f2")
+    receive(fresh, "Alliance Two", "TV", "Alliance:" .. (campaign + 30) .. ":0:0:f2~m0rk")
     assert(fresh.db.frontVictories.f2 ~= nil, "A current-week total victory was refused")
     Overlord.Zones.ForceSyncFrontToWinner = savedForce
     Overlord.GetCurrentCampaignStartTs, server = savedStart, savedServer
@@ -419,7 +421,7 @@ do
     assert(sent > 0 and #queue == sent, "No victory offered to the opposite-faction friend")
     for _, row in ipairs(queue) do
         assert(row.type == "VB", "Unexpected packet kind " .. tostring(row.type))
-        local events = row.data:match("^%d+:[^:]+:(.*)$")
+        local events = row.data:match("^%d+:[^:]+:~d%d+|(.*)$")
         for part in events:gmatch("[^|]+") do
             assert(part:sub(1, 2) == "A,", "A Horde victory was sent to a Horde friend: " .. part)
         end

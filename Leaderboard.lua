@@ -5496,6 +5496,63 @@ function Overlord.Leaderboard:EnsureOutpostCapturerLedger()
     end
     return true
 end
+-- One front per day, once per change of its rules (Fronts DAY_TOKEN): the saved captures of the
+-- fronts' outposts dated on a day their front was closed go, in every world. Later ones are
+-- refused at the door (RecordOutpostCapture). Waits for the region's week to be known.
+local outpostNewestSiteTenant
+function Overlord.Leaderboard:PurgeClosedDayOutposts()
+    local fronts = Overlord.Fronts
+    if not OverlordDB or not fronts or not fronts.IsFactDateOpen then return false end
+    if OverlordDB.outpostDayToken == fronts.DAY_TOKEN
+        or (fronts.ONE_FRONT_PER_DAY and not fronts:GetDayTurn()) then return false end
+    local function closed(siteKey, ts)
+        local site = Overlord.OutpostSites and Overlord.OutpostSites[siteKey]
+        return site ~= nil and site.frontId ~= nil and fronts:IsFactDateOpen(site.frontId, ts) == false
+    end
+    local changed, vacated = false, {}
+    local function purgeWorld(world)
+        if type(world) ~= "table" then return end
+        for siteKey, row in pairs(type(world.outpostTenants) == "table" and world.outpostTenants or {}) do
+            if type(row) == "table" and closed(siteKey, row.claimedAt) then
+                if world == OverlordDB then vacated[siteKey] = resolveOutpostLbPoolTag(row.pool) end
+                world.outpostTenants[siteKey], changed = nil, true
+            end
+        end
+        for rowKey, row in pairs(type(world.outpostCaptureCounts) == "table" and world.outpostCaptureCounts or {}) do
+            local cut = false
+            for at in pairs(type(row) == "table" and type(row.events) == "table" and row.events or {}) do
+                if closed(row.siteKey, at) then row.events[at], changed, cut = nil, true, true end
+            end
+            if cut then
+                local n, last, who = 0, 0, nil
+                for at, name in pairs(row.events) do
+                    local t = math.floor(tonumber(at) or 0)
+                    n = n + 1
+                    if t > last then last, who = t, name end
+                end
+                row.count, row.lastTs, row.lastCapturer = n, last, who
+            end
+            if type(row) == "table" and type(row.events) == "table" and next(row.events) == nil then
+                world.outpostCaptureCounts[rowKey] = nil
+            end
+        end
+    end
+    purgeWorld(OverlordDB)
+    for _, world in pairs(type(OverlordDB.worldsByPool) == "table" and OverlordDB.worldsByPool or {}) do
+        purgeWorld(world)
+    end
+    OverlordDB.outpostDayToken = fronts.DAY_TOKEN
+    if changed then
+        self:ResetOutpostLedgerCounters()
+        -- (The site goes back to the last guild that took it on an open day.)
+        for siteKey, pool in pairs(vacated) do
+            OverlordDB.outpostTenants[siteKey] = outpostNewestSiteTenant(self, siteKey, pool)
+        end
+        self:RequestOutpostLedgerRebuild()
+        self:MarkDirty()
+    end
+    return changed
+end
 function Overlord.Leaderboard:GetOutpostTenantsTable()
     if not OverlordDB then return {} end
     ensureOutpostLeaderboardTables(self)
@@ -5621,7 +5678,7 @@ end
 
 -- (2.8.3) The site's tenant from the ledger alone: the newest event of its rows (ties as in
 -- applyOutpostTenant). Used when the take that made the tenant lost a signature. Rare path.
-local function outpostNewestSiteTenant(lb, siteKey, poolTag)
+function outpostNewestSiteTenant(lb, siteKey, poolTag)
     local best, bestTs, bestTie = nil, 0, nil
     local keys, counts = outpostSiteRowKeys(lb, siteKey)
     for i = 1, #keys do
@@ -5893,6 +5950,9 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
     if poolTag == "" or not outpostLbPoolMatchesCurrent(poolTag) then return false, false end
     local campaignStart = self:GetCurrentCampaignStart()
     if not self:IsTimestampInCurrentCampaign(captureTs, campaignStart) then return false, false end
+    local daySite = Overlord.OutpostSites and Overlord.OutpostSites[siteKey]
+    if daySite and daySite.frontId and Overlord.Fronts and Overlord.Fronts.IsFactDateOpen
+        and Overlord.Fronts:IsFactDateOpen(daySite.frontId, captureTs) == false then return false, false end
     ensureOutpostLeaderboardTables(self)
     local guildKey = guild:lower()
     local rowKey = outpostCaptureRowKey(siteKey, guildKey, poolTag)
@@ -6107,6 +6167,7 @@ function Overlord.Leaderboard:EnsureOutpostLedgerPrepared(requireCurrent)
     if not OverlordDB then return "blocked" end
     ensureOutpostLeaderboardTables(self)
     self:EnsureOutpostCapturerLedger()
+    self:PurgeClosedDayOutposts()
     local source = OverlordDB.outpostCaptureCounts
     if self._outpostLedgerSource ~= source then
         self._outpostLedgerDirty = true

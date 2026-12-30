@@ -374,7 +374,17 @@ function SB:OnReceive(kind, payload, sender, channel)
 end
 
 -- What is left of this minute's answers, nil when they are spent. paged: for a paged board.
-function SB:Budget(now, paged)
+-- own: a board counted apart (board.budget bytes a minute), so that it takes nothing from the others.
+function SB:Budget(now, paged, own)
+    if own then
+        self.ownBudgets = self.ownBudgets or {}
+        local apart = self.ownBudgets[own.id]
+        if not apart or now - apart.at >= 60 then
+            apart = { at = now, n = 0, bytes = 0 }
+            self.ownBudgets[own.id] = apart
+        end
+        return apart.n < self.ANSWERS_PER_MIN and apart.bytes < own.budget and apart or nil
+    end
     local budget = self.budget
     if not budget or now - budget.at >= 60 then
         budget = { at = now, n = 0, bytes = 0 }
@@ -396,7 +406,7 @@ function SB:OnExchangeAsk(board, pool, text, sender)
     local key = board.id .. "|" .. asker
     local last = self.served[key]
     if last and now - last.at < self.ANSWER_PER_ASKER_SEC then return self:Refused("ask-asker") end
-    local budget = self:Budget(now)
+    local budget = self:Budget(now, nil, board.budget and board)
     if not budget then return self:Refused("ask-budget") end
     self.served[key] = { at = now }
     local reply = board.answer(text, asker)

@@ -351,6 +351,7 @@ math.random = realRandom
 
 -- ===== (4) TV needs the capital's capture
 local capitals, victories, capitalCaptured = {}, {}, false
+s.VictoryFrontField = function(_, id) return id .. "~f1f1" end -- 2.12.0: the front with its mark
 Overlord.Fronts.GetFront = function(_, id) return id == "f1" and { id = "f1", zones = {} } or nil end
 Overlord.Fronts.GetCurrentFront = function() return nil end
 Overlord.Fronts.GetEnemyCapitalId = function(_, _, frontId) return frontId .. "-capital" end
@@ -363,7 +364,7 @@ Overlord.L.VICTORY_FACTION_ALLIANCE, Overlord.L.VICTORY_FACTION_HORDE = "Allianc
 OverlordDB.frontVictories = OverlordDB.frontVictories or {}
 local vts = time() - 60
 local pendingBefore = #timers
-s:OnReceiveTotalVictory("Horde:" .. vts .. ":0:0:f1", "Far Peer", "BETA")
+s:OnReceiveTotalVictory("Horde:" .. vts .. ":0:0:f1~f1f1", "Far Peer", "BETA")
 assert(victories.f1 == nil, "a TV without local proof was applied")
 assert(#timers == pendingBefore + 1, "a TV without proof was dropped instead of deferred")
 -- The capital's capture arrives (relayed C): the retry applies the TV.
@@ -374,7 +375,7 @@ assert(victories.f1 and victories.f1.faction == "Horde", "deferred TV was not ap
 -- A forged TV (no capital capture ever) expires without effect.
 capitalCaptured = false
 local forgedTs = vts + 100
-s:OnReceiveTotalVictory("Alliance:" .. forgedTs .. ":0:0:f1", "Forger", "BETA")
+s:OnReceiveTotalVictory("Alliance:" .. forgedTs .. ":0:0:f1~f1f1", "Forger", "BETA")
 advance(1200)
 assert(victories.f1.faction == "Horde" and victories.f1.timestamp == vts, "a TV without proof repainted the front")
 

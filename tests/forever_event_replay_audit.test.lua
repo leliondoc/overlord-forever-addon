@@ -8,6 +8,7 @@ local campaign = OverlordDB.lastResetTimestamp
 local frontId = "loch_modan"
 Overlord.Fronts.Registry = Overlord.Fronts.Registry or {}
 Overlord.Fronts.Registry[frontId] = { zones = { a = {}, b = {} } }
+Overlord.Sync.VictoryFrontField = function(_, id) return id .. "~m0rk" end -- 2.12.0: the front with its mark
 net.peers["bridge tester"] = {
     name = "Bridge Tester", at = GetTime(), via = "Bridge Tester", hops = 0,
 }
