@@ -274,25 +274,36 @@ assert(#("BF:" .. string.rep("z", 11) .. "-9999999" .. ":18:18:" .. string.rep("
 -- only move together with the map layout "~y" (Relay LocalMapLayout: MAP_LAYOUT_SALT
 -- or the zone ids), in the same change, never alone (FRONT_RULES included).
 sync._frontMarks = {}
-local GOLDEN = { arathi = "6f7p", ashenvale = "xi4b", durotar = "u15r", elwynn = "w9up",
-    hillsbrad = "6kdm", loch_modan = "ro3u", redridge = "zorv",
-    -- 2.9.0: Arathi and Tanaris redrawn (layoutRev 2), Riverglades (ninth
-    -- front); the six others are unchanged, so their live captures still cross between
-    -- versions. "~y" moved in the same change (tkwc -> wnup).
-    tanaris = "crgq", riverglades = "bvhu" }
+-- 2.12.0: a front also says the rules of the day (Fronts DAY_TOKEN, ten per rule set in its
+-- layoutRev): one front open per day (1), or every front open (2). Whatever the switch says when
+-- this test runs, the marks of both rule sets are checked.
+local GOLDEN = {
+    [1] = { layout = "o5xx", arathi = "h4cv", ashenvale = "cui4", durotar = "wohw", elwynn = "fhxl",
+        hillsbrad = "mkzw", loch_modan = "5bhs", redridge = "ipys", tanaris = "dnwq", riverglades = "9h0p" },
+    [2] = { layout = "o666", arathi = "h4ds", ashenvale = "cuj1", durotar = "woit", elwynn = "fhyi",
+        hillsbrad = "ml0t", loch_modan = "5bip", redridge = "ipzp", tanaris = "dnxn", riverglades = "9h1m" },
+}
 assert(sync.FRONT_RULES == 1, "FRONT_RULES moved: every front mark moves, and \"~y\" must move with it")
-local frontCount = 0
-for id, front in pairs(Overlord.Fronts.Registry) do
-    frontCount = frontCount + 1
-    assert(GOLDEN[id], "new front " .. tostring(id) .. ": add its mark here, together with a \"~y\" change")
-    local m = sync:GetFrontMark(front.zones[1].id)
-    assert(m == GOLDEN[id], "the mark of " .. id .. " moved (" .. tostring(m) .. "): live captures would be cut "
-        .. "between versions; move \"~y\" in the same change and update both golden values")
-end
-assert(frontCount == 9, "a front left the registry: update the golden marks with \"~y\"")
 assert(loadfile("SyncRelay.lua"))()
-assert(Overlord.Relay and Overlord.Relay.LocalMapLayout and Overlord.Relay.LocalMapLayout() == "wnup",
-    "the map layout \"~y\" moved (" .. tostring(Overlord.Relay.LocalMapLayout()) .. "): update the golden front marks in the same change")
+local realRevs = {}
+for id, front in pairs(Overlord.Fronts.Registry) do realRevs[id] = front.layoutRev end
+for token, golden in ipairs(GOLDEN) do
+    sync._frontMarks, Overlord.Relay.mapLayout = {}, nil
+    local frontCount = 0
+    for id, front in pairs(Overlord.Fronts.Registry) do
+        frontCount = frontCount + 1
+        front.layoutRev = realRevs[id] % 10 + 10 * token
+        assert(golden[id], "new front " .. tostring(id) .. ": add its marks here, together with a \"~y\" change")
+        local m = sync:GetFrontMark(front.zones[1].id)
+        assert(m == golden[id], "the mark of " .. id .. " moved (" .. tostring(m) .. "): live captures would be cut "
+            .. "between versions; move \"~y\" in the same change and update both golden values")
+    end
+    assert(frontCount == 9, "a front left the registry: update the golden marks with \"~y\"")
+    assert(Overlord.Relay.LocalMapLayout() == golden.layout,
+        "the map layout \"~y\" moved (" .. tostring(Overlord.Relay.LocalMapLayout()) .. "): update the golden front marks in the same change")
+end
+for id, front in pairs(Overlord.Fronts.Registry) do front.layoutRev = realRevs[id] end
+sync._frontMarks, Overlord.Relay.mapLayout = {}, nil
 
 -- 2.3.0: no table built for every ZS received (each copy, refused ones included, reached the
 -- status test through a fresh set of the four statuses).

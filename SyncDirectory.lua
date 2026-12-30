@@ -918,6 +918,10 @@ dir.FK_RESERVE, dir.FK_PER_MIN, dir.FK_FAN = 20, 4, 5
 -- every GW_COVER_SEC, those we pass on GW_PER_MIN a minute (their own count, not the fights'),
 -- the fights' fan and reserve.
 dir.GW_PER_MIN, dir.GW_COVER_SEC = 2, 600
+-- A call for help (HelpCall CH): the rampages' fan. The caller's own leaves above FORWARD_RESERVE, one
+-- every five minutes; those we pass on, CH_PER_MIN a minute above SIGHT_RESERVE, so that no kill
+-- total waits for somebody else's call.
+dir.CH_PER_MIN, dir.CH_PER_GATEWAY = 4, 2
 -- 2.5.0: the Commander's position (General GP, sent every 20 s while it moves, 40 s otherwise) is
 -- passed along once per GP_COVER_SEC and Commander, whichever of its positions comes first after
 -- that: about one a minute, enough to keep its icon on every map (General.ENTRY_STALE_CHAIN_SEC).
@@ -1036,6 +1040,7 @@ local function chainShape(p)
         local gka = addon.GuildKillAlert
         return gka and gka.ChainCoverKey and gka:ChainCoverKey(payload) and "fact" or nil
     end
+    if kind == "CH" then return addon.HelpCall and addon.HelpCall:Valid(payload) and "fact" or nil end
     if kind == "K" then return #p.path == 1 and "rank" or nil end
     -- Gurubashi Arena capture (Arena.lua AC): last of all (the bucket's spare, ARENA_PER_MIN).
     if kind == "AC" or kind == "BC" or kind == "LW" then
@@ -1423,6 +1428,12 @@ end
 -- name of its path): the contacts to whisper it to, or nil.
 -- When deferCommit is true, returns (targets, plan) without mutating chain tokens/cover/stats
 -- until dir:CommitChain(plan) is called on actual relay queue admission.
+-- A call for help of ours can leave by whisper now (HelpCall Road): a few of them past the reserve
+-- its own share stops at.
+function dir:HelpMayWhisper()
+    takeTokens(0, 1)
+    return self.chain.tokens >= self.FORWARD_RESERVE + 3
+end
 function dir:ChainTargets(p, fragmentCount, deferCommit)
     local net = addon.Relay
     if not net or p.target ~= "*" or p.groupOnly or type(p.path) ~= "table" or #p.path < 1 or #p.path > 4
@@ -1612,7 +1623,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
             return nil
         end
         if shape == "news" and net:IsOutdatedMapPeer(author)
-            and not (heardOn == "WHISPER" and not net:HeardPresenceOf(author)) then
+            and not (heardOn == "WHISPER" and not net:HeardPresenceOf(author)
+                and not net:IsOutdatedMapPeer(gateway)) then
             stats.chainUnvouched = stats.chainUnvouched + 1
             return nil
         end
@@ -1641,7 +1653,10 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
                 keep("intake", gatewayKey, intake)
             end
         end
-        if minuteFull or (intake and intake.count >= self.PER_GATEWAY) then
+        -- (Calls for help: CH_PER_GATEWAY a minute from one neighbour, so that he cannot take the
+        -- minute's share of everybody's.)
+        if minuteFull or (intake and (intake.count >= self.PER_GATEWAY
+            or (p.kind == "CH" and (intake.help or 0) >= self.CH_PER_GATEWAY))) then
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
@@ -1664,6 +1679,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         -- (2.5.1: nor for a rampage relayed to us: the lane may give it up too, and its guild mates
         -- had it from our fan in 2.5.0.)
         and not (p.kind == "GW" and #p.path > 1)
+        -- (Nor for a call for help: the lane says it last, and may drop it.)
+        and p.kind ~= "CH"
     local view, leaves = {}, {}
     local contacts = self:ChainContacts(net)
     local lowers, names, known = contacts.lowers, contacts.names, contacts.known
@@ -1690,6 +1707,9 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     end
     if shape == "release" and start and start.targets then
         pinned(start.targets)
+    elseif p.kind == "CH" and own and addon.LayerGate then
+        -- Our call for help: the contacts heard killing in that zone first.
+        pinned(addon.LayerGate:HeardIn(p.payload:match("^1:[AH]:(%d+):"), self.FK_FAN))
     elseif shape == "rank" and own then
         local collectors = self:RampageCollectors()
         if collectors then
@@ -1733,7 +1753,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     local wanted = math.min(shape == "rank" and self.RANK_FAN or self:FanFor(level), #view + #forced)
     wanted = math.max(0, math.min(wanted - #forced, #view))
     local rampage = p.kind == "GW"
-    local fight = p.kind == "FK" or rampage or arena
+    local help = p.kind == "CH"
+    local fight = p.kind == "FK" or rampage or arena or help
     if fight then wanted = math.max(0, math.min(wanted, self.FK_FAN - #forced)) end
     -- Leaves after the contacts, never for our own first-hand total (its settle rotation, SettleNext,
     -- reaches leaves too: a K is credited from its owner only, whoever receives it).
@@ -1759,7 +1780,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     end
     local granted
     local sight = p.kind == "LW"
-    local minuteKey = rampage and "gwMinute" or (sight and "lwMinute") or (arena and "acMinute") or "fkMinute"
+    local minuteKey = rampage and "gwMinute" or (help and "chMinute") or (sight and "lwMinute") or (arena and "acMinute") or "fkMinute"
     if fight then
         local fk = chain[minuteKey]
         if not fk or at - fk.at >= 60 then
@@ -1769,7 +1790,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         -- (The minute cap is for the fights we pass on: our own front's fight always leaves,
         -- paced by Recent activity itself; before, a busy evening's forwards silenced it.)
         if not own and not sight
-            and fk.count >= (rampage and self.GW_PER_MIN or (arena and self.ARENA_PER_MIN) or self.FK_PER_MIN) then
+            and fk.count >= (rampage and self.GW_PER_MIN or (help and self.CH_PER_MIN) or (arena and self.ARENA_PER_MIN) or self.FK_PER_MIN) then
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
@@ -1784,7 +1805,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
             return nil
         end
     end
-    local reserve = (not arena and (fight or beat) and self.FK_RESERVE)
+    local reserve = help and (own and self.FORWARD_RESERVE or self.SIGHT_RESERVE)
+        or (not arena and (fight or beat) and self.FK_RESERVE)
         or (not own and self.FORWARD_RESERVE) or nil
     local total = #forced + wanted + leafCount
     local frags = math.max(1, tonumber(fragmentCount) or 1)
@@ -1911,6 +1933,7 @@ function dir:CommitChain(plan)
     if plan.pendingIntake then
         chain.minute.count = chain.minute.count + 1
         plan.pendingIntake.count = plan.pendingIntake.count + 1
+        if p.kind == "CH" then plan.pendingIntake.help = (plan.pendingIntake.help or 0) + 1 end
     end
     if plan.fromForced > 0 and shape == "rank" then stats.chainRampage = stats.chainRampage + plan.fromForced end
     if shape == "rank" then

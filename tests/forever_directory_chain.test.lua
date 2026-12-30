@@ -182,6 +182,7 @@ end
 lane.PeerCount = function() return 1 end
 advance(60)
 outdated["News Author"] = nil
+outdated[contacts[5]] = false -- (2.12.0: and that contact is known up to date)
 assert(dir:ChainTargets(news("elwynn_one", now, { "News Author", "Guild Mate", me }, "GUILD"), 1) == nil
     and stats.chainUnvouched == 1, "map news of an unknown author passed on from the guild")
 assert(dir:ChainTargets(news("elwynn_two", now, { "News Author", contacts[5], me }, "WHISPER"), 1),
@@ -189,6 +190,15 @@ assert(dir:ChainTargets(news("elwynn_two", now, { "News Author", contacts[5], me
 outdated["Old Author"] = true
 assert(dir:ChainTargets(news("elwynn_three", now, { "Old Author", contacts[5], me }, "WHISPER"), 1) == nil,
     "map news of an author known out of date")
+outdated[contacts[5]] = true
+assert(dir:ChainTargets(news("elwynn_six", now, { "News Author", contacts[5], me }, "WHISPER"), 1) == nil,
+    "map news through a contact known out of date")
+outdated[contacts[5]] = false
+-- (Two players side by side call for help in the same second: two calls.)
+local first = lane:CoverKey(packet("CH", "1:A:1417:54:32:1:0:-", { "Ann Caller", me }, "WHISPER"))
+assert(first ~= lane:CoverKey(packet("CH", "1:A:1417:54:32:1:0:-", { "Bob Caller", me }, "WHISPER"))
+    and first == lane:CoverKey(packet("CH", "1:A:1417:54:32:1:0:-", { "Ann Caller", "Someone Else", me }, "WHISPER")),
+    "the second caller passes for a repeat of the first")
 outdated["Known Author"] = false
 assert(dir:ChainTargets(news("elwynn_four", now, { "Known Author", "Guild Mate", me }, "GUILD"), 1),
     "map news of an author known up to date")
@@ -441,6 +451,59 @@ do
     assert(dir.chain.tokens == dir.CHAIN_BURST and dir.chain.arenaCover["LW|sight21"] == nil, "a lost witness line kept its tokens")
     advance(61)
     Overlord.LayerGate = savedGate
+end
+-- 2.12.0: a call for help (HelpCall CH): four of others passed on a minute, two from one neighbour, above our kill total's need,
+-- with a minute of their own; the caller's own leaves above the captures' reserve. A payload no
+-- client would read is not passed on.
+do
+    local savedHelp = Overlord.HelpCall
+    Overlord.HelpCall = { Valid = function(_, payload) return payload:find("^1:") and {} or nil end }
+    local function ch(i, path) return dir:ChainTargets(packet("CH", "1:A:1417:54:32:" .. i .. ":0:j", path, path and "WHISPER"), 1) end
+    advance(61)
+    local passed = 0
+    for i = 1, 6 do
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        if ch(i, { contacts[20 + i], me }) then passed = passed + 1 end
+    end
+    assert(passed == dir.CH_PER_MIN and passed == 4, "calls for help passed on in a minute: " .. passed)
+    for i = 1, 6 do
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        if dir:ChainTargets(packet("FK", "1:elwynn:30:" .. (60 + i), { contacts[20 + i], me }, "WHISPER"), 1) then passed = passed + 1 end
+    end
+    assert(passed == dir.CH_PER_MIN + dir.FK_PER_MIN, "calls for help took the fights' minute: " .. passed)
+    advance(61)
+    -- (One neighbour cannot take the share of the others.)
+    passed = 0
+    for i = 1, 6 do
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        if ch(20 + i, { contacts[21], me }) then passed = passed + 1 end
+    end
+    assert(passed == dir.CH_PER_GATEWAY and passed == 2, "calls of one neighbour passed on: " .. passed)
+    dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+    assert(ch(30, { contacts[22], me }), "one neighbour silenced the others")
+    -- (Our own: the contacts heard killing there first, and never announced when nothing can leave.)
+    local gate, near = Overlord.LayerGate, contacts[24]
+    Overlord.LayerGate = { HeardIn = function(_, map) assert(map == "1417") return { near, "Nobody Known" } end }
+    for i = 1, 20 do
+        advance(31)
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        local to = ch(40 + i % 40 - (i % 40 > 39 and 40 or 0))
+        assert(to and to[1] == near, "an ally heard in that zone was left to luck")
+    end
+    Overlord.LayerGate = gate
+    dir.chain.tokens, dir.chain.at = dir.FORWARD_RESERVE + 2, clock
+    assert(not dir:HelpMayWhisper())
+    dir.chain.tokens, dir.chain.at = dir.FORWARD_RESERVE + 3, clock
+    assert(dir:HelpMayWhisper())
+    advance(61)
+    dir.chain.tokens, dir.chain.at = dir.SIGHT_RESERVE, clock
+    assert(ch(10, { contacts[21], me }) == nil, "somebody else's call spent the kills' reserve")
+    local told = ch(11)
+    assert(told and #told >= 1 and #told <= dir.FK_FAN + dir.LEAF_FANS, "our own call waits: " .. tostring(told and #told))
+    dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+    assert(dir:ChainTargets(packet("CH", "nonsense"), 1) == nil, "an unreadable call was passed on")
+    advance(61)
+    Overlord.HelpCall = savedHelp
 end
 -- 2.8.2: Gurubashi Arena captures (AC) ride the chain (before, none did: without the channel a
 -- capture reached Battle.net friends only), last of all: only the bucket's spare (never a token the others could use), one

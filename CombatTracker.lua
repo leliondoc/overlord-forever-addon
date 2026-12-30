@@ -1087,6 +1087,9 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
         Overlord.Leaderboard:UpdateLocalPlayerGuild()
     end
 
+    -- 2.12.0: our count on the front of the day, before the total that carries it leaves. (Never a
+    -- counter catching up: nobody knows where those kills were made.)
+    if Overlord.KillBar and not catchUp then pcall(Overlord.KillBar.NoteOwn, Overlord.KillBar, count) end
     local currentZone = Overlord.Zones and Overlord.Zones:GetCurrentPlayerZone()
     if Overlord.Sync and Overlord.Sync.BroadcastKill then
         Overlord.Sync:BroadcastKill(currentZone and currentZone.id or "", totalKills, true)

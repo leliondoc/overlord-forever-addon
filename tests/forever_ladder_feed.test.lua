@@ -761,4 +761,36 @@ do
     -- A source counts for less long than the fed rounds take to come back to it twice.
     assert(feedOf(A).LIVE_SEC > feedOf(A).KEEP_SEC * 2 and feedOf(A).SUB_TTL > feedOf(A).KEEP_SEC * 3)
 end
+-- 2.12.0: the count of the day rides behind a short row, toward those who read it, known total or not.
+do
+    local E, F, G = client("Erin Bar", "2.12.0"), client("Finn Bar", "2.12.0"), client("Gale Older", "2.11.0")
+    for _, e in ipairs({ E, F, G }) do
+        e.took = {}
+        e.Overlord.KillBar = {
+            TokenFor = function(_, name, faction, total) return name == names[5] and faction == "Alliance" and "0abc" or nil end,
+            TakeToken = function(_, token, name, faction, total) e.took[#e.took + 1] = token .. name .. faction .. total return true end,
+            Split = function(place) return place end,
+        }
+        for i = 1, 120 do
+            e.Overlord.Leaderboard.kills[names[i]], e.Overlord.Leaderboard.playerInfo[names[i]] = i, info()
+        end
+    end
+    for _, e in ipairs({ E, F, G }) do e.Overlord.Relay:Broadcast("NH", e.Overlord.Version) end
+    advance(10)
+    pull(F, E); pull(G, E); advance(15)
+    mark = now
+    E.Overlord.Leaderboard:SetPlayerKills(names[5], 5000, true)
+    E.Overlord.Leaderboard:SetPlayerKills(names[6], 6000, true)
+    advance(60)
+    assert(F.Overlord.Leaderboard.kills[names[5]] == 5000 and F.Overlord.Leaderboard.kills[names[6]] == 6000, "a total was lost with the count of the day")
+    assert(F.took[1] == "0abc" .. names[5] .. "Alliance5000", "the count of the day did not arrive: " .. tostring(F.took[1]))
+    assert(G.Overlord.Leaderboard.kills[names[5]] == 5000 and not G.took[1], "a client that does not read it was sent the count, or lost the total")
+    -- (The total known already: the count is read all the same.)
+    F.took = {}
+    F.Overlord.Sync._leaderboardPageStats.feedKnown = 0
+    E.Overlord.Leaderboard:SetPlayerKills(names[5], 5001, true)
+    F.Overlord.Leaderboard:SetPlayerKills(names[5], 5001, true)
+    advance(60)
+    assert(F.took[1] == "0abc" .. names[5] .. "Alliance5001", "a known total hides the count of the day")
+end
 print("Ladder feed: subscription by pull, rows by name and total, newcomers whole, second hand, nothing believed from a peer we did not ask, old peers untouched, budget OK")

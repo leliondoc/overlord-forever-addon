@@ -36,7 +36,7 @@ function Overlord.Zones:IsZoneAttackable(zone, onTruce)
     local fronts, front = Overlord.Fronts, nil
     if fronts and fronts.GetZone then front = select(2, fronts:GetZone(zone.id)) end
     local ids = front and front.prereqs and front.prereqs[pf] and front.prereqs[pf][zone.id]
-    if not ids then return false end
+    if not ids or (fronts.IsFrontClosed and fronts:IsFrontClosed(front.id)) then return false end
     for _, id in ipairs(ids) do
         local held = fronts:GetZone(id)
         if not held or held.owner ~= pf or held.status == "in_progress" or held._loginSyncUnconfirmed then
@@ -988,6 +988,7 @@ function Overlord.Zones:ClearFrontVictories()
     OverlordDB.lastVictoryFaction = nil
     OverlordDB.lastVictoryFrontId = nil
     OverlordDB.frontTruceResetEpoch = {}
+    OverlordDB.pointHolders = {}
     OverlordDB.frontCapitalImmuneFrom = nil -- 1.7: no capital protection any more
     if Overlord.Sync and Overlord.Sync.ClearTruceReleaseState then
         Overlord.Sync:ClearTruceReleaseState()
@@ -1025,10 +1026,16 @@ function Overlord.Zones:ForceSyncFrontToWinner(frontId, winningFaction, timestam
                 Overlord.CaptureLease:Complete(zone)
             end
             self:ClearCaptureFinalUnattestedState(zone)
+            -- (A point the winner held keeps the name of who took it, under the victory's date.)
+            local heldGuild, heldName
+            if zone.owner == winningFaction and zone.status ~= "in_progress" then
+                heldGuild, heldName = self:GetPointHolder(zone)
+            end
             zone.owner = winningFaction
             zone.status = "captured"
             zone.capturedTime = ts
             zone.updatedAt = ts
+            self:SetPointHolder(zone.id, winningFaction, ts, heldGuild, heldName, true)
             zone.isHolding = false
             zone.holdAuthorityLocal = nil
             zone.isContested = false
@@ -1060,8 +1067,10 @@ function Overlord.Zones:ForceSyncFrontToWinner(frontId, winningFaction, timestam
         local capitalId = Overlord.Fronts:GetEnemyCapitalId(winningFaction, frontId)
         local capital = capitalId and select(1, Overlord.Fronts:GetZone(capitalId, frontId))
         if capital and capital.owner == winningFaction then
+            local heldGuild, heldName = self:GetPointHolder(capital)
             capital.capturedTime = ts + CAPITAL_KEPT_STAMP_OFFSET
             capital.updatedAt = capital.capturedTime
+            self:SetPointHolder(capital.id, winningFaction, capital.capturedTime, heldGuild, heldName, true)
         end
     end
 
@@ -1183,6 +1192,61 @@ local function StableZoneView(zone)
     return base
 end
 function Overlord.Zones:GetStableZoneView(zone) return StableZoneView(zone) end
+
+-- ---------------------------------------------------------------------------
+-- 2.12.0: who took each point of a front: the capturer and his guild of that moment, shown in
+-- the tooltips of the point and in the capture's chat line. Told by the capture itself (C) and
+-- by the maps (ZA). Kept apart from the point and bound to its owner and capture date: once the
+-- point changes, the record no longer matches and says nothing, whatever path changed it.
+-- Shown only: no rule reads it, no map digest holds it, nobody asks for a missing one.
+-- ---------------------------------------------------------------------------
+local function HolderGuild(guild)
+    local sync, OP = Overlord.Sync, Overlord.Outpost
+    if type(guild) ~= "string" or guild == "" or not OP or not OP.SanitizeGuildName then return nil end
+    guild = OP:SanitizeGuildName(guild)
+    if guild == "" or not sync or not sync.IsValidGuildSyncToken or not sync:IsValidGuildSyncToken(guild) then return nil end
+    return guild
+end
+local function HolderName(name)
+    local sync = Overlord.Sync
+    if type(name) ~= "string" or name == "" or #name > 60 or name:find("[:|,=~%c]")
+        or not sync or not sync.IsValidPlayerName or not sync:IsValidPlayerName(name)
+        or (sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(name)) then return nil end
+    return name
+end
+
+-- sure: said by the capture itself; a map only fills what is missing.
+function Overlord.Zones:SetPointHolder(zoneId, owner, at, guild, name, sure)
+    at = math.floor(tonumber(at) or 0)
+    if not OverlordDB or not zoneId or at <= 0 or (owner ~= "Alliance" and owner ~= "Horde") then return end
+    guild, name = HolderGuild(guild), HolderName(name)
+    if not guild and not name then return end
+    if type(OverlordDB.pointHolders) ~= "table" then OverlordDB.pointHolders = {} end
+    local row = OverlordDB.pointHolders[zoneId]
+    if type(row) == "table" then
+        local rowAt = tonumber(row.at) or 0
+        if rowAt > at then return end
+        if rowAt == at and row.owner == owner and not sure then
+            -- (Two captures under one date, after a victory: never the name of one with the guild
+            -- of the other.)
+            if (not row.name or not name or row.name == name) and (not row.guild or not guild or row.guild == guild) then
+                row.guild, row.name = row.guild or guild, row.name or name
+            end
+            return
+        end
+    end
+    OverlordDB.pointHolders[zoneId] = { owner = owner, at = at, guild = guild, name = name }
+end
+
+-- The guild and the name of whoever took this point for the side that holds it (nil when unknown).
+function Overlord.Zones:GetPointHolder(zone)
+    local row = zone and OverlordDB and type(OverlordDB.pointHolders) == "table" and OverlordDB.pointHolders[zone.id]
+    if type(row) ~= "table" then return nil end
+    local view = StableZoneView(zone)
+    if not view or not view.owner or view.owner ~= row.owner
+        or math.floor(tonumber(view.capturedTime) or 0) ~= row.at then return nil end
+    return row.guild, row.name
+end
 
 -- Fin de treve (1.7) : rien ne revient. La capitale tombee reste au vainqueur jusqu'a ce
 -- que sa faction la reprenne. ZA transporte capturedTime : une zone gardee sous l'epoch
@@ -1688,6 +1752,8 @@ function Overlord.Zones:GetCurrentPlayerZone()
         if front.id ~= Overlord.Fronts.activeFrontId then
             return nil
         end
+        -- (The active front stays the one last visited: it may be closed today.)
+        if Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(front.id) then return nil end
         local frontMapID = Overlord.Fronts:GetMapID(front.id)
         if not frontMapID then return nil end
         mapID = frontMapID

@@ -613,7 +613,7 @@ function GKA:OnFedKill(playerName, totalKills, zoneRef, scoreEpoch)
     if delta > 0 and fa and fa.RecordKills then pcall(fa.RecordKills, fa, zoneRef, delta) end
     local gate, lb = Overlord.LayerGate, Overlord.Leaderboard
     local info = gate and delta > 0 and lb and lb.playerInfo and lb.playerInfo[playerName]
-    if info then pcall(gate.NoteKill, gate, playerName, info.faction, zoneRef) end
+    if info then pcall(gate.NoteKill, gate, playerName, info.faction, zoneRef, true) end
     local battle = Overlord.BattleReport
     if battle and info then pcall(battle.NoteHeard, battle, playerName, info.faction, info.guild, zoneRef, delta) end
 end

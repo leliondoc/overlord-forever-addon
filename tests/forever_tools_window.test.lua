@@ -543,7 +543,8 @@ assert(shownTiles() == 0 and b4.picture._shown and b4.picture._tex == "home")
 C_Map, battles = realMap, kept
 BRUI:Refresh()
 -- Any height: picture, lines, card and buttons share it, and nothing runs into the next.
-for _, high in ipairs({ 474, 485, 511, 572, 620, 900 }) do
+-- (2.12.0: eight tools and five choices need 507.)
+for _, high in ipairs({ 507, 511, 534, 572, 620, 900 }) do
     main._h = high
     UI:OnPanelLayoutChanged()
     local L4 = BRUI.LAYOUT
@@ -603,9 +604,60 @@ for _, name in ipairs({ "\208\175\209\129\208\181\208\189", "\229\184\140\229\17
     end
 end
 
+-- 9. 2.12.0: the call for help (HelpCall.lua): its row calls, tells who comes, then counts down while the
+-- flap is on screen; its choice under the marks.
+do
+    local called, left, own = 0, 0, nil
+    main._h = 560
+    UI:SetExpanded(true, true)
+    UI:SyncDock()
+    local shown = named.OverlordToolsFrame
+    Overlord.HelpCall = { Call = function() called = called + 1 end, Left = function() return left end, Facts = function() return "2 enemies, Westfall" end, HideCard = function() end }
+    Overlord.CallAnswer.OwnCall = function(_, kind) return kind == "h" and own or nil end
+    UI:Refresh()
+    click(shown.helpBtn)
+    assert(called == 1 and shown.helpBtn.line._text == L.TOOLS_HELP_DESC and shown.helpBtn.status._text == "", "the row does not call")
+    left, own = 252, { count = 1, names = { "Ann Rider" } }
+    UI:Refresh()
+    assert(shown.helpBtn.status._text == "4:12" and shown.helpBtn.line._text == L.CALL_COMING_ONE:format("Ann Rider"), "who comes: " .. tostring(shown.helpBtn.line._text))
+    own.count, own.names = 3, { "Ann Rider", "Bob Rider", "Cat Rider" }
+    UI:Refresh()
+    assert(shown.helpBtn.line._text == L.CALL_COMING_COUNT:format(3))
+    left, own = 0, nil
+    UI:Refresh()
+    assert(shown.helpBtn.status._text == "" and shown.helpRow ~= nil)
+end
+-- 10. 2.12.0: the Join button of a battle (UIShared.lua): one press, one battle; no look nor click left over
+-- from the state before.
+do
+    local asked, state = {}, "ready"
+    Overlord.CallAnswer.FightState = function() return state, 2 end
+    Overlord.CallAnswer.JoinFight = function(_, key) asked[#asked + 1] = key state = "asking" end
+    local list = { {}, {} }
+    for _, narrow in ipairs({ true, false }) do
+        local b = Overlord.UI.CreateJoinButton(widget(), 24, 18, narrow, list)
+        list[1].join = b
+        asked, state = {}, "ready"
+        Overlord.UI.SetJoinButton(b, "ready", "arathi", "Arathi", 2)
+        assert(b:IsShown())
+        b._s.OnMouseDown(b, "LeftButton") click(b)
+        assert(#asked == 1 and asked[1] == "arathi" and b.state == "asking" and b.label._text == "...", "the click: " .. #asked)
+        Overlord.UI.SetJoinButton(b, "ready", "arathi", "Arathi", 2)
+        b._s.OnMouseDown(b, "LeftButton")
+        Overlord.UI.SetJoinButton(b, "ready", "elwynn", "Elwynn", 2)
+        click(b)
+        assert(#asked == 1, "the row changed under the press, and another battle was asked for")
+        Overlord.UI.SetJoinButton(b, "here", "elwynn", "Elwynn", 2) assert(not b:IsShown())
+        Overlord.UI.SetJoinButton(b, "ours", "elwynn", "Elwynn", 2) assert(b:IsShown() == not narrow)
+        Overlord.UI.SetJoinButton(b, "none", "elwynn", "Elwynn", 0) assert(b:IsShown())
+        Overlord.UI.SetJoinButton(b, nil) assert(not b:IsShown())
+    end
+end
+
 local texts, guide = read("SideLocales.lua"), read("GuideLocales.lua")
 for _, key in ipairs({ "HELP_TOOLS", "TOOLS_BUTTON", "TOOLS_BUTTON_TOOLTIP", "TOOLS_COLLAPSE",
     "TOOLS_RAID", "TOOLS_HORN_DESC", "TOOLS_GENERAL_DESC", "TOOLS_GROUPS_DESC", "TOOLS_LAYERS_DESC", "TOOLS_WARROOM_DESC",
+    "TOOLS_HELP", "TOOLS_HELP_DESC", "TOOLS_HELP_TIP", "TOOLS_HELP_LIMIT",
     "TOOLS_SCREEN", "TOOLS_ANSWER", "TOOLS_ANSWER_LIVE", "TOOLS_ANSWER_TIP",
     "TOOLS_GROUPS_PLAN", "TOOLS_HORN_COMING", "TOOLS_HORN_INVITED", "TOOLS_HORN_INVITE_TIP", "TOOLS_WARROOM_ONE", "TOOLS_WARROOM_MANY",
     "TOOLS_LEFT", "TOOLS_GENERAL_HOLDER", "TOOLS_GENERAL_YOU", "TOOLS_GENERAL_LEADER", "TOOLS_GENERAL_FRONT", "FA_CLICK_ZONE",

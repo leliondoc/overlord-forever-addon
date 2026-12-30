@@ -708,6 +708,11 @@ function Overlord.OutpostControl:RevertCapture(siteKey, st, allowInstanceBroadca
 end
 
 function Overlord.OutpostControl:CompleteCapture(siteKey, st, site)
+    -- One front per day: a hold that ends at or after the turn is no capture (UpdateHoldTimer
+    -- reverts it). One clock reading, before the test, dates the claim.
+    local takenAt = ServerNow()
+    local fronts = Overlord.Fronts
+    if site and site.frontId and fronts and fronts.IsFrontClosed and fronts:IsFrontClosed(site.frontId) then return end
     -- Signed with this character: the state is account-wide and an alt may resume
     -- a hold started by another character of the account.
     local capturer = Overlord.Sync and Overlord.Sync.GetPlayerFullName
@@ -742,7 +747,7 @@ function Overlord.OutpostControl:CompleteCapture(siteKey, st, site)
         and not lb:IsOutpostCapturerPaced(capturer, ServerNow(), lb:GetOutpostSiteGap(siteKey)) then
         return
     end
-    if not OP:CompleteCapture(siteKey, guild, fac, nil, nil, nil, capturer) then return end
+    if not OP:CompleteCapture(siteKey, guild, fac, takenAt, nil, nil, capturer) then return end
     -- (2.8.3) A mate's signature of this take already kept by the ledger: the map names it.
     if OP.AlignHeldToLedgerTake then OP:AlignHeldToLedgerTake(siteKey) end
     if Overlord.PersonalFeats and Overlord.PersonalFeats.RecordSiteCapture then

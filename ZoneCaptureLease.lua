@@ -1970,13 +1970,13 @@ end
 function Lease:ExpireRemote(zone, reason)
     local remote = zone and zone._remoteCaptureLease
     if not remote or zone.holdAuthorityLocal then return false end
-    if reason == "timeout" or reason == "relayedRelease" then
+    if reason == "timeout" or reason == "relayedRelease" or reason == "dayClosed" then
         -- Arret faute de nouvelles (ou relache relayee, non authentifiee) : le
         -- capteur peut continuer, ses ticks plus recents et sa finale restent acceptes.
         PutSoftTombstone(zone.id, remote.originKey, remote.waveId, remote.lastRemoteTs)
         if Overlord.Sync and Overlord.Sync.NoteEnemyCaptureLeaseEnd then
             Overlord.Sync:NoteEnemyCaptureLeaseEnd(remote.owner,
-                reason == "timeout" and "expiredWithoutFinal" or "relayedRelease")
+                reason == "timeout" and "expiredWithoutFinal" or reason)
         end
     else
         PutTombstone(zone.id, remote.originKey, remote.waveId)

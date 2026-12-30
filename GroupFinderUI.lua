@@ -451,7 +451,7 @@ function GFUI:OpenTargetMenu(anchor)
                 for _, frontId in ipairs(fronts.Order) do
                     local front = fronts.Registry[frontId]
                     if front then
-                        local sub = root:CreateButton(FrontLabel(front))
+                        local sub = root:CreateButton(FrontLabel(front) .. (fronts.GetClosedTag and fronts:GetClosedTag(frontId) or ""))
                         sub:CreateButton(T("GF_TARGET_WHOLE_FRONT", "Whole front"), function()
                             GFUI:SetFormTarget("f", frontId)
                         end)
@@ -1267,7 +1267,8 @@ function GFUI:EnsureForm(gf)
         if fronts and fronts.ResolveFrontByMapID and C_Map and C_Map.GetBestMapForUnit then
             local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
             local front = ok and mapID and fronts:ResolveFrontByMapID(mapID) or nil
-            if front and gf:IsValidTarget("f", front.id) then form.kind, form.target = "f", front.id end
+            if front and not (fronts.IsFrontClosed and fronts:IsFrontClosed(front.id))
+                and gf:IsValidTarget("f", front.id) then form.kind, form.target = "f", front.id end
         end
     end
     self.form = form

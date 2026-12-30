@@ -78,7 +78,8 @@ end
 -- baseline at the campaign/reset epoch, never at this character's login time.
 local ash = Overlord.Fronts:GetFront("ashenvale")
 local capital = Overlord.Fronts:GetZone(ash.allianceCapitalId)
-OverlordDB.zones = { [capital.id] = { status = "locked", updatedAt = 0 } }
+OverlordDB.zones = { [capital.id] = { status = "locked", updatedAt = 0, layout = ash.layoutRev } }
+OverlordDB.frontLayouts = { ashenvale = ash.layoutRev }
 OverlordDB.frontTruceResetEpoch.ashenvale = epoch + 50
 Overlord:RestoreZoneState()
 assert(capital.owner == "Alliance" and capital.capturedTime == epoch + 50,

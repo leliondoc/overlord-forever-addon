@@ -1158,6 +1158,9 @@ local function CommandHandler(msg)
     elseif cmd == "horn" or cmd == "coming" or cmd == "join" then
         if Overlord.CallAnswer then Overlord.CallAnswer:OnKey(cmd) end
 
+    elseif cmd == "sos" then
+        if Overlord.HelpCall then Overlord.HelpCall:Call() end
+
     elseif cmd == "war" or cmd == "warroom" then
         if Overlord.WarRoom and Overlord.WarRoom.Toggle then Overlord.WarRoom:Toggle("warroom") end
 
@@ -1297,6 +1300,7 @@ local function CommandHandler(msg)
         if OverlordDB then
             OverlordDB.panelPos = nil
             OverlordDB.panelAnchor = nil
+            OverlordDB.helpAlertPos = nil
         end
         if Overlord.UI then
             Overlord.UI:ResetPosition()

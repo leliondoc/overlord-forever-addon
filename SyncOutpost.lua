@@ -964,6 +964,12 @@ function Overlord.Sync:AuthorizeOutpostClaim(siteKey, guild, faction, claimTs, c
     if not claimTs or claimTs ~= claimTs then return false, "stale" end
     claimTs = math.floor(claimTs)
     if claimTs <= 0 then return false, "stale" end
+    -- One front per day: a front's outpost only counts on its front's day.
+    local claimSite = OP.GetSite and OP:GetSite(siteKey)
+    if claimSite and claimSite.frontId and Overlord.Fronts and Overlord.Fronts.IsFactDateOpen
+        and Overlord.Fronts:IsFactDateOpen(claimSite.frontId, claimTs) ~= true then
+        return false, "closed-day"
+    end
     -- Captures of the release week were stated without their capturer: none of
     -- them can be re-announced (the saved rows were dropped on every client too).
     local lb = Overlord.Leaderboard
@@ -1267,6 +1273,10 @@ end
 local function OutpostAlertVisible(siteKey, ...)
     if not Overlord.ShouldShowPlaceAlert then return true end
     local OP = Overlord.Outpost
+    local ofFront = OP and OP.GetSite and OP:GetSite(siteKey)
+    ofFront = ofFront and ofFront.frontId
+    if ofFront and Overlord.Fronts and Overlord.Fronts.IsFrontClosed
+        and Overlord.Fronts:IsFrontClosed(ofFront) then return false end
     local own = OP and OP.GetLocalPlayerGuild and OP:GetLocalPlayerGuild() or ""
     local always = false
     if own ~= "" then
@@ -1864,6 +1874,11 @@ function Overlord.Sync:OnReceiveOutpostState(payload, sender, channel)
             and not self:IsStrategicSiteSenderTrusted(sender or "", remoteFac, channel, "OP", status) then
             return
         end
+        -- One front per day: no assault on the outpost of a closed front (its end always passes).
+        local ofFront = status == "in_progress" and Overlord.OutpostSites[siteKey].frontId
+        if ofFront and Overlord.Fronts and Overlord.Fronts.IsFrontClosed
+            and (Overlord.Fronts:IsFrontClosed(ofFront)
+                or not Overlord.Fronts:IsRemoteFactOpen(ofFront, tsStr, remoteTs)) then return end
         local relayPeerSource = self.IsKnownRelayPeer
             and self:IsKnownRelayPeer(sender or "") or false
         if relayPeerSource and not ownerSourceVerified and remoteTs <= 0 then

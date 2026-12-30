@@ -19,6 +19,21 @@ function Overlord.UI.TooltipPalette()
     return Overlord.UI_TT or { HL = { 1, 0.82, 0 }, BODY = { 1, 1, 1 }, MUTED = { 0.72, 0.72, 0.72 } }
 end
 
+-- 2.12.0: who took a point of a front, added to the tooltip being built. True when known.
+function Overlord.UI.AddPointHolderLines(zone)
+    local zones = Overlord.Zones
+    if not zones or not zones.GetPointHolder then return false end
+    local guild, name = zones:GetPointHolder(zone)
+    local L, body = Overlord.L, Overlord.UI.TooltipPalette().BODY
+    if guild then
+        GameTooltip:AddLine(string.format(L.LB_SITE_HELD_BY or "Held by %s", "<" .. guild .. ">"), body[1], body[2], body[3])
+    end
+    if name then
+        GameTooltip:AddLine(string.format(L.LB_OUTPOST_CAPTURED_BY or "Taken by %s", name), 0.4, 1, 0.4)
+    end
+    return guild ~= nil or name ~= nil
+end
+
 -- Conserve les polices historiques sur les clients latin, mais utilise une
 -- police Blizzard localisée pour les clients à glyphes cyrilliques ou chinois.
 function Overlord.UI.ResolveLocalizedFontPath(fontObject, fallbackPath)
@@ -633,6 +648,131 @@ function Overlord.UI.SetWC3ButtonUnavailable(btn, tooltipText, opts)
         self:SetBackdropBorderColor(gray[1], gray[2], gray[3], 0.40)
         GameTooltip:Hide()
     end)
+end
+
+-- ============================================================
+-- The "Join" button of a battle (Recent activity, Layers window)
+-- ============================================================
+-- State and allies come from CallAnswer:FightState(key). ready: gold, a click asks. asking / moving:
+-- gold frame, "...". none / grouped: grey, the tooltip says why. ours (proven): no button, "Your layer"
+-- where the word fits. here (we fight there, maybe on another layer than theirs), nil: nothing.
+-- (SetWC3ButtonUnavailable has no way back, and these buttons change state on pooled rows.)
+local JOIN_HEADS = "socialqueuing-icon-group"
+local JOIN_MUTED = { 0.72, 0.69, 0.62 }
+
+local function PaintJoin(btn, hover)
+    local L, state, white = Overlord.L or {}, btn.state, hover and btn.state == "ready"
+    local busy, ours = state == "asking" or state == "moving", state == "ours"
+    local c = (state == "ready" or busy) and DEFAULT_GOLD or ours and JOIN_MUTED or WC3_BTN_UNAVAIL_GRAY
+    if ours then
+        btn:SetBackdropColor(0, 0, 0, 0)
+        btn:SetBackdropBorderColor(0, 0, 0, 0)
+    elseif c == DEFAULT_GOLD then
+        btn:SetBackdropColor(WC3_BTN_IDLE_BG[1], WC3_BTN_IDLE_BG[2], WC3_BTN_IDLE_BG[3], 0.9)
+        btn:SetBackdropBorderColor(c[1], c[2], c[3], white and 1 or 0.6)
+    else
+        btn:SetBackdropColor(0.10, 0.10, 0.12, 0.78)
+        btn:SetBackdropBorderColor(c[1], c[2], c[3], hover and 0.72 or 0.40)
+    end
+    if white then c = DEFAULT_WHITE end
+    btn.label:SetTextColor(c[1], c[2], c[3])
+    if btn.heads then
+        btn.heads:SetShown(not busy)
+        btn.heads:SetVertexColor(c[1], c[2], c[3])
+        btn.heads:SetAlpha(state == "ready" and 1 or 0.55)
+        btn.label:SetText(busy and "..." or "")
+    else
+        btn.label:SetText(busy and "..." or ours and (L.FIGHT_JOIN_OURS or "Your layer") or L.CALL_JOIN_LINK or "Join")
+    end
+end
+
+local function JoinTooltip(btn)
+    local L, state, t = Overlord.L or {}, btn.state, Overlord.UI.TooltipPalette()
+    local why = state == "ready" and L.FIGHT_JOIN_TIP or state == "asking" and L.FIGHT_JOIN_ASKING
+        or state == "moving" and L.FIGHT_JOIN_MOVING or state == "grouped" and L.CALL_GROUPED or L.FIGHT_JOIN_NONE
+    -- (Nobody asked right now, only watched for; and those heard there have all been asked.)
+    local said = state == "asking" and not Overlord.CallAnswer.ask and L.GATE_FIGHT_SEARCH
+        or state == "none" and (btn.count or 0) > 0 and L.GATE_FIGHT_NOBODY
+    if said then why = string.format(said, btn.place or "") end
+    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(L.CALL_JOIN_LINK or "Join", t.HL[1], t.HL[2], t.HL[3])
+    GameTooltip:AddLine(btn.place or "", t.BODY[1], t.BODY[2], t.BODY[3])
+    if (btn.count or 0) > 0 then
+        GameTooltip:AddLine(string.format(L.FIGHT_JOIN_ALLIES or "Allies heard there: %d+", btn.count), t.BODY[1], t.BODY[2], t.BODY[3])
+    end
+    GameTooltip:AddLine(why or "", t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+    GameTooltip:Show()
+end
+
+-- key: the battle; place: its name; count: the allies heard there.
+function Overlord.UI.SetJoinButton(btn, state, key, place, count)
+    if btn.state == state and btn.key == key and btn.count == count and btn.place == place then return end
+    btn.state, btn.key, btn.place, btn.count = state, key, place, count
+    local ours = state == "ours"
+    btn:SetShown(state ~= nil and state ~= "here" and not (ours and btn.heads))
+    if not state or state == "here" then return end
+    -- (No button: the row under it keeps the mouse.)
+    btn:EnableMouse(not ours)
+    local over = not ours and btn:IsShown() and btn:IsMouseOver()
+    PaintJoin(btn, over)
+    if over and GameTooltip:GetOwner() == btn then JoinTooltip(btn) end
+end
+
+-- The state alone, no row moves: after a click, and while the mouse holds the list.
+function Overlord.UI.RefreshJoinButtons(rows)
+    for _, row in ipairs(rows) do
+        local btn = row.join
+        if btn and btn.state then
+            local state, count = Overlord.CallAnswer:FightState(btn.key)
+            Overlord.UI.SetJoinButton(btn, state, btn.key, btn.place, count)
+        end
+    end
+end
+
+-- The mouse is on a button of the list: its rows must not change places (the click would land on
+-- another). Ten seconds at most: a mouse left there must not freeze the list.
+local JOIN_HOLD_SEC = 10
+function Overlord.UI.IsMouseOnJoin(rows)
+    for _, row in ipairs(rows) do
+        local btn = row.join
+        if btn and btn:IsVisible() and btn.state ~= "ours" and btn:IsMouseOver() then
+            rows.heldAt = rows.heldAt or GetTime()
+            return GetTime() - rows.heldAt < JOIN_HOLD_SEC
+        end
+    end
+    rows.heldAt = nil
+    return false
+end
+
+-- narrow: the two heads, no word (it fits in few languages). rows: the list it belongs to (row.join).
+function Overlord.UI.CreateJoinButton(parent, w, h, narrow, rows)
+    local btn = Overlord.UI.CreateWC3Button(parent, w, h, "")
+    if narrow then
+        btn.heads = btn:CreateTexture(nil, "ARTWORK")
+        btn.heads:SetSize(13, 12)
+        btn.heads:SetPoint("CENTER")
+        btn.heads:SetAtlas(JOIN_HEADS)
+        btn.heads:SetDesaturated(true)
+    end
+    btn:Hide()
+    btn:SetScript("OnEnter", function(self) PaintJoin(self, true) JoinTooltip(self) end)
+    -- (The hold of the rows, IsMouseOnJoin, ends with the visit: the next one has its own.)
+    btn:SetScript("OnLeave", function(self) rows.heldAt = nil PaintJoin(self) GameTooltip:Hide() end)
+    btn:SetScript("OnHide", function(self) rows.heldAt = nil if GameTooltip:GetOwner() == self then GameTooltip:Hide() end end)
+    btn:SetScript("OnMouseDown", function(self)
+        self.pressed = self.key
+        if self.state == "ready" then
+            self:SetBackdropColor(WC3_BTN_IDLE_BG_PUSH[1], WC3_BTN_IDLE_BG_PUSH[2], WC3_BTN_IDLE_BG_PUSH[3], 0.95)
+        end
+    end)
+    btn:SetScript("OnMouseUp", function(self) PaintJoin(self, self:IsMouseOver()) end)
+    btn:SetScript("OnClick", function(self)
+        -- (The row took another battle between the press and the release: nothing.)
+        if self.pressed ~= self.key then return end
+        Overlord.CallAnswer:JoinFight(self.key)
+        Overlord.UI.RefreshJoinButtons(rows)
+    end)
+    return btn
 end
 
 function Overlord.UI.SetWC3ButtonActive(btn, active, opts)

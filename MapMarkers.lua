@@ -618,7 +618,10 @@ local function HideZoneOverlayText(ov)
     if ov.subtext then ov.subtext:Hide() end
     if ov.subtext2 then ov.subtext2:Hide() end
     ov._olHover = nil
-    if Overlord.MapMarkers._compactHover == ov then Overlord.MapMarkers._compactHover = nil end
+    if Overlord.MapMarkers._compactHover == ov then
+        Overlord.MapMarkers._compactHover = nil
+        Overlord.MapMarkers:ShowPointHolder(nil)
+    end
 end
 
 -- Ruban d'en-tete des options Warboard (PlayerChoice : UI-Frame-%s-Ribbon).
@@ -1293,10 +1296,27 @@ end
 -- Mode compact : le point sous la souris affiche son nom. Test geometrique sur le
 -- disque du cercle : les cercles ne prennent pas la souris et ne bloquent donc ni
 -- les infobulles de quete ni le clic sous eux.
+-- 2.12.0: who took the point under the cursor. No frame takes the mouse for it (the hover is
+-- computed), and a tooltip of the game or of another point's icon is never replaced.
+function Overlord.MapMarkers:ShowPointHolder(overlay, owner)
+    if self._holderTipOwner and GameTooltip:GetOwner() == self._holderTipOwner then GameTooltip:Hide() end
+    self._holderTipOwner = nil
+    local zone = overlay and overlay.zone
+    if not zone or not owner or GameTooltip:IsShown() or not Overlord.Zones.GetPointHolder then return end
+    local guild, name = Overlord.Zones:GetPointHolder(zone)
+    if not guild and not name then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
+    GameTooltip:SetText(zone.name or zone.id, 1, 1, 1)
+    Overlord.UI.AddPointHolderLines(zone)
+    GameTooltip:Show()
+    self._holderTipOwner = owner
+end
+
 function Overlord.MapMarkers:UpdateCompactHover()
     local hovered = nil
     local viewport = driverState.worldOverlayViewport
-    if self._renderFront and not ShouldShowMapZoneTitles() and viewport
+    -- (2.12.0: with the names always shown too, for the tooltip of who took the point.)
+    if self._renderFront and viewport
         and viewport:IsVisible() and viewport:IsMouseOver() then
         local cx, cy = GetCursorPosition()
         -- The hit test only depends on these inputs (cursor, pan/zoom, layout, where the
@@ -1351,6 +1371,7 @@ function Overlord.MapMarkers:UpdateCompactHover()
         hovered._olHover = true
         self:UpdateOverlay(hovered)
     end
+    self:ShowPointHolder(hovered, viewport)
     -- UpdateOverlay re-places both circles (it can even hide one): test again next tick.
     driverState.overlaySetGen = driverState.overlaySetGen + 1
 end
@@ -1747,7 +1768,8 @@ function Overlord.MapMarkers:Initialize()
                 if Overlord.MapMarkers.HideWorldEmblems then
                     Overlord.MapMarkers:HideWorldEmblems()
                 end
-                if newFront and Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
+                if newFront and not Overlord.Fronts:IsFrontClosed(newFront.id)
+                    and Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
                     Overlord.Sync:RequestConsultFrontSync(newFront.id)
                 end
             end
@@ -1919,6 +1941,9 @@ function Overlord.MapMarkers:Initialize()
         driverState.worldLayoutPending = driverState.worldTransformZoom ~= 1
         local contentRefresh = ShouldRefreshWorldMapOverlays(driverElapsed, mapID)
         local frontForMap = mapID and Overlord.Fronts and Overlord.Fronts:ResolveFrontByOverlayMapID(mapID)
+        -- 2.12.0: a front closed today is not drawn: its map is any other zone's (mines, keeps and
+        -- outposts outside the fronts stay).
+        if frontForMap and Overlord.Fronts:IsFrontClosed(frontForMap.id) then frontForMap = nil end
         -- Une seule resolution GK : le elseif doit matcher UNIQUEMENT sur carte locale fortin,
         -- sinon la branche GuildKeep avale toute la chaine (mines, EK, Kalimdor jamais atteints).
         local gkSite = Overlord.GuildKeep and mapID and Overlord.GuildKeep:ResolveSiteByMapID(mapID)
@@ -2211,6 +2236,7 @@ function Overlord.MapMarkers:Initialize()
             hovered._olHover = nil
             Overlord.MapMarkers._compactHover = nil
         end
+        Overlord.MapMarkers:ShowPointHolder(nil)
         -- The kept circles are tested afresh at reopen, not answered from the hover memo.
         driverState.overlaySetGen = driverState.overlaySetGen + 1
         driverState.worldAccum = driverState.worldInterval
@@ -2306,7 +2332,10 @@ function Overlord.MapMarkers:CreateZoneOverlay(zone)
         ZoneArc.Hide(pooled)
         pooled._olArcStatus = nil
         pooled._olShowTitles = nil
-        if Overlord.MapMarkers._compactHover == pooled then Overlord.MapMarkers._compactHover = nil end
+        if Overlord.MapMarkers._compactHover == pooled then
+            Overlord.MapMarkers._compactHover = nil
+            Overlord.MapMarkers:ShowPointHolder(nil)
+        end
         if pooled.titleRibbonLeft then pooled.titleRibbonLeft:Hide() end
         if pooled.titleRibbonMid then pooled.titleRibbonMid:Hide() end
         if pooled.titleRibbonRight then pooled.titleRibbonRight:Hide() end
@@ -3386,6 +3415,12 @@ function Overlord.MapMarkers:ShowAvailableZones()
     local ef = Overlord.Zones:GetEnemyFaction()
     local frontName = Overlord.Fronts and Overlord.Fronts:GetMapName()
     if not frontName or frontName == "" then return end
+    local fronts = Overlord.Fronts
+    if fronts.IsFrontClosed and fronts:IsFrontClosed(fronts.activeFrontId) then
+        local text = Overlord:GetDayFrontClosedText()
+        if text then Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
+        return
+    end
     Overlord:PrintNotification("|cFF00FF00[Overlord]|r " .. string.format(L.FRONT_ZONES_HEADER, frontName))
     for _, zone in ipairs(Overlord.ZoneDatabase) do
         local c = string.format("%.1f, %.1f", zone.center[1], zone.center[2])
@@ -4915,7 +4950,8 @@ function Overlord.MapMarkers:RefreshEKDominance(recomputeFaction)
     local level = (parent:GetFrameLevel() or 0) + 40
     for _, frontId in ipairs(Overlord.Fronts.Order) do
         local front = Overlord.Fronts.Registry[frontId]
-        if front then
+        -- (2.12.0: the open front only.)
+        if front and not Overlord.Fronts:IsFrontClosed(frontId) then
             local nx, ny = GetFrontPositionOnContinentMap(front, trackedMapID)
             if nx and ny then
                 ekVisibleFrontIds[front.id] = true

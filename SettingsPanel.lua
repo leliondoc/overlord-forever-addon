@@ -581,6 +581,20 @@ local ROWS = {
     { kind = "checkbox", var = SP.MostWantedAlertsVariableName, label = "MW_ALERTS_LABEL",
         fallback = "Nemesis alerts", tooltip = "MW_ALERTS_TOOLTIP",
         default = true, get = getMostWantedAlerts, set = setMostWantedAlerts },
+    -- 2.12.0: the allies of the zone who call for help (HelpCall.lua).
+    { kind = "checkbox", var = "Overlord_HelpAlerts", label = "CALLHELP_ALERTS_LABEL",
+        fallback = "Help alerts", tooltip = "CALLHELP_ALERTS_TOOLTIP",
+        default = true,
+        get = function()
+            local cfg = OverlordDB and OverlordDB.config
+            return not (cfg and cfg.helpAlerts == false)
+        end,
+        set = function(value)
+            if not OverlordDB then return end
+            OverlordDB.config = OverlordDB.config or {}
+            OverlordDB.config.helpAlerts = value ~= false
+            if value == false and Overlord.HelpCall then Overlord.HelpCall:HideCard() end
+        end },
     { kind = "checkbox", var = "Overlord_KillChatLine", label = "KILL_CHAT_LABEL",
         fallback = "Chat line on each honorable kill", tooltip = "KILL_CHAT_TOOLTIP",
         default = false,

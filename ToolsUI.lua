@@ -1,7 +1,7 @@
 -- ToolsUI.lua: the Tools flap of the main panel (Overlord Forever, 2.11.0).
 --
 -- What an ally can do for the faction, the guild and other players, in one place: the war horns,
--- the answer to them, the General, the PvP groups, the War Room, the recap of our battles and
+-- the call for help, the answer to the horns, the General, the PvP groups, the War Room, the recap of our battles and
 -- the layers, then the choices of the options that go with them (the same settings, kept in step).
 -- A flap like the one of the next objective (Popups.lua), hung on its left, or on the panel itself when that one
 -- is folded: as wide as the panel, the same title ribbon, a tab with its cross or its arrow, open
@@ -17,7 +17,7 @@ local K = {
     W = 340, SIDE = 18, SPINE = 1, TAB_W = 20, TAB_H = 52, TAB_LOW = -62,
     -- (Same height as the ribbon of the next objective: the two titles make one band.)
     TITLE_Y = -18, TITLE_SIDE = 22,
-    TOP = 106, HEAD = 22, FOOT = 13, GAP = 2, ROW_H = 33, ROW_H_MAX = 44, CHOICE_H = 20, CHOICE_H_MAX = 24,
+    TOP = 106, HEAD = 22, FOOT = 13, GAP = 2, ROW_H = 30, ROW_H_MAX = 44, CHOICE_H = 20, CHOICE_H_MAX = 24,
     ICON = 22, ICON_X = 11, TEXT_X = 44, CHECK = 22,
     EMBLEM_W = 206, EMBLEM_H = 73, SOCKET = 34,
     SLACK = 24, -- (a flap may hide this much of its neighbour before it counts as having no room)
@@ -216,6 +216,16 @@ local function TipNemesis(t)
     end
 end
 
+-- What the others would read of our call for help, and when the next one may leave.
+local function TipHelp(t)
+    local HC = Overlord.HelpCall
+    if not HC then return end
+    local left, facts = HC:Left(), HC:Facts()
+    if facts then GameTooltip:AddLine(facts, t.HL[1], t.HL[2], t.HL[3]) end
+    GameTooltip:AddLine(left > 0 and string.format(L.FACTION_CALL_TOOLTIP_CD, Overlord.WarRoom.Clock(math.ceil(left)))
+        or T("TOOLS_HELP_LIMIT", ""), t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+end
+
 -- ============================================================
 -- The flap and its tab
 -- ============================================================
@@ -297,6 +307,10 @@ function UI:CreateFrame()
 
     f.hornBtn = CreateRow(f, "Interface\\Icons\\INV_Misc_Horn_01",
         L.FACTION_CALL_BUTTON or "Call to arms", T("TOOLS_HORN_DESC", ""))
+    -- A call for help to the allies of the zone (HelpCall.lua).
+    f.helpBtn = CreateRow(f, "Interface\\Icons\\Ability_Hunter_BeastCall", T("TOOLS_HELP", "Call for help"), T("TOOLS_HELP_DESC", ""))
+    SetTip(f.helpBtn, T("TOOLS_HELP", "Call for help"), T("TOOLS_HELP_TIP", nil), TipHelp)
+    f.helpBtn:SetScript("OnClick", function() if Overlord.HelpCall then Overlord.HelpCall:Call() end end)
     -- The last horn heard, for ten minutes: its line of chat scrolls away.
     f.answerBtn = CreateRow(f, "Interface\\Icons\\Spell_Holy_Crusade", T("TOOLS_ANSWER", "Answer the call"), "")
     SetTip(f.answerBtn, T("TOOLS_ANSWER", "Answer the call"), T("TOOLS_ANSWER_TIP", nil))
@@ -351,12 +365,14 @@ function UI:CreateFrame()
         if Overlord.MostWanted then Overlord.MostWanted:HandleMark() end
         if self.hover then self:GetScript("OnEnter")(self) end
     end)
+    f.helpRow = CreateChoice(f, "Overlord_HelpAlerts", T("CALLHELP_ALERTS_LABEL", "Help alerts"),
+        T("CALLHELP_ALERTS_LABEL", "Help alerts"), L.CALLHELP_ALERTS_TOOLTIP)
     f.cornerRow = CreateChoice(f, "Overlord_CornerWidget", T("CORNER_WIDGET_LABEL", "Corner widget"),
         T("CORNER_WIDGET_LABEL", "Corner widget"), L.CORNER_WIDGET_TOOLTIP)
     f.tables = {
-        { rows = { f.hornBtn, f.answerBtn, f.generalBtn, f.groupsBtn, f.warRoomBtn, f.battlesBtn } },
+        { rows = { f.hornBtn, f.helpBtn, f.answerBtn, f.generalBtn, f.groupsBtn, f.warRoomBtn, f.battlesBtn } },
         { rows = { f.layersBtn, f.lendRow, f.raidRow } },
-        { head = Heading(f, T("TOOLS_SCREEN", "On screen")), rows = { f.nemesisRow, f.cornerRow } },
+        { head = Heading(f, T("TOOLS_SCREEN", "On screen")), rows = { f.nemesisRow, f.helpRow, f.cornerRow } },
     }
 
     f:SetScript("OnShow", function()
@@ -547,6 +563,25 @@ local function PaintAnswer()
     row.status:SetText(call and string.format(T("BR_MINUTES", "%d min"), math.ceil(left / 60)) or "")
 end
 
+-- Our own call for help: who comes, then the time before the next one.
+local helpWaits = false
+local function PaintHelp()
+    local HC, CA, row = Overlord.HelpCall, Overlord.CallAnswer, frame.helpBtn
+    local left, own = HC and HC:Left() or 0, CA and CA:OwnCall("h")
+    local line = T("TOOLS_HELP_DESC", "")
+    if own and own.names[2] then
+        line = string.format(L.CALL_COMING_COUNT, #own.names)
+    elseif own and own.names[1] then
+        line = string.format(L.CALL_COMING_ONE, own.names[1]:match("^(.-)%-") or own.names[1])
+    end
+    row.line:SetText(line)
+    row.status:SetText(left > 0 and Overlord.WarRoom.Clock(math.ceil(left)) or "")
+    local grey = left > 0 and not own
+    row.icon:SetDesaturated(grey)
+    row.icon:SetAlpha(grey and 0.5 or 1)
+    helpWaits = left > 0
+end
+
 -- Who answered our own call and is not here yet; the right click invites them (Button.lua).
 local function PaintHorn()
     local CA = Overlord.CallAnswer
@@ -594,7 +629,7 @@ local function PaintBattle()
 end
 
 -- What moves by itself, while the flap is on screen: every fifth second, and the time of a capture
--- against us at each one.
+-- against us, or before our next call for help, at each one.
 function UI:Watch(on)
     if ticker then ticker:Cancel() end
     ticker = nil
@@ -604,6 +639,7 @@ function UI:Watch(on)
         if not frame:IsVisible() then return UI:Watch(false) end
         beat = beat + 1
         if warLive or beat % 5 == 0 then PaintWar() end
+        if helpWaits then PaintHelp() end
         if beat % 5 ~= 0 then return end
         PaintHorn()
         PaintAnswer()
@@ -621,7 +657,9 @@ function UI:Refresh()
     -- (The raid only answers when the layer is lent: greyed otherwise.)
     frame.raidRow.Paint(not frame.lendRow.checked)
     frame.nemesisRow.Paint()
+    frame.helpRow.Paint()
     frame.cornerRow.Paint()
+    PaintHelp()
     PaintGroups()
     PaintBattle()
     PaintAnswer()

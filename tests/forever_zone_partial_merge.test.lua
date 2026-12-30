@@ -724,7 +724,9 @@ do
     -- Tonight: a fresh 2.0.8 client that holds one capture.
     freshMap(betaStart)
     set(Y, "Horde", regionStart + 600)
+    -- (2.12.0 dates a free point at the week start: that client wrote its own.)
     local map = snapshot()
+    for i, page in ipairs(map) do map[i] = page:gsub(":N:%d+:", ":N:" .. betaStart .. ":") end
     freshMap(regionStart)
     deliver(map)
     assert(state(Y) == "Horde@" .. (regionStart + 600), "a 2.0.8 map was refused whole: " .. state(Y))

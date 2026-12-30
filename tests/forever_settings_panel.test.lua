@@ -223,6 +223,15 @@ assert(settings["Overlord_MostWantedAlerts"].default == true and settings["Overl
 settings["Overlord_MostWantedAlerts"].set(false)
 assert(Overlord.MostWanted.on == false and Overlord.MostWanted.plates == 1, "Most Wanted box not wired")
 assert(settings["Overlord_MostWantedAlerts"].get() == false)
+-- 2.12.0: the calls for help of the zone; off, the one on screen goes.
+local gone = 0
+Overlord.HelpCall = { HideCard = function() gone = gone + 1 end }
+assert(settings["Overlord_HelpAlerts"].default == true and settings["Overlord_HelpAlerts"].get() == true)
+settings["Overlord_HelpAlerts"].set(false)
+assert(OverlordDB.config.helpAlerts == false and settings["Overlord_HelpAlerts"].get() == false and gone == 1)
+settings["Overlord_HelpAlerts"].set(true)
+assert(settings["Overlord_HelpAlerts"].get() == true and gone == 1)
+Overlord.HelpCall = nil
 settings["Overlord_WorldMapMode"].set("compact")
 assert(Overlord.MapMarkers.mode == "compact" and settings["Overlord_WorldMapMode"].get() == "compact", "World map mode not wired")
 local mapModes = {}

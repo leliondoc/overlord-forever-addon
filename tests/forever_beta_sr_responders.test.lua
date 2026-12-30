@@ -70,8 +70,12 @@ do
     assert(#asked == 1 and asked[1] == "Last Joiner" and not responded(), "history of a 2.8.6 neighbour: " .. #asked)
     sync.RespondOutpostHistory = respond
 end
-sync:OnSyncRequest("Nine Joiner", "H:2.9.0:0:::T", "BETA")
-assert(responded(), "A 2.9.0 client was refused")
+sync:OnSyncRequest("New Joiner", "H:2.12.0:0:::T", "BETA")
+assert(responded(), "A 2.12.0 client was refused")
+release()
+-- 2.12.0: one front per day: 2.11.0 opens every front.
+sync:OnSyncRequest("Nine Joiner", "H:2.11.0:0:::T", "BETA")
+assert(not responded(), "A 2.11.0 request was answered under the 2.12.0 floor")
 release()
 -- 2.9.0: Arathi and Tanaris redrawn, Riverglades: a request stating 2.8.6 holds another map layout.
 sync:OnSyncRequest("Eight Old", "H:2.8.6:0:::T", "BETA")

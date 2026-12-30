@@ -309,6 +309,11 @@ assert(ar.missing.Alliance == 0 and ar.missing.Horde == 2, "points before the as
 assert(ar.open and ar.open.faction == "Alliance" and ar.open.capital == "Hammerfall" and not ar.assault,
     "the Alliance may assault Hammerfall")
 assert(ar.wins.Alliance == 1 and ar.wins.Horde == 1 and ar.nextWinIn == 3600, "wins and the 6 h spacing")
+Overlord.Fronts.GetClosedTag = function(_, id) return id == "arathi" and " (closed)" or "" end
+local shut = WR:BuildVictoryRows()
+assert(shut[1].closedTag == " (closed)" and shut[1].nextWinIn == nil and shut[2].closedTag == nil,
+    "a closed front reads as one in play, or promises a victory")
+Overlord.Fronts.GetClosedTag = nil
 assert(ar.activity and ar.activity.kills == 200, "the front's fighting")
 assert(hb.featured and hb.wins.Alliance == 2 and hb.wins.Horde == 0 and hb.nextWinIn == nil,
     "Hillsbrad: featured, two Alliance wins, a neutral entry ignored")

@@ -958,10 +958,13 @@ end
 function Overlord.General:StartPositionTicker()
     self:StopPositionTicker()
     gpTicker = C_Timer.NewTicker(self.GP_INTERVAL, function()
-        if not localIsGeneral or not IsGeneralFrontContext() or Overlord.InstanceSuspended then
+        if not localIsGeneral or Overlord.InstanceSuspended then
             Overlord.General:StopPositionTicker()
             return
         end
+        -- (Off the front maps for a moment: silent, but still there when he comes back. A front
+        -- closed today has no entry to start it again.)
+        if not IsGeneralFrontContext() then return end
         if not Overlord.General:IsRaidLeader() then
             Overlord.General:TryRelease(true)
             Overlord.General:StopPositionTicker()
@@ -1259,7 +1262,6 @@ function Overlord.General:ToggleRole()
 end
 
 function Overlord.General:OnLeaveFront()
-    self:StopPositionTicker()
     if Overlord.GeneralNameplate and Overlord.GeneralNameplate.StopDuelMusic then
         Overlord.GeneralNameplate:StopDuelMusic()
     end

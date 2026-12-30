@@ -15,8 +15,8 @@
 --   met       enemy players this client saw a moment ago on its present layer.
 --   host      places where WE saw the enemy capturer: we may be asked for a place in our group.
 --   witnesses allies who said they see one, per place.
---   fights    battles of the moment; fighters: allies whose kills there we heard of (asked when
---             nobody said he is there, at no extra message).
+--   fights    battles of the moment (who says LW). fighters: allies whose kills we heard of, for every
+--             place, battle or not (asked when nobody said he is there, at no extra message).
 --
 -- What is sent: one line per place and enemy capture, by a witness who can invite, after a random
 -- wait and only when no ally said it first:
@@ -62,7 +62,11 @@ Gate.FIGHT_AGAIN = 200       -- ... again after that, one of them for all
 Gate.FIGHT_SPREAD = 40       -- ... within that long, each at a moment of his own
 Gate.FIGHT_WAIT = 10         -- the battle's chat line waits that long for an ally there, once
 Gate.KILL_SEC = 240          -- a kill of ours that long ago at most: we are in that battle
-Gate.FIGHTERS_MAX, Gate.FIGHTS_MAX = 8, 12
+Gate.FIGHTERS_MAX, Gate.FIGHTS_MAX, Gate.FIGHTER_KEYS_MAX = 20, 12, 24
+Gate.JOIN_MIN = 10           -- a place of Recent activity with that many honorable kills has a Join button
+Gate.READY_SEC = 150         -- ... lit by an ally heard there that long ago at most (asked: KILL_SEC)
+Gate.FRESH_SEC = 60          -- ... one heard live that long ago is asked first, any of them
+Gate.HERE_SEC = 90           -- a kill of ours there that long ago: we are in it, no button
 Gate.TRAVEL_SEC = 900        -- in the group, still on the way: the place is given back after that
 
 Gate.rows = {}
@@ -226,7 +230,7 @@ end
 -- We changed layer for sure (the game said so), or left the place: what we could give is gone.
 function Gate:Moved()
     self:ForgetMet()
-    self.host, self.armed, self.ownTaken, self.ownKill = {}, {}, {}, nil
+    self.host, self.armed, self.ownTaken, self.ownKill, self.reached = {}, {}, {}, nil, nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -362,77 +366,187 @@ function Gate:NoteFight(key)
             count = count + 1
             if not oldest or at < self.fights[oldest] then oldest = other end
         end
-        if count >= self.FIGHTS_MAX then self.fights[oldest], self.fighters[oldest] = nil, nil end
+        if count >= self.FIGHTS_MAX then self.fights[oldest] = nil end
     end
     self.fights[key] = now
     if self:InFight(key) then self:ArmSay("b." .. key, now) end
     self:ArmSweep()
 end
 
--- A kill total heard, or ours, with where it was made (GuildKillAlert). On every kill: a battle must
--- be on there for more than a table look.
-function Gate:NoteKill(name, faction, zoneRef)
+-- An ally whose kill at that place was heard, the newest first. fed: from the ranking feed, so older
+-- than the kills his own client says. Rows are used again: nothing is allocated for a known name.
+function Gate:NoteFighter(key, name, now, fed)
+    local list = self.fighters[key]
+    if not list then
+        local count, oldest, oldestAt = 0, nil, nil
+        for other, rows in pairs(self.fighters) do
+            count = count + 1
+            local at = rows[1] and rows[1].at or 0
+            if not oldestAt or at < oldestAt then oldest, oldestAt = other, at end
+        end
+        if count >= self.FIGHTER_KEYS_MAX then self.fighters[oldest] = nil end
+        list = {}
+        self.fighters[key] = list
+        self:ArmSweep()
+    end
+    local row
+    for i = 1, #list do
+        if list[i].name == name then row = table.remove(list, i) break end
+    end
+    if not row and #list >= self.FIGHTERS_MAX then row = table.remove(list) end
+    row = row or {}
+    -- (A kill just heard says more than the ranking's word of the same one.)
+    local known = fed and row.name == name and not row.fed and now - row.at < self.FRESH_SEC
+    if row.name ~= name then row.key, row.name = name:lower(), name end
+    if not known then row.at, row.fed = now, fed end
+    table.insert(list, 1, row)
+end
+
+-- The allies heard killing on that zone's map lately, max at most: a call for help goes to them first
+-- (SyncDirectory).
+function Gate:HeardIn(map, max)
+    local FA, names, now = Overlord.FrontActivity, {}, GetTime()
+    local key = map and FA and FA.FightKey and FA:FightKey("#" .. map)
+    for _, w in ipairs(key and self.fighters[key] or {}) do
+        if #names < max and not w.fed and now - w.at <= self.KILL_SEC then names[#names + 1] = w.name end
+    end
+    return names
+end
+
+-- A kill total heard, or ours, with where it was made (GuildKillAlert), on every kill. Allies are kept
+-- for every place, battle or not: the Join buttons of Recent activity ask them.
+function Gate:NoteKill(name, faction, zoneRef, fed)
     local FA = Overlord.FrontActivity
-    if faction ~= Overlord.PlayerFaction or not (FA and FA.FightKey) then return end
-    local mine = name == Me()
-    if not mine and not next(self.fights) then return end
+    if faction ~= Overlord.PlayerFaction or Overlord.InstanceSuspended or not (FA and FA.FightKey) then return end
     local key = FA:FightKey(zoneRef)
     if not key then return end
     local now = GetTime()
-    local on = self.fights[key] ~= nil and now - self.fights[key] <= self.FIGHT_SEC
-    if mine then
+    if name == Me() then
         self.ownKill = { key = key, at = now }
-        if on and self:InFight(key) then self:ArmSay("b." .. key, now) end
+        local on = self.fights[key]
+        if on and now - on <= self.FIGHT_SEC and self:InFight(key) then self:ArmSay("b." .. key, now) end
         return
     end
-    if not on then return end
-    local list = self.fighters[key]
-    if not list then list = {} self.fighters[key] = list end
-    for i, w in ipairs(list) do
-        if w.name == name then table.remove(list, i) break end
-    end
-    table.insert(list, 1, { key = name:lower(), name = name, at = now })
-    list[self.FIGHTERS_MAX + 1] = nil
+    self:NoteFighter(key, name, now, fed)
     -- (A click waits for somebody who fights there: a member of a raid only shows by his kills.)
     local CA = Overlord.CallAnswer
     if CA and CA.wish then pcall(CA.OnWitness, CA, "b." .. key) end
 end
 
+-- His own word of the last 180 s (Core SHARD_PEER_TTL), read straight from the table: GetKnownPlayerShard would clean up a
+-- missing player at every paint. (0, "no mark", is no mark.)
+
+local function MarkOf(w)
+    if w.mark then return w.mark end
+    local shard = Overlord.Shard
+    local said = shard and shard.saidMarks and shard.saidMarks[w.name]
+    if not said or GetTime() - (shard.knownShardSaidAt[w.name] or -1e9) > 180 then return nil end
+    return shard:ValidMark(said)
+end
+local function IsOurs(mark)
+    local shard = Overlord.Shard
+    return mark ~= nil and shard ~= nil and shard.IsOurLayer ~= nil and shard:IsOurLayer(mark)
+end
+local function Tried(asked, w, now) return asked ~= nil and asked[w.key] ~= nil and now - asked[w.key] < 120 end
+
 -- Who to ask for that battle: an ally who said he is there, the same guild's first, else one whose
--- kills there we heard of.
-function Gate:FighterFor(key, asked, guild)
-    local now, best = GetTime(), nil
+-- kills there we heard of (spread: any of those heard live a moment ago, or everybody would ask the
+-- same one). Never an ally proven on our own layer: he is the second result, and then only one who
+-- carries another mark is worth asking.
+function Gate:FighterFor(key, asked, guild, spread)
+    local now, ours, marked = GetTime(), nil, nil
     local lb = Overlord.Leaderboard
     local function free(w, life)
-        return now - w.at <= life and not (asked and asked[w.key] and now - asked[w.key] < 120)
+        if now - w.at > life then return false end
+        local mark = MarkOf(w)
+        if IsOurs(mark) then ours = ours or w return false end
+        if Tried(asked, w, now) then return false end
+        if mark then marked = marked or w end
+        return true
     end
-    local function ours(w)
+    local function mate(w)
         local info = guild and lb and lb.playerInfo and lb.playerInfo[w.name]
         return info ~= nil and info ~= false and info.guild == guild
     end
-    for _, w in ipairs(self.witnesses["b." .. key] or {}) do
-        if free(w, self.WITNESS_SEC) then
-            if ours(w) then return w end
-            best = best or w
+    local function pick(list, life)
+        local first
+        for _, w in ipairs(list or {}) do
+            if free(w, life) then
+                if mate(w) then return w end
+                first = first or w
+            end
+        end
+        return first
+    end
+    local witness = pick(self.witnesses["b." .. key], self.WITNESS_SEC)
+    local list = self.fighters[key]
+    local fighter = pick(list, self.KILL_SEC)
+    -- (A guild on a rampage: its own members before anybody else, wherever an ally of our layer is.)
+    if witness and mate(witness) then return witness end
+    if fighter and mate(fighter) then return fighter end
+    -- (An ally of ours there says nothing of the layer of a guild on a rampage.)
+    if ours and (marked or not guild) then return marked, ours end
+    if witness then return witness end
+    if spread and not guild and fighter then
+        -- (From afar, all the names may come from the ranking: one of those of the minute, then.)
+        local n, chosen, fedCount, fedChosen = 0, nil, 0, nil
+        for _, w in ipairs(list) do
+            if now - w.at <= self.FRESH_SEC and free(w, self.KILL_SEC) then
+                if w.fed then
+                    fedCount = fedCount + 1
+                    if math.random(fedCount) == 1 then fedChosen = w end
+                else
+                    n = n + 1
+                    if math.random(n) == 1 then chosen = w end
+                end
+            end
+        end
+        fighter = chosen or fedChosen or fighter
+    end
+    return fighter, not fighter and ours or nil
+end
+
+-- For a Join button: is there an ally to ask, is one there on our own layer, how many were heard.
+-- (Painted for every row: no table, no closure.)
+function Gate:JoinView(key, asked)
+    local now, count, any, marked, ours = GetTime(), 0, false, false, false
+    local told, list = self.witnesses["b." .. key], self.fighters[key]
+    for from = 1, 2 do
+        local rows = from == 1 and told or from == 2 and list or nil
+        for i = 1, rows and #rows or 0 do
+            local w = rows[i]
+            local twice = false
+            if from == 2 and told then
+                for j = 1, #told do
+                    if told[j].key == w.key and now - told[j].at <= self.WITNESS_SEC then twice = true break end
+                end
+            end
+            if not twice and now - w.at <= (from == 1 and self.WITNESS_SEC or self.KILL_SEC) then
+                local mark = MarkOf(w)
+                local here = IsOurs(mark)
+                if here then ours = true end
+                -- (Counted while he can still be asked: a grey button never says "allies there".)
+                if here or from == 1 or now - w.at <= self.READY_SEC then
+                    count = count + 1
+                    if not here and not Tried(asked, w, now) then
+                        any = true
+                        if mark then marked = true end
+                    end
+                end
+            end
         end
     end
-    if best then return best end
-    for _, w in ipairs(self.fighters[key] or {}) do
-        if free(w, self.KILL_SEC) then
-            if not guild or ours(w) then return w end
-            best = best or w
-        end
-    end
-    return best
+    if ours then any = marked end
+    return any, ours, count
 end
 
 -- What ends the chat line of a battle or a rampage: the layer an ally fights on there, and "Join".
 function Gate:FightTail(key, guild)
     local L, shard, CA = Overlord.L or {}, Overlord.Shard, Overlord.CallAnswer
     if not (CA and CA.FightLink) then return "" end
-    local w = self:FighterFor(key, nil, guild)
+    local w, ours = self:FighterFor(key, nil, guild)
     local mark = w and w.mark
-    if mark and shard and shard.IsOurLayer and shard:IsOurLayer(mark) then
+    if ours and not w then
         return L.GATE_FIGHT_OURS and " " .. L.GATE_FIGHT_OURS or ""
     end
     local code = mark and shard and shard.DisplayCode and shard:DisplayCode(mark)
@@ -501,9 +615,9 @@ function Gate:HearWitness(place, enemyName, name, at, mark)
 end
 
 -- The witness to ask for this capture, the latest heard first; asked: when each was tried. (For a
--- battle, enemyName is the guild on a rampage there, if any.)
-function Gate:WitnessFor(place, enemyName, asked)
-    if IsFight(place) then return self:FighterFor(tostring(place):sub(3), asked, enemyName) end
+-- battle, enemyName is the guild on a rampage there, if any; second result and spread: FighterFor.)
+function Gate:WitnessFor(place, enemyName, asked, spread)
+    if IsFight(place) then return self:FighterFor(tostring(place):sub(3), asked, enemyName, spread) end
     local enemyKey, now = KeyOf(enemyName), GetTime()
     local site = tostring(place):sub(1, 1) == "o"
     for _, w in ipairs(self.witnesses[place] or {}) do
@@ -613,7 +727,10 @@ function Gate:Sweep()
         if not list[1] or now - list[1].at > self.WITNESS_SEC then self.witnesses[place] = nil else left = left + 1 end
     end
     for key, at in pairs(self.fights) do
-        if now - at > self.FIGHT_SEC then self.fights[key], self.fighters[key] = nil, nil else left = left + 1 end
+        if now - at > self.FIGHT_SEC then self.fights[key] = nil else left = left + 1 end
+    end
+    for key, list in pairs(self.fighters) do
+        if not list[1] or now - list[1].at > self.KILL_SEC then self.fighters[key] = nil else left = left + 1 end
     end
     for id, at in pairs(self.ownTaken) do if now - at > self.DONE_SEC then self.ownTaken[id] = nil end end
     return left
@@ -768,15 +885,18 @@ function Gate:Host(follow)
     return host
 end
 
--- Is this member of our group there only for a layer: a player invited without our click, or
--- anybody in the group we were lent a place in? None of them was chosen by the other.
+-- Is this member of our group there only for a layer: a player invited without our click (to help us
+-- too, but a guild mate), or anybody in the group we were lent a place in? None of them was chosen by
+-- the other.
 function Gate:IsPasser(name)
     local CA, follow = Overlord.CallAnswer, self.follow
     if not (follow and follow.joined) then follow = nil end
-    if not follow and not (CA and next(CA.guests)) then return false end
+    if not follow and not (CA and (next(CA.guests) or next(CA.helpers))) then return false end
     local key, canon = KeyOf(name)
     if not key or canon == Me() then return false end
     if CA and CA.guests[key] then return true end
+    local helper = CA and CA.helpers[key]
+    if helper and not helper.mate and GetTime() - helper.at < CA.GUEST_SEC then return true end
     if not follow then return false end
     local host = self:Host(follow)
     if host then return host.leave and IsMember(canon) end
@@ -799,6 +919,8 @@ function Gate:LeaveHost(follow, text)
     follow.leaving = true
     self.leftAt, self.leftKey = follow.moved and GetTime() or nil, host.key
     self.leftVia = host.via and KeyOf(host.via) or nil
+    -- (On his layer now: the button of that battle says so until the game moves us again.)
+    if follow.moved or text == (Overlord.L or {}).GATE_SAME then self.reached = { place = host.place, at = GetTime() } end
     Tell(text and string.format(text, host.name))
     pcall(leave, LE_PARTY_CATEGORY_HOME)
     -- (Refused by the game, in a fight for one: again, for five minutes.)
@@ -980,6 +1102,9 @@ function Gate:OnEvent(event, category)
         follow = nil
     end
     if event == "GROUP_JOINED" then
+        -- (In a group, whoever it is: the request and the search for somebody else are over.)
+        local CA = Overlord.CallAnswer
+        if CA then CA.ask, CA.wish = nil, nil end
         if follow and (follow.joined or GetTime() - follow.at > self.ASKED_SEC) then
             self:EndFollow()
             follow = nil

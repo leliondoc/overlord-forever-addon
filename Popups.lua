@@ -56,6 +56,7 @@ local FEATURED_FRONT_FOOTER_GAP = 10
 local FEATURED_FRONT_ACTIONS_GAP = 8
 local FEATURED_FRONT_ACTIVITY_ICON = 14
 local FEATURED_FRONT_ACTIVITY_STAR = 10
+local FEATURED_FRONT_ACTIVITY_JOIN_W = 24
 local FEATURED_FRONT_ACTIVITY_TITLE_ICON = "Bonus-Icon-PVP"
 local FEATURED_FRONT_ACTIVITY_STAR_ATLAS = "QuestDailyIcon"
 local FEATURED_FRONT_ART_HEIGHT = 112
@@ -147,9 +148,16 @@ function Overlord.Popups:PersistSeenFlags()
     end
 end
 
+-- The day of the war fronts when it is known (it turns at the region's reset hour), else the PC's.
+local function FeaturedDayKey()
+    local fronts = Overlord.Fronts
+    local day = fronts and fronts.GetDayTurn and fronts:GetDayTurn()
+    return day and "front" .. day or date("%Y%m%d", time())
+end
+
 function Overlord.Popups:HasShownFeaturedFrontToday()
     if not FEATURED_FRONT_POPUP_ID or not OverlordDB or not OverlordDB.config then return true end
-    local dayKey = date("%Y%m%d", time())
+    local dayKey = FeaturedDayKey()
     local daily = OverlordDB.config.popupsDailyShown
     return daily and daily[FEATURED_FRONT_POPUP_ID] == dayKey
 end
@@ -158,8 +166,7 @@ function Overlord.Popups:MarkFeaturedFrontShownToday()
     if not OverlordDB then return end
     OverlordDB.config = OverlordDB.config or {}
     OverlordDB.config.popupsDailyShown = OverlordDB.config.popupsDailyShown or {}
-    OverlordDB.config.popupsDailyShown[FEATURED_FRONT_POPUP_ID] =
-        date("%Y%m%d", time())
+    OverlordDB.config.popupsDailyShown[FEATURED_FRONT_POPUP_ID] = FeaturedDayKey()
 end
 
 -- Ecrit le flag one-shot des que la popup est affichee, pas a la
@@ -313,8 +320,9 @@ local function ApplyDialogLayout(mode)
             f.factionSeal:Show()
         end
         f.bodyFs:ClearAllPoints()
+        -- (The text stops before the wax seal.)
         f.bodyFs:SetPoint("TOPLEFT", f.bodyPanel, "TOPLEFT", 12, -6)
-        f.bodyFs:SetPoint("BOTTOMRIGHT", f.bodyPanel, "BOTTOMRIGHT", -58, 6)
+        f.bodyFs:SetPoint("BOTTOMRIGHT", f.bodyPanel, "BOTTOMRIGHT", -84, 6)
         f.bodyFs:SetJustifyV("MIDDLE")
         PlaceFactionSealOnPanel(f)
         f.okBtn:ClearAllPoints()
@@ -379,8 +387,10 @@ local function EnsureDialogFrame()
             pendingLoginChain = false
             C_Timer.After(0.05, function()
                 if dialogFrame and dialogFrame:IsShown() then return end
-                if Overlord.Popups and Overlord.Popups.TryShowNextLoginAnnouncement then
-                    Overlord.Popups:TryShowNextLoginAnnouncement()
+                -- (The daily panel gave way to these windows at login: its turn after the last one.)
+                if Overlord.Popups and Overlord.Popups.TryShowNextLoginAnnouncement
+                    and not Overlord.Popups:TryShowNextLoginAnnouncement() then
+                    Overlord.Popups:TryShowFeaturedFrontOnLogin()
                 end
             end)
         end
@@ -972,6 +982,13 @@ local function GetObjectiveFrontId()
     return front and front.id
 end
 
+-- Outside the fronts: the front of the day, the only one open (nil: every front open, week unknown).
+local function ResolveObjectiveFrontId()
+    local fronts = Overlord.Fronts
+    return GetObjectiveFrontId() or not Overlord.InstanceSuspended and fronts and fronts.GetDayFrontId
+        and fronts:GetDayFrontId() or nil
+end
+
 local function GetMainPanelFrame()
     if Overlord.UI and Overlord.UI.GetMainFrame then
         return Overlord.UI:GetMainFrame()
@@ -1215,6 +1232,8 @@ local function CreateFeaturedFrontActivityRow(parent)
         GameTooltip:AddLine(self.activityLabel or "", t.HL[1], t.HL[2], t.HL[3])
         GameTooltip:AddLine(self.activityKey:sub(1, 1) == "#" and L.FA_CLICK_ZONE or L.WR_CLICK_FRONT or "",
             t.BODY[1], t.BODY[2], t.BODY[3], true)
+        -- (No button there: we are on the layer of who fights.)
+        if self.join and self.join.state == "ours" then GameTooltip:AddLine(L.GATE_FIGHT_OURS, t.MUTED[1], t.MUTED[2], t.MUTED[3], true) end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1281,8 +1300,16 @@ function Overlord.Popups.FrontActivityValueColor(active, ageSeconds, kills, capt
     return br, bg, bb
 end
 
-local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSeconds, isFeatured, kills, captures)
+-- join, allies: CallAnswer:FightState (10+ HK); slot: a row of the list has a button; rows: that list.
+local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSeconds, isFeatured, kills, captures, slot, join, allies, rows)
     if not row then return end
+    if join and not row.join then
+        row.join = Overlord.UI.CreateJoinButton(row, FEATURED_FRONT_ACTIVITY_JOIN_W, FEATURED_FRONT_ACTIVITY_ROW_H, true, rows)
+        row.join:SetPoint("RIGHT", row.content, "RIGHT", 0, 0)
+    end
+    if row.join then Overlord.UI.SetJoinButton(row.join, join, frontId, label, allies) end
+    -- (Every HK stays in one column, button or not. Captures have none and are long words: the whole width.)
+    local inset = slot and ((tonumber(kills) or 0) >= 1 and FEATURED_FRONT_ACTIVITY_JOIN_W + 2 or 3) or 0
     local moved = row.activityKey ~= frontId
     row.activityKey, row.activityLabel = frontId, label
     -- (Under the mouse while the rows change order: its tooltip follows.)
@@ -1290,7 +1317,7 @@ local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSecon
     row:Show()
     local ageText = FormatFrontActivityAge(active, ageSeconds, kills, captures)
     local cacheKey = (frontId or "") .. "\31" .. (label or "") .. "\31" .. ageText
-        .. "\31" .. (isFeatured and "1" or "0")
+        .. "\31" .. (isFeatured and "1" or "0") .. "\31" .. inset
     if row._activityKey == cacheKey then return end
     row._activityKey = cacheKey
 
@@ -1329,7 +1356,8 @@ local function SetFeaturedFrontActivityRow(row, frontId, label, active, ageSecon
     local measure = row.valueFs.GetUnboundedStringWidth or row.valueFs.GetStringWidth
     if not row.valueFs.GetUnboundedStringWidth then row.valueFs:SetWidth(0) end
     local textWidth = measure and tonumber(measure(row.valueFs)) or 0
-    row.valueFs:SetWidth(math.min(120, math.max(92, math.ceil(textWidth) + 2)))
+    row.valueFs:SetWidth(math.min(120, math.ceil(textWidth) + 2))
+    row.valueFs:SetPoint("RIGHT", row.content, "RIGHT", -inset, 0)
     if isFeatured then
         row.nameFs:SetText("|cFFFFD100" .. label .. "|r")
     elseif active then
@@ -1473,7 +1501,9 @@ local function AnchorFeaturedFrontActivityBlock(f, contentH, footerVisible)
         f.vignette:SetHeight(artH - 8)
     end
     f.vignette:SetTexCoord(0.04, 0.96, 0.10, 0.82)
-    local activityH = math.max(minActivity, math.min(contentH, height - fixedH - artH))
+    -- (Short of room: whole rows, never the edge of one more, nor a slice of its button.)
+    local activityH = rows < FEATURED_FRONT_ACTIVITY_VISIBLE_ROWS and minActivity
+        or math.max(minActivity, math.min(contentH, height - fixedH - artH))
     f.activityPanel:ClearAllPoints()
     f.activityPanel:SetWidth(FEATURED_FRONT_PANEL_WIDTH - 48)
     f.activityPanel:SetPoint("BOTTOM", f, "BOTTOM", 0, FEATURED_FRONT_BOTTOM_PAD + footerSpace)
@@ -1654,6 +1684,21 @@ ApplyFeaturedFrontActivity = function(f)
         return
     end
 
+    -- (Not under the mouse: the click would land on another battle. The scrolled out rows lie under other frames.)
+    if f.activityScroll:IsMouseOver() and Overlord.UI.IsMouseOnJoin(f.activityRows) then
+        Overlord.UI.RefreshJoinButtons(f.activityRows)
+        return
+    end
+    local gate, answer, slot = Overlord.LayerGate, Overlord.CallAnswer, false
+    if gate and answer then
+        for _, data in ipairs(rows) do
+            if data.active and (data.kills or 0) >= gate.JOIN_MIN then
+                data.join, data.allies = answer:FightState(data.frontId)
+                slot = slot or data.join ~= nil
+            end
+        end
+    end
+
     local visibleRows = 0
     for i, data in ipairs(rows) do
         local rowFrame = f.activityRows[i]
@@ -1666,7 +1711,8 @@ ApplyFeaturedFrontActivity = function(f)
                 data.ageSeconds,
                 featuredId and data.frontId == featuredId,
                 data.kills,
-                data.captures
+                data.captures,
+                slot, data.join, data.allies, f.activityRows
             )
             visibleRows = visibleRows + 1
         end
@@ -1869,9 +1915,11 @@ ApplyFeaturedFrontContent = function(f, frontId)
         art = Overlord.Fronts:GetHomeArtPath()
     end
     local name = frontId and Overlord.Fronts:GetFeaturedFrontDisplayName(frontId)
-    local zone = frontId and Overlord.Zones and Overlord.Zones.GetNextObjectiveZone
+    -- (Not there yet: which front is open today, and no point of it.)
+    local away = frontId and GetObjectiveFrontId() ~= frontId
+    local zone = frontId and not away and Overlord.Zones and Overlord.Zones.GetNextObjectiveZone
         and Overlord.Zones:GetNextObjectiveZone(frontId)
-    local text = zone and zone.name or (frontId and (L.NEXT_OBJECTIVE_NONE or "No objective available")
+    local text = zone and zone.name or away and L.NEXT_OBJECTIVE_DAY_FRONT or (frontId and (L.NEXT_OBJECTIVE_NONE or "No objective available")
         or (L.NEXT_OBJECTIVE_OUTSIDE_FRONT or "Enter a war front to see your next objective."))
     local pendingSync = zone and Overlord.IsLoginZoneDisplayPending and Overlord:IsLoginZoneDisplayPending(zone)
     if pendingSync then
@@ -1880,6 +1928,13 @@ ApplyFeaturedFrontContent = function(f, frontId)
     local details = ""
     if zone and not pendingSync and Overlord.ZoneIndicator and Overlord.ZoneIndicator.GetObjectiveDetails then
         details = Overlord.ZoneIndicator:GetObjectiveDetails(zone)
+    end
+    -- The last hour of the front of the day.
+    local day, ends = nil, nil
+    if frontId and Overlord.Fronts.GetDayTurn then day, ends = Overlord.Fronts:GetDayTurn() end
+    local left = day and frontId == Overlord.Fronts:GetDayFrontId() and ends - Overlord.ServerNow() or 0
+    if left > 0 and left < 3600 and L.DAY_FRONT_ENDS_IN then
+        details = (details ~= "" and details .. "\n" or "") .. string.format(L.DAY_FRONT_ENDS_IN, math.ceil(left / 60))
     end
     if not name and not frontId and Overlord.Fronts.GetHomeMotto then
         name = Overlord.Fronts:GetHomeMotto()
@@ -1912,12 +1967,12 @@ end
 -- do no objective scans, and unchanged text/texture is not painted again.
 function Overlord.Popups:RefreshNextObjective()
     if not featuredFrontFrame or not featuredFrontFrame:IsVisible() then return end
-    ApplyFeaturedFrontContent(featuredFrontFrame, GetObjectiveFrontId())
+    ApplyFeaturedFrontContent(featuredFrontFrame, ResolveObjectiveFrontId())
 end
 
 LoadFeaturedFrontContent = function()
     if not Overlord.Fronts then return false end
-    local frontId = GetObjectiveFrontId()
+    local frontId = ResolveObjectiveFrontId()
     local f = EnsureFeaturedFrontFrame()
     if not f then return false end
     local faction = Overlord.PlayerFaction or UnitFactionGroup("player")
@@ -1964,7 +2019,7 @@ function Overlord.Popups:SyncFeaturedFrontDock()
         featuredFrontToggleBtn:Show()
     end
     if IsFeaturedFrontExpanded() then
-        local frontId = GetObjectiveFrontId()
+        local frontId = ResolveObjectiveFrontId()
         local needsLoad = not featuredFrontFrame
             or not featuredFrontFrame:IsShown()
             or lastFeaturedFrontLoadedId ~= frontId
@@ -2023,6 +2078,15 @@ Overlord.Popups:RegisterLoginAnnouncement({
         return L.POPUP_UPDATE_FOREVER_1000_BODY
     end,
     opts = { showFactionSeal = true, addonSoundKey = "faction_call", dialogLayout = "patchNotes" },
+})
+
+-- 2.12.0: one front per day, on trial (Fronts.ONE_FRONT_PER_DAY). It names no front: true whatever the day.
+Overlord.Popups:RegisterLoginAnnouncement({
+    id = "one_front_per_day_1",
+    title = function() return L.POPUP_ONE_FRONT_TITLE end,
+    body = function() return FormatGuideBody(L.POPUP_ONE_FRONT_BODY) end,
+    when = function() return Overlord.Fronts ~= nil and Overlord.Fronts.ONE_FRONT_PER_DAY == true end,
+    opts = { showFactionSeal = true, dialogLayout = "patchNotes" },
 })
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)

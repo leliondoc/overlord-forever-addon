@@ -190,7 +190,7 @@ assert(OverlordDB.frontVictories.elwynn == nil, "The map alone made a victory wi
 hordeCap.owner, hordeCap.capturedTime = "Horde", V + 5000
 local realAfterTV = C_Timer.After
 C_Timer.After = function() end
-sync:OnReceiveTotalVictory("Alliance:" .. (clock - 2) .. ":0:0:elwynn", "Capturer Tester", "CHANNEL")
+sync:OnReceiveTotalVictory("Alliance:" .. (clock - 2) .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Capturer Tester", "CHANNEL")
 C_Timer.After = realAfterTV
 assert(OverlordDB.frontVictories.elwynn == nil, "A TV without the capital on the map opened a truce")
 hordeCap.owner, hordeCap.status, hordeCap.capturedTime = "Alliance", "captured", clock - 2
@@ -392,7 +392,7 @@ local TE = clock + 100
 clock = TE + 120
 hordeKeptMap(TE)
 OverlordDB.frontTruceResetEpoch.elwynn = nil
-sync:OnReceiveTotalVictory("Horde:" .. (TE + 1) .. ":0:0:elwynn", "Forger Tester", "CHANNEL")
+sync:OnReceiveTotalVictory("Horde:" .. (TE + 1) .. ":0:0:" .. sync:VictoryFrontField("elwynn"), "Forger Tester", "CHANNEL")
 assert(OverlordDB.frontVictories.elwynn == nil, "A TV at the kept stamp opened a truce")
 assert(not zones:IsOnVictoryCooldown(), "A TV at the kept stamp put the front on truce")
 

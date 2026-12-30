@@ -130,7 +130,7 @@ L.PLATINUM_TEXT_TOOLTIP = "O texto “+1 platina” que sobe acima do seu person
 -- 2.7.0: the Layers window (LayerJumper.lua).
 L.LJ_TITLE = "Layers"
 L.LJ_GO = "Chegar a um layer"
-L.LJ_EXPLAIN_GO = "Clique em Entrar no fim da linha de uma captura, de uma batalha ou do massacre de uma guilda, no chat ou na lista acima. O Overlord pede um lugar no grupo a um aliado que está lá; quando é um inimigo que captura, pede a um aliado que vê esse inimigo na tela. O Overlord aceita o convite por você quando ele responde ao seu clique. Depois o jogo move você, na hora ou após uma espera: fora de combate, o botão de atualizar dele faz isso imediatamente, e uma mensagem na tela lembra você disso. Depois de movido, você sai do grupo automaticamente e continua no layer (no assalto da sua facção a uma fortaleza ou um posto avançado, você fica no grupo)."
+L.LJ_EXPLAIN_GO = "Clique em Entrar no fim da linha de uma captura, de uma batalha ou do massacre de uma guilda, no chat ou nas listas acima. Na atividade recente, um lugar com 10 vitórias honrosas ou mais tem o mesmo botão. O Overlord pede um lugar no grupo a um aliado que está lá; quando é um inimigo que captura, pede a um aliado que vê esse inimigo na tela. O Overlord aceita o convite por você quando ele responde ao seu clique. Depois o jogo move você, na hora ou após uma espera: fora de combate, o botão de atualizar dele faz isso imediatamente, e uma mensagem na tela lembra você disso. Depois de movido, você sai do grupo automaticamente e continua no layer (no assalto da sua facção a uma fortaleza ou um posto avançado, você fica no grupo)."
 L.LJ_EXPLAIN_LEND = "Ativado por padrão; a caixa fica nas Ferramentas e nas opções. Quando você está sem grupo, um aliado que quer chegar a uma captura ou batalha no seu layer é convidado para o seu grupo sem um clique, e sai dele automaticamente depois de movido. Se você lidera um grupo próprio ou espera em uma fila, ninguém entra sem você: o chat mostra o nome do jogador, e você clica para convidar. Às vezes o jogo pode mover você para o layer dele. Nunca em instância."
 L.LJ_EXPLAIN_RAID = "Desativado por padrão. Quando você é líder ou assistente de uma raide, os aliados que querem chegar ao seu layer são convidados sem um clique, no máximo 10 por vez enquanto houver vagas, e saem automaticamente depois de movidos. Requer \"Emprestar meu layer\"."
 L.LJ_CODES = "Os códigos de layer"
@@ -138,7 +138,7 @@ L.LJ_EXPLAIN_CODES = "O jogo esconde os números de layer, então o Overlord dá
 L.LJ_EXPLAIN_SPOT = "Capturador avistado: quando o jogo mostra a você um inimigo que captura um ponto da frente onde você está, o Overlord coloca o estandarte da facção dele ao lado da placa de nome e avisa no chat. Vê-lo é a prova mais segura: ele está no seu layer."
 L.CAPTOR_SPOTTED = "Capturador avistado: %s (%s) está à vista, no seu layer."
 L.LJ_YOUR_LAYER = "Seu layer: %s"
-L.LJ_CLICK_HINT = "Clique: capturas do momento, como chegar a um layer e como emprestar o seu"
+L.LJ_CLICK_HINT = "Clique: capturas e batalhas do momento, como chegar a um layer e como emprestar o seu"
 L.LJ_LAYER_UNKNOWN = "desconhecida"
 L.LJ_ERR_INSTANCE = "Indisponível em instâncias e campos de batalha."
 L.CHAT_BADGES_LABEL = "Insígnias de patente no chat"

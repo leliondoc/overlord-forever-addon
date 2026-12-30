@@ -9,17 +9,21 @@ Overlord.PlayerFaction = "Alliance"
 assert(loadfile("Fronts.lua"))()
 assert(loadfile("Zones.lua"))()
 local front = Overlord.Fronts:GetFront("arathi")
-assert(front.allianceCapitalId == "refuge" and front.hordeCapitalId == "hammerfell" and front.layoutRev == 2)
+-- (2.12.0: every front also says the rules of the day, ten per change: Fronts DAY_TOKEN.)
+local REV = front.layoutRev
+assert(front.allianceCapitalId == "refuge" and front.hordeCapitalId == "hammerfell" and front.layoutRev % 10 == 2)
 local function zoneOf(id) return (select(1, Overlord.Fronts:GetZone(id))) end
 assert(zoneOf("refuge").isCapital and not zoneOf("stromgarde").isCapital, "capital flags")
 assert(#front.prereqs.Alliance.refuge == 0 and #front.prereqs.Horde.refuge == 2, "both routes end at Refuge")
 
 local start = Overlord:GetCurrentCampaignStartTs()
 local at = start + 3600
-local function row(owner) return { owner = owner, status = "captured", capturedTime = at, updatedAt = at } end
-OverlordDB.frontLayouts = nil
+local function row(owner, layout) return { layout = layout, owner = owner, status = "captured", capturedTime = at, updatedAt = at } end
+-- (Elwynn was saved under the rules of today: its week stays.)
+local elwynnRev = Overlord.Fronts:GetFront("elwynn").layoutRev
+OverlordDB.frontLayouts = { elwynn = elwynnRev }
 OverlordDB.zones = { refuge = row("Horde"), stromgarde = row("Horde"), tanaris_watchers = row("Horde"),
-    elwynn_goldshire = row("Horde") }
+    elwynn_goldshire = row("Horde", elwynnRev) }
 OverlordDB.frontVictories = { arathi = { timestamp = at, faction = "Horde" }, elwynn = { timestamp = at, faction = "Horde" } }
 OverlordDB.frontTruceResetEpoch = { arathi = at }
 OverlordDB.lastVictoryTimestamp, OverlordDB.lastVictoryFaction, OverlordDB.lastVictoryFrontId = at, "Horde", "arathi"
@@ -51,7 +55,7 @@ local taken = zoneOf("refuge")
 taken.owner, taken.status, taken.capturedTime, taken.updatedAt = "Horde", "captured", at + 60, at + 60
 Overlord.Ressources = nil
 Overlord:SaveState()
-assert(OverlordDB.zones.refuge.layout == 2 and OverlordDB.zones.elwynn_goldshire.layout == nil, "a saved point does not say its layout")
+assert(OverlordDB.zones.refuge.layout == REV and OverlordDB.zones.elwynn_goldshire.layout == elwynnRev, "a saved point does not say its layout")
 OverlordDB.frontVictories.arathi = { timestamp = at + 60, faction = "Horde" }
 Overlord:RestoreZoneState()
 assert(zoneOf("refuge").owner == "Horde" and OverlordDB.frontVictories.arathi, "the new map's week was dropped at the second login")
@@ -74,6 +78,6 @@ assert(sync:GetFrontMark("refuge") == "jdmc" and new ~= "jdmc", "2.8.6 would sha
 assert(loadfile("SyncRelay.lua"))()
 local relay = Overlord.Relay
 local without = relay.LocalMapLayout()
-front.layoutRev, relay.mapLayout = 2, nil
+front.layoutRev, relay.mapLayout = REV, nil
 assert(relay.LocalMapLayout() ~= without, "the map layout does not see the redraw")
 print("Forever redrawn front: former week dropped once, other fronts kept, mark and layout moved OK")
