@@ -56,7 +56,8 @@ function PAGES.guilds(r, out)
             tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         end }
     end
-    if #out == 1 then out[2] = { none = T("BR_ALLIES_EMPTY", "") } end
+    -- (Allies heard, none of them in a guild we know: nothing to say.)
+    if #out == 1 and (r.players or 0) == 0 then out[2] = { none = T("BR_ALLIES_EMPTY", "") } end
 end
 
 function PAGES.enemies(r, out)
@@ -251,6 +252,9 @@ local function PaintRow(row, item)
     row.name:SetText(plain and item.name or "")
     Color(row.name, item.color or WK.WHITE)
     row.mid:SetText(plain and item.mid or "")
+    -- (No wider than its guild: the name takes the rest.)
+    local wide = row.mid.GetUnboundedStringWidth and row.mid:GetUnboundedStringWidth()
+    row.mid:SetWidth(wide and math.min(92, math.ceil(wide) + 2) or 92)
     Color(row.mid, item.midColor or WK.MUTED)
     row.value:SetText(plain and (type(item.value) == "number" and WK.Num(item.value) or item.value) or "")
     Color(row.value, item.muted and WK.MUTED or KILLS)
@@ -450,8 +454,9 @@ end
 -- Called by the Tools flap each time it takes its place (ToolsUI:Place). beyond: room on its outer
 -- side; across: none there, but some on the right of the panel. With neither, this flap comes over
 -- the tools, same width and height, and gives them back when it is folded: only once the player
--- asked for it, never by itself.
-function UI:Dock(tools, main, onRight, beyond, across)
+-- asked for it, never by itself. low: the tools stand on the next objective's flap, their own tab is
+-- in the middle of the edge.
+function UI:Dock(tools, main, onRight, beyond, across, low)
     if not tab then
         tab = Overlord.UI.CreateFlapTab(tools, "OverlordBattlesToggle", Overlord.ToolsUI.LAYOUT.TAB_W, Overlord.ToolsUI.LAYOUT.TAB_H,
             function() UI:Toggle() end, function() return T("BR_TITLE", "Your battles") end, 60)
@@ -469,7 +474,7 @@ function UI:Dock(tools, main, onRight, beyond, across)
     elseif onRight then
         tab:SetPoint("CENTER", tools, "RIGHT", -seam, 0)
     else
-        tab:SetPoint("CENTER", tools, "LEFT", seam, 0)
+        tab:SetPoint("CENTER", tools, "LEFT", seam, low and Overlord.ToolsUI.LAYOUT.TAB_LOW or 0)
     end
     tab.Paint(open and frame ~= nil, self.onRight and "RIGHT" or "LEFT")
     if not frame then return end

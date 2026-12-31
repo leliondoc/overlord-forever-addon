@@ -77,12 +77,14 @@ Overlord Forever gère neuf fronts indépendants avec leurs zones de capture, pr
 
 **Un front par jour (2.12.0, à l'essai).** `Fronts.ONE_FRONT_PER_DAY` n'ouvre qu'un front par journée de campagne. Le front du jour se calcule de la même façon sur tous les clients, à partir de la semaine et du jour de campagne : aucun message, aucun tirage local. La journée change à l'heure du reset hebdomadaire de la région. Chaque front revient après 7 à 11 jours, jamais deux jours de suite.
 
-- Sur un front fermé, rien ne commence et rien ne s'obtient : ni capture, ni siège, ni avant-poste de front, ni victoire.
+- Sur un front fermé, rien ne commence et rien ne s'obtient : ni capture, ni siège, ni victoire.
 - Ce que les autres envoient pour un front fermé est refusé à la réception. Un fait durable (point pris, victoire) compte selon sa propre date : il doit tomber dans le jour où son front était ouvert. Tous les clients donnent donc la même réponse, quel que soit le moment où ils l'apprennent.
 - Une fin (siège arrêté, point redevenu libre) n'est jamais refusée.
-- Un front fermé n'est dessiné ni sur sa carte, ni sur celle du continent (points, liens, emblèmes, avant-poste du front). Le panneau et la War Room le montrent encore, marqué fermé.
-- Les victoires honorables, les Guild Keeps, les avant-postes hors des fronts, l'arène des Gurubashi et les chefs de ville ne changent pas.
+- Un front fermé n'est dessiné ni sur sa carte, ni sur celle du continent (points, liens, emblèmes). Le panneau et la War Room le montrent encore, marqué fermé.
+- Les victoires honorables, les Guild Keeps, tous les avant-postes (ceux des fronts fermés compris), l'arène des Gurubashi et les chefs de ville ne changent pas.
 - Les versions antérieures n'échangent plus les captures de front avec la 2.12.0.
+
+**Une seule carte pour les deux factions.** Deux liens portent les captures d'une faction à l'autre : un ami Battle.net de l'autre faction, et un groupe ou raid qui réunit les deux factions. Le chuchotement ne traverse pas les factions. Dans un tel groupe, une capture de notre faction est dite une fois ; une capture de l'autre faction est ensuite répétée à la nôtre par quelques membres. Un membre dont la carte diffère demande au groupe les fronts qui diffèrent, et seulement eux. Sans aucun de ces liens, chaque faction garde sa propre carte ; `/ov network` le signale.
 
 Le panneau principal permet de basculer entre les fronts disponibles. Les pins et la logique de capture s'adaptent à la carte où vous vous trouvez.
 

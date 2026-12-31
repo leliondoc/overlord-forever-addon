@@ -99,6 +99,13 @@ function MW:Refresh(force)
         end
         return
     end
+    -- (2.12.1: the ranking has moved since this view, and no window of ours asks for a new one: the
+    -- five stayed those of the login. Ten minutes apart, read again once it is built.)
+    if cache.epoch ~= (lb._displayCacheEpoch or 0) and self:AlertsEnabled() and Overlord._deferredModuleInitDone
+        and lb.EnsureDisplayCache and now - (self._ensureAt or -1e9) >= 600 then
+        self._ensureAt = now
+        pcall(lb.EnsureDisplayCache, lb)
+    end
     -- Fewer than five enemies in this very view last time: the walk went to the end
     -- and would again (a ladder change builds a new view). Keep the list.
     if cache.sortedKills == self._shortWalkList and enemy == self._shortWalkEnemy then return end

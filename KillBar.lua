@@ -8,7 +8,7 @@ Overlord = Overlord or {}
 Overlord.KillBar = Overlord.KillBar or {}
 local bar = Overlord.KillBar
 
-bar.ROWS_MAX = 4000
+bar.ROWS_MAX = 16000
 bar.ANSWER_BYTES = 2600
 bar.BUCKETS = 64
 bar.revision = 0
@@ -174,15 +174,15 @@ end
 --   question <day>:<salt>:<64 marks of 2 characters>      answer <day>:<1 when cut>:<rows>
 -- ============================================================
 local function Marks(data, salt)
-    local marks, second = {}, (salt * 48271 + 11) % PRIME
-    for b = 0, bar.BUCKETS - 1 do marks[b] = 0 end
+    local marks, sizes, second = {}, {}, (salt * 48271 + 11) % PRIME
+    for b = 0, bar.BUCKETS - 1 do marks[b], sizes[b] = 0, 0 end
     for key, count in pairs(data.rows) do
         local h = (key * salt + count * second) % PRIME
         local b = floor(key / 2) % bar.BUCKETS
         -- (Squared: two players who swapped their counts must not cancel out.)
-        marks[b] = (marks[b] + (h * h) % PRIME) % 4096
+        marks[b], sizes[b] = (marks[b] + (h * h) % PRIME) % 4096, sizes[b] + 1
     end
-    return marks
+    return marks, sizes
 end
 
 function bar:AskBody()
@@ -201,11 +201,16 @@ function bar:AnswerBody(text)
     if not data or not day or salt < 1 or salt >= PRIME or #theirs ~= 2 * self.BUCKETS then return nil end
     -- (Another day, a clock a few seconds apart at the turn: answered, or we would pass for silent.)
     if day ~= data.day then return data.day .. ":0:" end
-    local marks, wanted = Marks(data, salt), nil
-    for b = 0, self.BUCKETS - 1 do
+    local marks, sizes = Marks(data, salt)
+    local out, room, more, from = {}, floor(self.ANSWER_BYTES / 7), 0, math.random(0, self.BUCKETS - 1)
+    -- (Only the buckets this answer has room for, from a random one on: the table may hold thousands.)
+    local wanted, planned
+    for i = 0, self.BUCKETS - 1 do
+        local b = (from + i) % self.BUCKETS
         if Encode(marks[b], 2) ~= theirs:sub(2 * b + 1, 2 * b + 2) then
-            wanted = wanted or {}
-            wanted[b] = {}
+            wanted, planned = wanted or {}, planned or 0
+            if planned <= room then wanted[b] = {} else more = 1 end
+            planned = planned + sizes[b]
         end
     end
     if not wanted then return data.day .. ":0:" end
@@ -213,7 +218,6 @@ function bar:AnswerBody(text)
         local rows = wanted[floor(key / 2) % self.BUCKETS]
         if rows then rows[#rows + 1] = key end
     end
-    local out, room, more, from = {}, floor(self.ANSWER_BYTES / 7), 0, math.random(0, self.BUCKETS - 1)
     for i = 0, self.BUCKETS - 1 do
         -- (Written out only for those that leave: the table may hold thousands.)
         for _, key in ipairs(wanted[(from + i) % self.BUCKETS] or {}) do
@@ -235,7 +239,8 @@ function bar:TakeBody(text)
         local id, value = Decode(rows:sub(at, at + 3)), Decode(rows:sub(at + 4, at + 6))
         if value > 1 and Merge(data, id * 2 + value % 2, floor(value / 2)) then taught = true end
     end
-    return taught and (more == "1" and 20 or 110) or 300
+    -- (A cut answer goes on once the neighbour's minute is over: asked before, he says nothing.)
+    return taught and (more == "1" and 60 or 110) or 300
 end
 
 if Overlord.SideBoards and Overlord.SideBoards.Register then

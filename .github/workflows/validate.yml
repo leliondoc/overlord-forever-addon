@@ -64,6 +64,7 @@ jobs:
           lua5.1 tests/lua_syntax_check.lua "${LUA_FILES[@]}"
           # 2.12.0: the tests of the trial run on the real calendar, the others with every front open.
           lua5.1 tests/forever_front_day.test.lua
+          lua5.1 tests/forever_front_day_captures.test.lua
           export LUA_INIT=@tests/front_day_prelude.lua
           lua5.1 tests/zone_capture_lease.test.lua
           lua5.1 tests/forever_zone_defense.test.lua
@@ -196,6 +197,7 @@ jobs:
           lua5.1 tests/forever_kill_bar.test.lua
           lua5.1 tests/forever_map_closed_front.test.lua
           lua5.1 tests/forever_help_call.test.lua
+          lua5.1 tests/forever_mixed_raid.test.lua
           lua5.1 tests/forever_lifetime_window.test.lua
           lua5.1 tests/forever_tools_window.test.lua
           lua5.1 tests/forever_battle_report.test.lua

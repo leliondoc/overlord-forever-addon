@@ -86,6 +86,25 @@ do
     assert(net:MapDiffDue(1, 100, 3333, 50, "First Tester", 90000 + 290) == nil, "Pulled before five minutes")
     assert(net:MapDiffDue(1, 100, 3333, 50, "First Tester", 90000 + 301) ~= nil, "Not pulled after five minutes")
 end
+-- 2.12.1: at first sight, with a sum under ours too, when the neighbour says he holds a newer capture.
+do
+    assert(net:MapDiffDue(1, 100, 3444, 50, "First Tester", 95000, nil, true) ~= nil,
+        "A neighbour with a newer capture was made to wait")
+end
+-- 2.12.1: a raid of forty hears one mate name a new capture: about MAP_DIFF_ASKERS of them ask him, not all; a party always.
+do
+    local realName, realSize, asks = Overlord.Sync.GetPlayerFullName, GetNumGroupMembers, 0
+    GetNumGroupMembers = function() return 40 end
+    for i = 1, 40 do
+        Overlord.Sync.GetPlayerFullName = function() return "Raid Member" .. i end
+        if not net:RaidPresenceLeavesUsQuiet("Mate Tester", 95000, "RAID") then asks = asks + 1 end
+        assert(not net:RaidPresenceLeavesUsQuiet("Mate Tester", 95000, "PARTY"), "a party member kept quiet")
+    end
+    assert(asks >= 1 and asks <= 10, "of forty raid members, asking at once: " .. asks)
+    GetNumGroupMembers = function() return 5 end
+    assert(not net:RaidPresenceLeavesUsQuiet("Mate Tester", 95000, "RAID"), "a small raid kept quiet")
+    Overlord.Sync.GetPlayerFullName, GetNumGroupMembers = realName, realSize
+end
 -- A new difference goes out at once, behind a slowed one.
 do
     local slowed = net:MapDiffDue(1, 100, 4444, 200, "Slow Tester", 100000)

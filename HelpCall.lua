@@ -89,17 +89,29 @@ end
 -- What the others would read, for the tooltip of the row.
 function HC:Facts()
     if InInstance() then return nil end
-    local at = Dead() and self.death or self:Look()
+    local at = self:Where()
     if not at then return nil end
     return Whole(Facts(at))
 end
 
 -- (Core.lua, PLAYER_DEAD, PLAYER_ALIVE, PLAYER_UNGHOST.) A dead player's call tells where he fell, not
 -- the graveyard.
+-- (Kept with the character: a ghost who reloads still calls from there.)
+function HC:SetDeath(at)
+    self.death = at
+    if type(OverlordCharDB) == "table" then OverlordCharDB.helpDeath = at end
+end
+
 function HC:NoteLife(event)
-    if InInstance() then self.death = nil
-    elseif event == "PLAYER_DEAD" then self.death = self:Look()
-    elseif not Dead() then self.death = nil end
+    if InInstance() then self:SetDeath(nil)
+    elseif event == "PLAYER_DEAD" then self:SetDeath(self:Look())
+    elseif not Dead() then self:SetDeath(nil) end
+end
+
+function HC:Where()
+    if not Dead() then return self:Look() end
+    local saved = type(OverlordCharDB) == "table" and OverlordCharDB.helpDeath
+    return self.death or (type(saved) == "table" and saved.map and saved) or self:Look()
 end
 
 -- Seconds before our next call (server clock, the whole account; a clock set back blocks nothing).
@@ -115,7 +127,7 @@ local function GroupHears()
     local raid = IsInRaid()
     for i = 1, raid and 40 or 4 do
         local unit = (raid and "raid" or "party") .. i
-        if UnitExists(unit) and not UnitIsUnit(unit, "player") then
+        if UnitExists(unit) and not UnitIsUnit(unit, "player") and not Overlord.CallAnswer.IsEnemyUnit(unit) then
             local _, name = Overlord.GroupFinder:SenderKey(Overlord:SafeGetUnitName(unit, true))
             if name and Overlord.Shard:RunsOverlord(name) then return true end
         end
@@ -123,11 +135,12 @@ local function GroupHears()
     return false
 end
 
-function HC:Road()
+-- (least: the whispers wanted in the bucket, for the horn, which goes without a reserve.)
+function HC:Road(least)
     local sync, net, lane, dir = Overlord.Sync, Overlord.Relay, Overlord.GuildLane, Overlord.ChannelDirectory
     if sync:GetChannelId() and not (lane and lane:ChannelDown()) then return true end
     if GroupHears() or (lane and lane:IsActive() and lane:PeerCount() > 0) then return true end
-    if dir and dir:IsActive() and dir:ChainContacts(net).names[1] and dir:HelpMayWhisper() then return true end
+    if dir and dir:IsActive() and dir:ChainContacts(net).names[1] and dir:HelpMayWhisper(least) then return true end
     for _, id in ipairs(sync:GetBetaBNetTargets()) do
         if sync:GetBetaBNetTargetInfo(id) == Overlord.PlayerFaction and net:IsBNetFriendAlive(id) then return true end
     end
@@ -143,7 +156,7 @@ function HC:Call()
         return false
     end
     local dead = Dead()
-    local at = dead and self.death or self:Look()
+    local at = self:Where()
     if not at then Tell(L.CALLHELP_NOWHERE) return false end
     local CA, net = Overlord.CallAnswer, Overlord.Relay
     local code = Overlord.SideBoards.CodeOf(Overlord.PlayerFaction)
@@ -238,7 +251,7 @@ function HC:HideCard()
 end
 
 function HC:OnInstanceSuspend()
-    self.death = nil
+    self:SetDeath(nil)
     self:HideCard()
 end
 

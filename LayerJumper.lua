@@ -307,9 +307,9 @@ end
 function LJ:PaintWindow(f)
     f.mineText:SetText(string.format(T("LJ_YOUR_LAYER", "Your layer: %s"), self:MyCode()))
     -- (Not under the mouse: the click would land on another line. The buttons still say where they are.)
-    for i = 1, f.listCount do
-        local button = f.rows[i] and f.rows[i].join
-        if button and button:IsShown() and button.IsMouseOver and button:IsMouseOver() then return end
+    if f.listCount > 0 and Overlord.UI.IsMouseOnJoin(f.rows) then
+        Overlord.UI.RefreshJoinButtons(f.fights)
+        return
     end
     if f.fightCount > 0 and Overlord.UI.IsMouseOnJoin(f.fights) then
         Overlord.UI.RefreshJoinButtons(f.fights)

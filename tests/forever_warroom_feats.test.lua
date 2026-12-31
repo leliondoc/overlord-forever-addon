@@ -269,6 +269,23 @@ do
     assert(WR:AgainstUs()[2].left == nil, "a time below zero")
     mine.updatedAt, Overlord.ServerNow = nil, server
 end
+-- 2.12.1: an assault of a keep seen from afar: silent for three minutes, no time told; for five, no threat.
+do
+    local kept, server, at, ours = Overlord.Outpost.GetState, Overlord.ServerNow, 0, nil
+    Overlord.ServerNow = function() return 90000 end
+    Overlord.Outpost.GetState = function(o, k)
+        local st = {}
+        for a, b in pairs(kept(o, k)) do st[a] = b end
+        st.updatedAt, st.holdAuthorityLocal, st.holdTimeElapsed, st.holdTimeRequired = 90000 - at, ours, 10, 900
+        return st
+    end
+    local function site() for _, r in ipairs(WR:BuildNow(true).threats) do if r.siteKey == "silverpine" then return r end end end
+    at = 170 assert(site() and site().left, "an assault told of lately has no time")
+    at = 190 assert(site() and not site().left, "the time of a silent assault runs to a capture nobody makes")
+    at = 310 assert(not site(), "an assault silent for five minutes is still a threat")
+    ours = true assert(site() and site().left, "the capture we hold ourselves is taken for silent")
+    Overlord.Outpost.GetState, Overlord.ServerNow = kept, server
+end
 assert(#nowView.threats == 2, "two enemy captures expected: " .. #nowView.threats)
 local t1, t2 = nowView.threats[1], nowView.threats[2]
 assert(t1.kind == "site" and t1.siteKey == "silverpine" and t1.ours and t1.pct == 90
@@ -475,7 +492,10 @@ GameTooltip = {
     AddDoubleLine = function(_, text) tipLines[#tipLines + 1] = text end,
 }
 local mapOpened, waypoints, groupsShown = {}, 0, {}
-function OpenWorldMap(id) mapOpened[#mapOpened + 1] = id end
+C_Map = C_Map or {}
+C_Map.OpenWorldMap = function(id) mapOpened[#mapOpened + 1] = id end
+-- Called from an addon, the global one taints the map until a /reload.
+function OpenWorldMap() error("the global OpenWorldMap taints the world map") end
 Overlord.MapMarkers = { SetUserWaypointForOutpostSite = function() waypoints = waypoints + 1 end }
 Overlord.GroupFinder = { IsValidTarget = function() return true end }
 Overlord.GroupFinderUI = {
@@ -503,7 +523,7 @@ function geterrorhandler() return function(e) error(e, 0) end end
 local known = {
     Overlord = true, OverlordDB = true, OverlordCharDB = true, CreateFrame = true, UIParent = true,
     UISpecialFrames = true, tinsert = true, BreakUpLargeNumbers = true, InCombatLockdown = true,
-    RAID_CLASS_COLORS = true, C_Timer = true, GameTooltip = true, OpenWorldMap = true, GetTime = true,
+    RAID_CLASS_COLORS = true, C_Timer = true, GameTooltip = true, GetTime = true,
     time = true, GetLocale = true, IsInInstance = true, IsInGuild = true, GetGuildInfo = true,
     C_Texture = true, Fancy24Font = true, C_Map = true, UiMapPoint = true, C_SuperTrack = true,
     FACTION_ALLIANCE = true, FACTION_HORDE = true, geterrorhandler = true, CreateColor = true,
@@ -551,8 +571,8 @@ pane.threats.rows[1].scripts.OnEnter(pane.threats.rows[1])
 do
     -- A row of the recent activity: a front as here, "#mapID" its map, said when combat forbids it.
     local opened, said, asked = {}, 0, {}
-    local realMap, realFront, realSay, realCombat = rawget(_G, "OpenWorldMap"), WR.ActivateNowRow, Overlord.PrintNotification, rawget(_G, "InCombatLockdown")
-    OpenWorldMap = function(id) opened[#opened + 1] = id end
+    local realMap, realFront, realSay, realCombat = C_Map.OpenWorldMap, WR.ActivateNowRow, Overlord.PrintNotification, rawget(_G, "InCombatLockdown")
+    C_Map.OpenWorldMap = function(id) opened[#opened + 1] = id end
     InCombatLockdown = function() return said == 1 end
     WR.ActivateNowRow = function(_, d, button) asked[#asked + 1] = d.kind .. d.frontId .. tostring(button) end
     Overlord.PrintNotification = function() said = said + 1 end
@@ -564,7 +584,7 @@ do
     said = 1
     WR:OpenActivity("#1434", "LeftButton")
     assert(#opened == 1 and said == 2, "the map asked for in combat")
-    OpenWorldMap, WR.ActivateNowRow, Overlord.PrintNotification, InCombatLockdown = realMap, realFront, realSay, realCombat
+    C_Map.OpenWorldMap, WR.ActivateNowRow, Overlord.PrintNotification, InCombatLockdown = realMap, realFront, realSay, realCombat
 end
 assert(#tipLines > 4, "tooltips filled")
 pane.threats.rows[1].scripts.OnClick(pane.threats.rows[1], "LeftButton")

@@ -278,6 +278,20 @@ function NH:Compute()
             string.format("%d waiting (catch-up %d/%d, domination %d/%d)", q.total, q.catchup, q.catchupMax,
                 q.state, q.stateMax))
     end
+    -- 2.12.1: a group mate on another version holds another map ("two data sets" in one group).
+    local mates = net and net.OutdatedGroupMates and net:OutdatedGroupMates() or {}
+    if #mates > 0 then
+        local shown = table.concat(mates, ", ", 1, math.min(4, #mates)) .. (#mates > 4 and " ..." or "")
+        add("mates", "warn", "Group mates on another version",
+            "Their map is not yours: everyone needs the same version of Overlord (yours: "
+                .. tostring(Overlord.Version) .. "). " .. shown)
+    end
+    -- 2.12.1: (in the tooltip only, the dot stays as it is: nothing is broken.)
+    if net and net.NoLinkToOtherFaction and net:NoLinkToOtherFaction() then
+        add("link", "warn", "Other faction",
+            "No player around you has a Battle.net friend of the other faction playing with Overlord: "
+                .. "its captures may be missing on your map, and yours on its map. One such friend is enough for everyone.")
+    end
     -- 2.1.1: the channel can be refused without any send failing: the dot stayed green with
     -- nothing received. Says what carries our data (SyncGuild.lua).
     local guildLane = Overlord.GuildLane
@@ -291,7 +305,7 @@ end
 -- Niveau du voyant : seulement ce qui touche le joueur (refus Blizzard, pertes du
 -- relais, file saturee). Un tour de rattrapage interrompu est normal (un voisin
 -- part en instance) et ne doit pas inquieter : il reste visible dans l'infobulle.
-local INDICATOR_IDS = { throttle = true, relay = true, queue = true, transport = true }
+local INDICATOR_IDS = { throttle = true, relay = true, queue = true, transport = true, mates = true }
 function NH:IndicatorLevel()
     local ok, overall, rows = pcall(self.Compute, self)
     if not ok then return "ok", {} end

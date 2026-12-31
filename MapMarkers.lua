@@ -2043,7 +2043,7 @@ function Overlord.MapMarkers:Initialize()
                 local playerMapOk, playerMapID = pcall(C_Map.GetBestMapForUnit, "player")
                 local playerSite = playerMapOk and playerMapID
                     and Overlord.Outpost:ResolveSiteByMapID(playerMapID) or nil
-                cachedPlayerOnFront = playerSite and playerSite.standaloneOpenWorld == true or false
+                cachedPlayerOnFront = playerSite ~= nil and Overlord.Outpost:ActsAlone(playerSite)
                 cachedPlayerOnFrontFrontId = standaloneCacheKey
             end
             local nowCatchUp = GetTime()
@@ -2071,6 +2071,8 @@ function Overlord.MapMarkers:Initialize()
                         layoutChanged, contentRefresh)
                 end
             end
+            -- (The mines of this map stay, its front closed or not; those of another map go.)
+            if layoutChanged or contentRefresh then Overlord.MapMarkers:RefreshMineOverlays(mapID) end
         elseif gkSite and Overlord.GuildKeep:IsKeepSiteDisplayMap(mapID, gkSite) then
             Overlord.MapMarkers:SetWorldMapOverlayMode("gk")
             Overlord.MapMarkers._renderFront = nil

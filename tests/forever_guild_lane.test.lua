@@ -1910,5 +1910,61 @@ do
     advance(120)
     assert(count("GUILD", ":GW") == 0, "nothing of it said again")
 end
+-- 2.12.1: a capture or a siege under another front mark (a guild mate not updated yet) is refused by
+-- everybody on our version: it says nothing for us, ours is still said.
+do
+    local realTake, realMark = s.TakeFrontMark, s.GetFrontMark
+    s.GetFrontMark = function() return "7777" end
+    s.TakeFrontMark = function(_, text)
+        local body, mark = tostring(text):match("^(.*):~f(%d+)$")
+        return body or text, mark
+    end
+    for mark, said in pairs({ ["1234"] = false, ["7777"] = true }) do
+        resetLane()
+        refused()
+        hearPresence("Bob Tester")
+        local at = GetServerTime() - (said and 5 or 25)
+        assert(offer("C", capture("elwynn_mirror_lake", "Alliance", at) .. ":~f7777"))
+        lane:NoteHeardPacket({ region = "x", id = "old-" .. mark, at = GetServerTime(), target = "*", path = { "Bob Tester" },
+            kind = "C", payload = capture("elwynn_mirror_lake", "Alliance", at) .. ":~f" .. mark }, false)
+        assert((#lane.outbox == 0) == said, "a guild mate's capture under the mark " .. mark .. ": " .. #lane.outbox .. " of ours left")
+    end
+    s.TakeFrontMark, s.GetFrontMark = realTake, realMark
+end
+-- 2.12.1: a faction horn passed on waits for the relayed share instead of being given up; our own call
+-- for help the server would not take is said again a little later, a presence is not.
+do
+    resetLane()
+    refused()
+    hearPresence("Bob Tester")
+    sent = {}
+    lane.relayedTokens, lane.relayedTokensAt, lane.relayedJitter = 0, clock, 0
+    local horn = packet("FC", "A:elwynn_goldshire:elwynn:1:j")
+    horn.path = { "Far Tester", "Carl Tester" }
+    assert(lane:Offer(horn, { horn.id .. ":1:1:FC" }), "fixture: a relayed horn is offered")
+    advance(12)
+    assert(count("GUILD", ":FC") == 0 and #lane.outbox == 1, "the horn was given up for want of a share")
+    lane.relayedTokens, lane.relayedTokensAt = 3, clock
+    advance(20)
+    assert(count("GUILD", ":FC") == 1, "the horn that waited was never said: " .. count("GUILD", ":FC"))
+
+    for kind, back in pairs({ CH = 1, NH = 0 }) do
+        resetLane()
+        refused()
+        hearPresence("Bob Tester")
+        sent = {}
+        local real, no = s.SendAddonChecked, true
+        s.SendAddonChecked = function(self, text, chatType, ...)
+            if chatType == "GUILD" and no then return false end
+            return real(self, text, chatType, ...)
+        end
+        assert(offer(kind, kind == "CH" and "1:A:1417:54:32:3:0:j" or "z"), "fixture: " .. kind)
+        advance(9)
+        no = false
+        advance(40)
+        s.SendAddonChecked = real
+        assert(count("GUILD", ":" .. kind) == back, kind .. " after a refusal: " .. count("GUILD", ":" .. kind))
+    end
+end
 print("Guild lane: relayed rampages said once per guild")
 print("Forever guild lane: refused channel, probe, guild fallback, rates, echo, reception and instances OK")

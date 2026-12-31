@@ -258,6 +258,43 @@ assert(page(full, "allies") == "[Allies in the battle (HK)]|Ann=7@Iron|Bea=2" an
 assert(page(full, "enemies") == "[You killed]|B=x3|A=x1|[Likely killers]|Z=x1" and BRUI.Page(full, "enemies")[2].color == "red", page(full, "enemies"))
 assert(page(full, "points") == "[Points taken]|Point ash_a=7|The whole front=8@Iron|[Kills by place]|Point ash_b=6|Point ash_a=4", page(full, "points"))
 
+-- (Allies heard, none in a guild we know: the page does not say that nobody was there.)
+quiet.players = 3
+assert(page(quiet, "guilds") == "[Guilds (HK)]", page(quiet, "guilds"))
+quiet.players = 0
+
+-- 9b. 2.12.1: the front won, its points all bear the hour of the victory: the takes of the battle stay.
+do
+    BR:NoteHonor(1) pass(400)
+    captures = {}
+    spot, Overlord.Fronts.activeFrontId = "ash_a", "ashenvale"
+    BR:NoteHonor(5)
+    local a, b = clock + 5, clock + 65
+    captures = { { key = "ashenvale", zone = "ash_a", faction = "Alliance", at = a } }
+    pass(30) BR:NoteHonor(1)
+    captures[2] = { key = "ashenvale", zone = "ash_b", faction = "Alliance", at = b }
+    pass(60) BR:NoteHonor(1)
+    captures = { { key = "ashenvale", zone = "ash_cap", all = true, faction = "Alliance", at = clock + 10 } }
+    pass(20) BR:NoteHonor(1)
+    local points = {}
+    for _, t in ipairs(BR:List()[1].taken) do if not t.site then points[#points + 1] = t.all and "all" or t.zone .. (t.at == a and 1 or t.at == b and 2 or 0) end end
+    assert(table.concat(points, " ") == "all ash_b2 ash_a1", "what the battle took: " .. table.concat(points, " "))
+    pass(400)
+    assert(#BR:List()[1].taken >= 3 and not OverlordCharDB.battles.open)
+    -- Two points in the same second, the first heard before a kill: one entry of the map, one line.
+    captures = {}
+    BR:NoteHonor(5)
+    local at = clock + 5
+    captures = { { key = "ashenvale", zone = "ash_a", faction = "Horde", at = at } }
+    pass(30) BR:NoteHonor(1)
+    captures = { { key = "ashenvale", zone = "ash_a", all = true, faction = "Horde", at = at } }
+    pass(10) BR:NoteHonor(1)
+    points = {}
+    for _, t in ipairs(BR:List()[1].taken) do if not t.site then points[#points + 1] = t.all and "all" or t.zone end end
+    assert(table.concat(points, " ") == "all", "one event told twice: " .. table.concat(points, " "))
+    pass(400)
+end
+
 -- 10. Fed from the kills that count, wired and told.
 local combat, alert, core, toc = read("CombatTracker.lua"), read("GuildKillAlert.lua"), read("Core.lua"), read("Overlord.toc")
 assert(combat:find("if Overlord.BattleReport and not catchUp then pcall(Overlord.BattleReport.NoteHonor, Overlord.BattleReport, count) end", 1, true), "kills of an old counter would open a battle")

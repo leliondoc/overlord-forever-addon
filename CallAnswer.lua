@@ -55,7 +55,7 @@ CA.WAITING_MAX = 35          -- players kept for the moment our group becomes a 
 CA.LINES_MAX = 10            -- "X wants to join" lines per CALL_SEC
 CA.CALLS_MAX = 16            -- calls whose links still work
 CA.PLACE_LINES_MAX = 3       -- of LINES_MAX, those who only want to reach our layer
-CA.GUEST_AGAIN = 20          -- a player who came for our layer is invited again without a click after that
+CA.GUEST_AGAIN = 10          -- a player who came for our layer is invited again without a click after that
 CA.RAID_GUESTS = 10          -- at most that many of them at once in a raid opened to them
 CA.ACCEPT_WAIT = 0.3         -- the game's window is up by then (it opens after or before our own event)
 CA.GUEST_SEC = 900           -- ... and still in our group by then, he is a member like any other
@@ -162,11 +162,41 @@ end
 
 -- The newest call still open: what the keys and /ov join answer. coming: horns only.
 -- help: the keys, which answer a call for help too.
+-- (Answered already, a horn gives way to an older one still waiting for us.)
 function CA:LatestCall(coming, help)
+    self:RestoreHorns()
+    local answered = nil
     for i = #self.calls, 1, -1 do
         local call = self.calls[i]
         -- (z, w and b: a capture's or a battle's line is answered by its own link only, never by the key.)
-        if self:CallIsLive(call) and (IsHorn(call) or (help and call.kind == "h" and not (coming and call.comingSent)) or (call.kind == "k" and not call.gate and not coming)) then return call end
+        if self:CallIsLive(call) and (IsHorn(call) or (help and call.kind == "h" and not (coming and call.comingSent)) or (call.kind == "k" and not call.gate and not coming)) then
+            if not (coming and call.comingSent) then return call end
+            answered = answered or call
+        end
+    end
+    return answered
+end
+
+-- The horns heard, kept with the character: a /reload must not silence a caller still waiting.
+function CA:SaveHorn(call)
+    if type(OverlordCharDB) ~= "table" then return end
+    if type(OverlordCharDB.hornHeard) ~= "table" then OverlordCharDB.hornHeard = {} end
+    OverlordCharDB.hornHeard[call.kind] = { name = call.name, place = call.place, coming = call.comingSent,
+        at = GetServerTime() - math.floor(GetTime() - call.at) }
+end
+
+function CA:RestoreHorns()
+    if self._hornsRestored or InInstance() or type(OverlordCharDB) ~= "table" then return end
+    self._hornsRestored = true
+    local heard = type(OverlordCharDB.hornHeard) == "table" and OverlordCharDB.hornHeard or {}
+    for _, kind in ipairs({ "f", "g" }) do
+        local row = heard[kind]
+        local age = type(row) == "table" and GetServerTime() - (tonumber(row.at) or 0) or -1
+        if age >= 0 and age < self.CALL_SEC and type(row.place) == "table" and self:CanAnswer(row.name) then
+            self.seq = self.seq + 1
+            table.insert(self.calls, 1, { id = self.seq, at = GetTime() - age, kind = kind, name = row.name,
+                place = row.place, comingSent = row.coming })
+        end
     end
 end
 
@@ -177,9 +207,13 @@ function CA:OpenHorn()
 end
 
 -- The links a horn's chat line ends with; "" when its caller cannot be answered.
-function CA:HornLinks(kind, sender, place)
+-- age: seconds since he sounded it.
+function CA:HornLinks(kind, sender, place, age)
     if InInstance() or not self:CanAnswer(sender) then return "" end
+    self:RestoreHorns()
     local call = self:AddCall({ kind = kind, name = sender, place = place })
+    call.at = call.at - (age or 0)
+    self:SaveHorn(call)
     return " " .. Link("c", call.id, L.CALL_COMING_LINK) .. " " .. Link("j", call.id, L.CALL_JOIN_LINK)
 end
 
@@ -308,6 +342,7 @@ function CA:Coming(call)
         return false
     end
     call.comingSent = true
+    if IsHorn(call) then self:SaveHorn(call) end
     if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
     Tell(string.format(L.CALL_COMING_SENT, Shown(call.name)) .. (marked and " " .. L.CALL_PLACE_MARKED or ""))
     return true
@@ -438,6 +473,7 @@ function CA:JoinEnemy(call)
             -- He said no already: the next one.)
             if self.ask and self.ask.key == key then
                 self.ask.call, self.wish = call, nil
+                gate:Follow(Shown(witness.name), key, true, call.kind == "w" and Key(call.name) or nil, call.gate)
                 Tell(string.format(ASKED, witness.name, enemy))
                 return true
             end
@@ -881,21 +917,31 @@ function CA:LeaderName()
     return name
 end
 
+-- Of the other faction, as far as the game says: no whisper reaches him.
+local function IsEnemyUnit(unit)
+    local side = unit and UnitFactionGroup and UnitFactionGroup(unit)
+    return (side == "Alliance" or side == "Horde") and side ~= Overlord.PlayerFaction
+end
+
+CA.IsEnemyUnit = IsEnemyUnit
+
 -- Who gets the request an ordinary member cannot answer himself: his leader, else (a leader without
 -- Overlord sees nothing of it) an assistant who runs it. Second result: does he run Overlord?
+-- (2.12.1: a mixed group's leader of the other faction hears no whisper of ours.)
 function CA:WhoInvites()
-    local leader, shard = self:LeaderName(), Overlord.Shard
-    if not leader or not (shard and shard.RunsOverlord) or shard:RunsOverlord(leader) then return leader, leader ~= nil end
+    local leader, shard, enemy = self:LeaderName(), Overlord.Shard, IsEnemyUnit(LeaderUnit())
+    if not enemy and (not leader or not (shard and shard.RunsOverlord) or shard:RunsOverlord(leader)) then return leader, leader ~= nil end
+    if not (shard and shard.RunsOverlord) then return nil, false end
     if IsInRaid and IsInRaid() and UnitIsGroupAssistant then
         for i = 1, GetNumGroupMembers and GetNumGroupMembers() or 0 do
             local unit = "raid" .. i
-            if UnitIsGroupAssistant(unit) and not (UnitIsConnected and not UnitIsConnected(unit)) then
+            if UnitIsGroupAssistant(unit) and not IsEnemyUnit(unit) and not (UnitIsConnected and not UnitIsConnected(unit)) then
                 local _, name = Key(Overlord:SafeGetUnitName(unit, true))
                 if name and shard:RunsOverlord(name) then return name, true end
             end
         end
     end
-    return leader, false
+    return not enemy and leader or nil, false
 end
 
 -- Does joining us lead to OUR layer? The game takes a group to its leader's: alone or leading, yes;
@@ -1270,8 +1316,9 @@ function CA:OnMessage(text, channel, sender)
     if word == "C" then
         self:OnComing(field, sender)
     elseif word == "J" then
-        -- (Counted and named like one who said "On my way".)
-        if field == "h" then self:OnComing("h", sender) end
+        -- (Counted and named like one who said "On my way". For a horn, when we cannot invite him: our
+        -- leader may see nothing of the request, and we ask him ourselves.)
+        if field == "h" or (horn and not MayInvite()) then self:OnComing(field, sender) end
         if field == "h" and self:HelpersWait() then return end
         self:Receive(sender, field == "f" or field == "h" or self:IsGuildMate(sender), where, field == "h")
     elseif sync.IsValidWhisperTarget and sync:IsValidWhisperTarget(field) then

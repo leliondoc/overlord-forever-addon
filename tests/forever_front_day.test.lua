@@ -328,20 +328,38 @@ do
     Overlord.ClosedFrontHere = nil
 end
 
--- 12. The outposts of 2.11.0: the tenant of a closed day goes, the last guild of an open day comes back.
+-- 12. The fronts' outposts do not close with their front (2.12.1): where the player stands decides.
 do
     at(START + DAY + 7200)
-    local key, site
-    for k, s in pairs(Overlord.OutpostSites) do if s.frontId == "arathi" then key, site = k, s end end
-    assert(key, "fixture: no outpost on arathi")
-    local st = Overlord.Outpost:GetState(key)
-    st.status, st.ownerGuild, st.claimedAt = "in_progress", "New Guild", wall - 50
-    st.previousOwnerGuild, st.previousOwnerFaction, st.previousClaimedAt = "Old Guild", "Horde", START + 100
-    Overlord.Outpost:DropClosedDays()
-    assert(st.status == "in_progress" and st.previousOwnerGuild == "" and st.previousClaimedAt == 0,
-        "whoever held it since a closed day would be given it back")
-    st.previousOwnerGuild, st.previousClaimedAt = "Good Guild", wall - 900
-    Overlord.Outpost:DropClosedDays()
-    assert(st.previousOwnerGuild == "Good Guild", "a holder of the day was dropped")
+    local outpost, fronts = Overlord.Outpost, Overlord.Fronts
+    local open, closed = fronts:GetDayFrontId(), nil
+    for _, id in ipairs(fronts.Order) do if id ~= open then closed = id break end end
+    local realMap, realActive, realIn = outpost.GetPlayerMapID, fronts.activeFrontId, Overlord.InActiveFront
+    local realPhase, realInstance = Overlord.IsInCatchUpPhase, rawget(_G, "IsInInstance")
+    Overlord.IsInCatchUpPhase = function() return false end
+    IsInInstance = function() return false end
+    local realInfo, realEnum = C_Map.GetMapInfo, rawget(_G, "Enum")
+    Enum = { UIMapType = { Zone = 3 } }
+    C_Map.GetMapInfo = function(id) return { mapType = 3, name = "map " .. id, parentMapID = 0 } end
+    fronts:Activate(open)
+    fronts:Activate(closed) -- (forgets which front each map shows)
+    for _, id in ipairs({ open, closed }) do
+        local site = select(2, next(outpost:GetSitesForFront(id)))
+        assert(site, "fixture: no outpost on " .. id)
+        -- (Not in an active front, and the last front entered is another one.)
+        Overlord.InActiveFront, fronts.activeFrontId = false, id == open and closed or open
+        outpost.GetPlayerMapID = function() return site.mapID end
+        assert(outpost:ResolveSiteByMapID(site.mapID) == site, "outpost of " .. id .. " not found on its map")
+        assert(outpost:IsGameplayContextActive(site) == true, "outpost of " .. id .. " cannot be taken")
+        outpost.GetPlayerMapID = function() return 1 end
+        assert(not outpost:IsGameplayContextActive(site), "outpost of " .. id .. " taken from another map")
+        local listed = false
+        for _, s in ipairs(outpost:GetSitesOnMap(site.mapID)) do listed = listed or s == site end
+        assert(listed, "outpost of " .. id .. " not on its map")
+        assert(outpost:IsStandaloneOpenWorldDisplayMap(site.mapID) == (id == closed), "who draws the outpost of " .. id)
+    end
+    C_Map.GetMapInfo, Enum = realInfo, realEnum
+    outpost.GetPlayerMapID, fronts.activeFrontId, Overlord.InActiveFront = realMap, realActive, realIn
+    Overlord.IsInCatchUpPhase, IsInInstance = realPhase, realInstance
 end
 print("Front of the day: calendar, dates, network, late captures, guild of a point, saves of 2.11.0 and the turn OK")

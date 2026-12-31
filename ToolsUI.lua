@@ -502,7 +502,7 @@ function UI:Place()
             local outer = onRight and right + K.W or instead and left or left - K.W
             local out = onRight and outer + K.W <= screen + K.SLACK
                 or not onRight and not map and outer + K.SLACK >= K.W
-            Overlord.BattleReportUI:Dock(frame, main, onRight, out, not onRight and roomRight)
+            Overlord.BattleReportUI:Dock(frame, main, onRight, out, not onRight and roomRight, instead)
         end
     end
     if Overlord.GroupFinderUI then Overlord.GroupFinderUI:OnPanelLayoutChanged() end
@@ -558,7 +558,7 @@ local function PaintAnswer()
     local row = frame.answerBtn
     row.icon:SetDesaturated(not call)
     row.icon:SetAlpha(call and 1 or 0.5)
-    row.line:SetText(call and string.format(call.comingSent and L.CALL_COMING_SENT
+    row.line:SetText(call and string.format(call.comingSent and T("TOOLS_ANSWER_SENT", "%s: you are on your way")
         or T("TOOLS_ANSWER_LIVE", "%s is calling you"), name) or L.CALL_NONE or "")
     row.status:SetText(call and string.format(T("BR_MINUTES", "%d min"), math.ceil(left / 60)) or "")
 end
@@ -616,7 +616,9 @@ end
 -- The next planned group, ours or the one we signed up to.
 local function PaintGroups()
     local GF = Overlord.GroupFinder
-    local start = GF and GF.Ahead and (GF.Ahead(GF.own) or GF.Ahead(GF:Booking()))
+    local start = GF and GF.Ahead and GF.Ahead(GF.own)
+    local booked = GF and GF.Ahead and GF.Ahead(GF:Booking())
+    if booked and (not start or booked < start) then start = booked end
     frame.groupsBtn.line:SetText(start and string.format(T("TOOLS_GROUPS_PLAN", "Your group starts at %s"), GF.Clock(start))
         or T("TOOLS_GROUPS_DESC", ""))
 end

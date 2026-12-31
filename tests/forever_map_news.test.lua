@@ -154,8 +154,9 @@ assert(#said == 0, "a capture another client had just said was said again: " .. 
 line = table.concat(sync:GetCrossFactionDiagnostics(), " ")
 assert(line:find("1 captures left to someone who said them first", 1, true), "not reported: " .. line)
 
--- (5) Many captures at once (a bridge back after a long absence): the twelve newest,
--- in three pages at most; captures older than two hours are left to the usual pulls.
+-- (5) Many captures at once (a bridge back after a long absence): the twelve newest first,
+-- in three pages at most, the others in the next round (2.12.1: they were dropped for good, and the
+-- faction kept a third map); captures older than two hours are left to the usual pulls.
 advance(60)
 said = {}
 assert(#plain >= 16, "fixture: not enough zones")
@@ -164,7 +165,8 @@ set(plain[16].id, "Horde", T - 8000)
 pages = snapshot()
 for i = 1, 16 do set(plain[i].id, "Alliance", T - 9000 - i) end
 deliver(pages, "Enemy Friend")
-advance(20)
+advance(8)
+local firstRound = #said
 assert(#said >= 1 and #said <= 3, "news pages: " .. #said)
 local text, count = saidText(), 0
 for i = 1, 15 do
@@ -173,9 +175,13 @@ end
 assert(count == 12, "captures announced: " .. count)
 assert(text:find(plain[1].id .. ":H:", 1, true) and not text:find(plain[15].id .. ":H:", 1, true),
     "the newest captures were not the ones announced")
+advance(20)
+text = saidText()
+for i = 13, 15 do assert(text:find(plain[i].id .. ":H:", 1, true), "a capture past the first round was never told: " .. i) end
 assert(not text:find(plain[16].id .. ":H:", 1, true), "a capture older than two hours was announced")
-for _, m in ipairs(said) do
-    assert(m.payload:match("^@P%-%d+%-%d+:%d+:" .. #said .. "|") and sync:ChannelCarries("ZA", m.payload, true),
+assert(not text:find(plain[16].id .. ":H:", 1, true), "a capture older than two hours was announced")
+for i, m in ipairs(said) do
+    assert(m.payload:match("^@P%-%d+%-%d+:%d+:" .. (i <= firstRound and firstRound or #said - firstRound) .. "|") and sync:ChannelCarries("ZA", m.payload, true),
         "a news page would not reach the channel: " .. m.payload:sub(1, 30))
 end
 
@@ -258,9 +264,9 @@ assert(line:find("1 captures left to someone who said them first", 1, true),
 -- expires in our relay queue after the announcement).
 assert(not sync:NoteMapNews(Z2, nil, true), "a capture already announced was queued again")
 
--- (11) A change of owner that our own live traffic contradicts is applied (the friend's
--- reply is the only door to its side) but is not ours to spread, and no presence is
--- brought forward for it.
+-- (11) 2.12.1: a change of owner is applied and announced even when our own live traffic showed our
+-- side taking that point a moment ago: the other side took it since, on another layer. (Not
+-- announced, our mates kept the old owner.) A capital still waits for a second source.
 advance(60)
 said, presences = {}, 0
 sync:NoteLiveZoneTraffic(Z3, "Alliance")
@@ -270,10 +276,10 @@ set(Z3, "Alliance", T - 9300)
 deliver(pages, "Enemy Friend")
 assert(state(Z3) == "Horde@" .. (T - 15), "the friend's reply was held: " .. state(Z3))
 advance(20)
-assert(#said == 0 and presences == 0, "a contradicted change of owner was announced: " .. saidText())
+assert(#said == 1 and said[1].payload:find(Z3 .. ":H:", 1, true), "a later capture on another layer was kept to ourselves: " .. saidText())
 
 -- (12) Our presence after an announcement: once a minute at most.
-advance(120)
+advance(200)
 said, presences = {}, 0
 set(Y, "Horde", T - 12)
 pages = snapshot()
@@ -387,8 +393,8 @@ line = table.concat(sync:GetCrossFactionDiagnostics(), " ")
 assert(line:find("1 announcements given up", 1, true), "not reported: " .. line)
 
 -- (18) One announcement per friend per two minutes: what the same friend teaches again
--- meanwhile is applied here and not said (a friend whose maps keep changing, or who
--- sends maps nobody asked for, cannot make us speak every fifteen seconds).
+-- meanwhile is applied here and said together once they are over (a friend whose maps keep
+-- changing, or who sends maps nobody asked for, cannot make us speak every fifteen seconds).
 advance(300)
 said = {}
 local function fromSameFriend(zoneId, ct)
@@ -404,9 +410,32 @@ assert(#said == 1, "fixture: the friend's first map was not announced: " .. #sai
 fromSameFriend(Z2, T + 2)
 advance(40)
 assert(#said == 1, "a second map of the same friend within two minutes was announced: " .. saidText())
-advance(120)
+advance(90)
+assert(#said == 2 and said[2].payload:find(Z2 .. ":H:" .. (T + 2), 1, true),
+    "what the friend taught meanwhile was never said: " .. saidText())
+advance(121)
 fromSameFriend(Z3, T + 3)
 advance(20)
-assert(#said == 2 and said[2].payload:find(Z3 .. ":H:" .. (T + 3), 1, true),
+assert(#said == 3 and said[3].payload:find(Z3 .. ":H:" .. (T + 3), 1, true),
     "the same friend was not listened to again after two minutes: " .. saidText())
+-- (19) A capture learnt on a point under assault is said too: the owner beneath the assault, as a map
+-- gives it. Told to nobody, only we had it once the assault was given up.
+advance(300)
+said = {}
+do
+    local z = sync:MapNewsZone(Z1)
+    set(Z1, "Horde", T + 40)
+    z.status, z.owner, z.previousOwner = "in_progress", "Alliance", "Horde"
+    local base = { id = Z1, status = "captured", owner = "Horde", capturedTime = T + 40, updatedAt = T + 40 }
+    local realLease = Overlord.CaptureLease
+    Overlord.CaptureLease = setmetatable({ GetPersistableView = function(_, zone) return zone == z and base or zone end },
+        { __index = realLease })
+    local owner, at = sync:MapNewsHeld(z)
+    assert(owner == "Horde" and at == T + 40, "the owner beneath the assault: " .. tostring(owner) .. "@" .. tostring(at))
+    assert(sync:NoteMapNews(Z1, T + 40, true), "a capture beneath an assault was not taken")
+    advance(20)
+    assert(#said == 1 and said[1].payload:find(Z1 .. ":H:" .. (T + 40), 1, true), "it was not said: " .. saidText())
+    Overlord.CaptureLease = realLease
+    set(Z1, "Alliance", T - 9950)
+end
 print("Forever map news: learnt from the other faction's map, said once in three pages at most, never echoed")

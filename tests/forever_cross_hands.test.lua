@@ -167,11 +167,20 @@ hear("Orc Capturer,Hand One,Hand Two,Abri Bridger", "ZS", start("barrens_crossro
 advance(3)
 assert(#queuedWith("OURSMARK") == 0 and #queued == before, "our own capture, back from the other side, was passed on again")
 
--- A5. Anything else with four names stops as ever (a capture's end has its own way: map news).
+-- A5. The end of their capture with four names starts again under its author's name and ours, like its
+--     start; with fewer it goes on as it is.
 hear("Alda Capturer,Hand One,Hand Two,Abri Bridger", "C", "elwynn_goldshire:x:Alliance:ENDMARK", "Abri Bridger", "BNET", 777)
 hear("Alda Capturer,Hand One,Hand Two,Abri Bridger", "ZS", "elwynn_goldshire:captured::0:A:w1:DONEMARK", "Abri Bridger", "BNET", 777)
+hear("Alda Capturer,Abri Bridger", "C", "elwynn_goldshire:x:Alliance:SHORTMARK", "Abri Bridger", "BNET", 777)
 advance(3)
-assert(#queuedWith("ENDMARK") == 0 and #queuedWith("DONEMARK") == 0, "another kind of packet lost its hands")
+for _, mark in ipairs({ "ENDMARK", "DONEMARK" }) do
+    rows = queuedWith(mark)
+    assert(#rows == 1 and #rows[1].path == 2 and rows[1].path[1] == "Alda Capturer" and rows[1].path[2] == "Local Tester",
+        "the end of a capture of theirs, four names: " .. mark .. " " .. (rows[1] and table.concat(rows[1].path, ",") or "not passed on"))
+    assert(bnetWith(mark) == 0, "it went back to the friend it came from")
+end
+rows = queuedWith("SHORTMARK")
+assert(#rows == 1 and #rows[1].path == 3, "with two names it goes on as it is")
 
 -- A5b. A fight bracket of "Recent activity" (FK) with four names from over there: passed on under
 --      its author's name and ours, like a release, and never back to the friend it came from.
@@ -209,14 +218,24 @@ net:NoteBNetHeard(777)
 net.peers["hand three"] = { name = "Hand Three", at = clock, via = "Hand Three", transport = "WHISPER", hops = 1 }
 sent, bnet, queued = {}, {}, {}
 hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZS", start("barrens_crossroads", "H", "FIFTHMARK"), "Hand Three", "WHISPER")
+-- 2.12.1: so does its end, the capture itself; a capture of the other side come back to us does not.
+hear("Orc Capturer,Hand One,Hand Two,Hand Three", "C", "barrens_crossroads:x:Horde:FIFTHEND", "Hand Three", "WHISPER")
+hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZS", "barrens_crossroads:captured::0:H:w1:FIFTHDONE", "Hand Three", "WHISPER")
+hear("Alda Capturer,Hand One,Hand Two,Hand Three", "C", "elwynn_goldshire:x:Alliance:THEIREND", "Hand Three", "WHISPER")
 advance(3)
+for _, marker in ipairs({ "FIFTHEND", "FIFTHDONE" }) do
+    rows = queuedWith(marker)
+    assert(#rows == 1 and rows[1].crossOnly == true and #rows[1].path == 2 and bnetWith(marker) == 1,
+        "the end of a capture come with four names did not cross: " .. marker)
+end
+assert(#queuedWith("THEIREND") == 0, "a capture of the other side was sent back to it")
 rows = queuedWith("FIFTHMARK")
 assert(#rows == 1 and rows[1].crossOnly == true, "the fifth in line told its friend of the other side nothing: " .. #rows)
 assert(#rows[1].path == 2 and rows[1].path[1] == "Orc Capturer" and rows[1].path[2] == "Local Tester",
     "its path: " .. table.concat(rows[1].path, ","))
 assert(bnetWith("FIFTHMARK") >= 1, "no Battle.net copy left")
 assert(sentWith("FIFTHMARK") == 0, "a copy for the other side only went to our own side (channel, group, whisper)")
-assert((net.stats.crossHandsSent or 0) == 1)
+assert((net.stats.crossHandsSent or 0) == 3)
 
 -- B2. A capture of the other side with its four names on our side: it stops (it is theirs).
 sent, bnet, queued = {}, {}, {}
@@ -257,14 +276,31 @@ do
         hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZS", start("barrens_crossroads", "H", "SHAREMARK" .. i .. "x"), "Hand Three", "WHISPER")
     end
     advance(3)
+    -- (2.12.1: never the end of a capture: elected away by every bridge, the other side waited for a map.)
+    for i = 1, 60 do
+        hear("Orc Capturer,Hand One,Hand Two,Hand Three", "C", "barrens_crossroads:x:Horde:FINALMARK" .. i .. "x", "Hand Three", "WHISPER")
+    end
+    advance(3)
+    assert(#queuedWith("FINALMARK") == 60, "ends of captures left to the election: " .. #queuedWith("FINALMARK"))
     local crossed = #queuedWith("SHAREMARK")
     assert(crossed >= 1 and crossed <= 20, "of 60 starts heard fifth in line, crossed with 80 bridges about: " .. crossed)
 end
 
 -- B7. No live friend over there: nothing.
 friends[1], friends.faction[777] = nil, nil
+advance(200) -- (what is still queued above goes or expires)
 sent, bnet, queued = {}, {}, {}
 hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZS", start("barrens_crossroads", "H", "ALONEMARK"), "Hand Three", "WHISPER")
 advance(3)
 assert(#queued == 0 and #bnet == 0, "a copy was made for a friend that is not there")
+-- 2.12.1: nobody links us to the other faction any more: said after half an hour without any word.
+clock = clock + 5000
+assert(net:NoLinkToOtherFaction(), "no friend, no bridge around, no capture of theirs: a link is claimed")
+s._enemyFinalAt = clock - 60
+assert(not net:NoLinkToOtherFaction(), "a capture of theirs heard a minute ago is a link")
+s._enemyFinalAt = clock - 1801
+assert(net:NoLinkToOtherFaction(), "a capture of theirs half an hour old is no link")
+friends[1], friends.faction[777] = 777, "Alliance"
+net:NoteBNetHeard(777)
+assert(net:NoLinkToOtherFaction() == not net:HasLiveEnemyBridge() and net:HasLiveEnemyBridge(), "a live friend is a link")
 print("Cross hands: the fifth in line still tells its friends of the other side the start of a capture of ours, and nobody else")

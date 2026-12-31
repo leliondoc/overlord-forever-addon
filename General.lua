@@ -23,7 +23,6 @@ end
 function Overlord.General:EntryStaleSec()
     return ChainCarriesPositions() and self.ENTRY_STALE_CHAIN_SEC or self.ENTRY_STALE_SEC
 end
-Overlord.General.COLLISION_WINDOW_SEC = 3
 Overlord.General.TOMBSTONE_SEC = 90
 
 -- Badges Général (API Warfronts) : bannières faction carte Warfronts
@@ -594,6 +593,12 @@ end
 
 local function NotifyEnemyGeneralClaimed(senderName, frontName, claimTs, faction)
     if not L or not L.GENERAL_ENEMY_ASSUMED then return end
+    -- (Said once per claim: his positions cross by a few friends only, and come and go.)
+    local key = Overlord.General:GetPoolTag() .. ":" .. tostring(faction or "") .. ":" .. tostring(SenderKey(senderName) or "")
+        .. ":" .. tostring(claimTs or 0)
+    local now = GetTime()
+    if TransientIsRecent(allyAlertState, key, now)
+        or not RememberTransientDedup(allyAlertState, key, now, ALLY_GENERAL_ALERT_DEDUP_SEC) then return end
     local short = (senderName or "?"):match("^(.-)%-") or senderName or "?"
     local chatLine = "|cFFFFD100[Overlord]|r "
         .. string.format(L.GENERAL_ENEMY_ASSUMED, short, frontName or "")
@@ -676,20 +681,26 @@ local function SnapCoordCenti(v)
     return math.floor((tonumber(v) or 0) * 100 + 0.5)
 end
 
+Overlord.General.CLAIM_SKEW_SEC = 900
+local function ServerSeconds()
+    return Overlord.ServerNow and Overlord.ServerNow() or time()
+end
+
 function Overlord.General:CanAcceptClaim(faction, holder, claimTs, pool)
     if not PoolMatches(pool) then return false end
     if not faction then return false end
     if IsTombstoned(pool, faction, holder, claimTs) then return false end
+    -- (A date ahead of the server's: a PC clock gone wrong. The relay drops such positions too.)
+    if claimTs > ServerSeconds() + self.CLAIM_SKEW_SEC then return false end
     local slot = GetSlotTable(pool, faction)
     if slot and SenderMatches(slot.holder, holder) then
         return claimTs >= (tonumber(slot.claimTs) or 0)
     end
     if not slot or not self:IsSlotFresh(slot) then return true end
-    local age = time() - (slot.claimTs or 0)
-    if age <= self.COLLISION_WINDOW_SEC then
-        return CompareClaimWinner({ holder = holder, claimTs = claimTs }, slot)
-    end
-    return false
+    -- (2.12.1: at any time, not only within three seconds. A claim takes several seconds from hand to
+    -- hand, and a second leader who had not heard of the first one kept a command of his own for good.
+    -- The oldest one stays: whoever commands does not lose it to a leader who has just logged in.)
+    return CompareClaimWinner(slot, { holder = holder, claimTs = claimTs })
 end
 
 function Overlord.General:ApplyRemoteClaim(sender, faction, pool, mapX, mapY, mapID, claimTs, showPopup)
@@ -707,15 +718,20 @@ function Overlord.General:ApplyRemoteClaim(sender, faction, pool, mapX, mapY, ma
         existingSlot.lastMoveTs = GetTime()
         return true
     end
+    local deposed = false
     if faction == Overlord.PlayerFaction
         and localIsGeneral and not SenderMatches(sender, myName) and ClearLocalGeneralState then
+        deposed = true
         ClearLocalGeneralState()
         OnGeneralSlotCleared()
     end
     self:SetActive(sender, faction, claimTs, mapX, mapY, mapID, GetTime(), pool)
 
     local frontName = ResolveFrontNameFromMapID(mapID)
-    if showPopup and faction == Overlord.PlayerFaction and not sameClaimResync then
+    if deposed then
+        -- (He pressed the button: he reads who commands.)
+        NotifyGeneralReceived(sender, frontName)
+    elseif showPopup and faction == Overlord.PlayerFaction and not sameClaimResync then
         if myName and not SenderMatches(sender, myName) then
             TryNotifyAllyGeneralAssumed(sender, faction, frontName, claimTs)
         end
@@ -738,7 +754,8 @@ function Overlord.General:ApplyRemotePosition(sender, faction, pool, mapX, mapY,
     if (tonumber(posTs) or 0) <= 0 then return false end
 
     local slot = GetSlotTable(pool, faction)
-    if not slot then
+    -- (Another commander, or a newer claim of this one: his position says who commands too.)
+    if not slot or not SenderMatches(slot.holder, sender) or slot.claimTs ~= claimTs then
         if IsTombstoned(pool, faction, sender, claimTs) then return false end
         if not self:ApplyRemoteClaim(sender, faction, pool, mapX, mapY, mapID, claimTs, false) then
             return false
@@ -747,7 +764,6 @@ function Overlord.General:ApplyRemotePosition(sender, faction, pool, mapX, mapY,
         if slot then slot.lastPosTs = posTs end
         return true
     end
-    if not SenderMatches(slot.holder, sender) or slot.claimTs ~= claimTs then return false end
     if posTs and slot.lastPosTs and posTs < slot.lastPosTs then return false end
 
     local moved = SnapCoordCenti(slot.mapX) ~= SnapCoordCenti(mapX)
@@ -957,14 +973,23 @@ end
 
 function Overlord.General:StartPositionTicker()
     self:StopPositionTicker()
+    local onFrontAt = GetTime()
     gpTicker = C_Timer.NewTicker(self.GP_INTERVAL, function()
         if not localIsGeneral or Overlord.InstanceSuspended then
             Overlord.General:StopPositionTicker()
             return
         end
         -- (Off the front maps for a moment: silent, but still there when he comes back. A front
-        -- closed today has no entry to start it again.)
-        if not IsGeneralFrontContext() then return end
+        -- closed today has no entry to start it again. Once everybody else has forgotten him, he
+        -- gives the command back: his row said "You command" while another one led.)
+        if not IsGeneralFrontContext() then
+            if GetTime() - onFrontAt > Overlord.General:EntryStaleSec() and Overlord.General:TryRelease(true)
+                and L and L.GENERAL_RELEASED_SELF and Overlord.PrintNotification then
+                Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. L.GENERAL_RELEASED_SELF)
+            end
+            return
+        end
+        onFrontAt = GetTime()
         if not Overlord.General:IsRaidLeader() then
             Overlord.General:TryRelease(true)
             Overlord.General:StopPositionTicker()
@@ -1015,6 +1040,8 @@ function Overlord.General:PersistSession()
         mapY = slot and slot.mapY,
         mapID = slot and slot.mapID,
         campaignEpoch = CampaignEpoch(),
+        by = GetLocalFullName(),
+        at = time(),
     }
 end
 
@@ -1058,6 +1085,16 @@ function Overlord.General:TryRestoreLocalGeneral()
 
     local sess = OverlordDB.generalSession
     if (sess.campaignEpoch or 0) ~= CampaignEpoch() then
+        self:ClearPersistedSession()
+        return false
+    end
+
+    -- (2.12.1: a reload or a short cut only, on the same character. The command came back days later, or
+    -- on another character of the account, without a click.)
+    local me = GetLocalFullName()
+    if not me or me == "" then return false end
+    if not sess.by or not SenderMatches(sess.by, me)
+        or math.abs(time() - (tonumber(sess.at) or 0)) > self.ENTRY_STALE_CHAIN_SEC then
         self:ClearPersistedSession()
         return false
     end
@@ -1199,7 +1236,7 @@ function Overlord.General:TryClaim(silentFail)
         return false
     end
 
-    local claimTs = time()
+    local claimTs = ServerSeconds()
     local myName = GetLocalFullName()
     localIsGeneral = true
     localClaimTs = claimTs

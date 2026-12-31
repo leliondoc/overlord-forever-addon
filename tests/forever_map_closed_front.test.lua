@@ -112,9 +112,10 @@ assert(drawn("elwynn") == "elwynn", "emblems of the wrong fronts: " .. drawn("el
 closed = {}
 assert(outpost:ShouldProjectOutpostPinOnMap(site, 1415) and #outpost:GetSitesOnMap(1417) == 1, "fixture: the open front's outpost")
 closed.arathi = true
-assert(not outpost:ShouldProjectOutpostPinOnMap(site, 1415), "the outpost of a closed front is on the continent map")
-assert(#outpost:GetSitesOnMap(1417) == 0, "the outpost of a closed front is on its zone map")
+-- 2.12.1: keeps and front outposts do not follow the calendar: they stay on both maps.
+assert(outpost:ShouldProjectOutpostPinOnMap(site, 1415), "the outpost of a closed front left the continent map")
+assert(#outpost:GetSitesOnMap(1417) == 1, "the outpost of a closed front left its zone map")
 local alone
 for _, s in pairs(e.Overlord.OutpostSites) do if not s.frontId and not s.isFortress and not s.regionalMapIDs then alone = s end end
 assert(not alone or outpost:ShouldProjectOutpostPinOnMap(alone, 1415), "an outpost outside the fronts went too")
-print("Closed fronts are drawn neither on their map nor on the continent; outposts outside the fronts stay OK")
+print("Closed fronts are drawn neither on their map nor on the continent; every outpost stays OK")

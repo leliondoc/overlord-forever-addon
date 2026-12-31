@@ -28,6 +28,7 @@ Overlord.InActiveFront = false
 Overlord.Ressources = { IsInOverlordKillZone = function() return false end }
 Overlord.Zones.GetCurrentPlayerZone = function() return nil end
 Overlord.L.KILL_CONFIRM = "%s: %d"
+Overlord.L.VERSION_OUTDATED = "newer version: %s"
 local sent
 Overlord.Sync.BroadcastKill = function(_, zoneId, total, eligible)
     sent = { zoneId = zoneId, total = total, eligible = eligible }

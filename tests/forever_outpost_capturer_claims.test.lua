@@ -1168,6 +1168,20 @@ do
     tick(6)
     local sumOpen, digestOpen = sync:GetOutpostMapContent()
     assert(sumOpen == sum0 + moonAt and digestOpen ~= digest0, "a site past its stamp date is not in our stamps")
+    -- 2.12.1: the same for an outpost held since a day its front was closed, until every client takes it.
+    local realFronts, realFrontId = Overlord.Fronts, site.frontId
+    site.frontId = "arathi"
+    Overlord.Fronts = setmetatable({ IsFactDateOpen = function(_, _, at) return at ~= moonAt end }, { __index = realFronts })
+    tick(6)
+    if now < 1799247600 then
+        assert(sync:GetOutpostMapContent() == sum0, "an outpost taken on a closed day keeps two versions apart")
+        -- (The newest capture says it all the same: nobody of the other faction would ask for the map.)
+        fresh.claimedAt, moonAt = now, now
+        tick(6)
+        local served, known = sync:GetOutpostMapStamps()
+        assert(served == now - 6 and known == now - 6 and sync:GetOutpostMapContent() == sum0, "a capture of a closed day is never asked for")
+    end
+    Overlord.Fronts, site.frontId = realFronts, realFrontId
     site.stampFrom = stampFrom
     for k in pairs(fresh) do fresh[k] = nil end
     for k, v in pairs(savedFresh) do fresh[k] = v end

@@ -2005,6 +2005,7 @@ function Overlord.ZoneControl:CaptureZone(zone)
         Overlord.Leaderboard:AddPlayerCapture(pname, zone.id)
         Overlord.Sync:MarkLbCaptureBatchCredited(zone.id, capTs, pname)
     end
+    if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zone.id, capTs) end
 
     -- Broadcast la capture (declencheur seul dans le payload C ; voir Sync.BroadcastCapture)
     if Overlord.Sync then

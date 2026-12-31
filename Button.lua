@@ -254,8 +254,10 @@ end
 local function WireGeneralRow(btn)
     if not btn or not btn.icon then return end
     generalBtnFrame = btn
-    btn:SetScript("OnClick", function()
+    btn:SetScript("OnClick", function(row)
         Overlord.Button:OnGeneralClick()
+        -- (Its tooltip tells what the next click does.)
+        if GameTooltip and GameTooltip:GetOwner() == row then row:GetScript("OnEnter")(row) end
     end)
     btn:HookScript("OnEnter", function(self)
         TipBeside(self)
@@ -544,7 +546,7 @@ function Overlord.Button:OnClick(confirmed)
             Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. string.format(
                 L.FACTION_CALL_COOLDOWN_SHARED, FormatCooldown(remAfter)))
         else
-            Overlord:PrintNotification("|cFFFF8C33[Overlord]|r " .. L.FACTION_CALL_NO_ONLINE)
+            Overlord:PrintNotification("|cFFFF8C33[Overlord]|r " .. L.CALLHELP_NOBODY)
         end
         return
     end

@@ -44,6 +44,7 @@ Gate.WITNESS_SEC, Gate.WITNESS_MAX = 240, 4
 Gate.QUIET_SEC = 100         -- an ally said he sees him: we need not
 Gate.AGAIN_SEC = 90          -- our own line for one place is said again after that (CA.WISH_SEC outlives it)
 Gate.WAIT_MIN, Gate.WAIT_SPREAD, Gate.WAIT_CROWD = 1, 8, 20
+Gate.SHORT_SEC = 15          -- few whispers left: our word waits that long for a better moment
 Gate.WAIT_BUSY = 10          -- one who would have to click to invite lets the others speak first
 Gate.TELL_SEC = 60           -- a line older than that when it arrives names nobody any more
 Gate.EARLY_SEC = 10          -- a move that long before we are known to be there was the right one
@@ -71,7 +72,7 @@ Gate.TRAVEL_SEC = 900        -- in the group, still on the way: the place is giv
 
 Gate.rows = {}
 Gate.met, Gate.metCount = {}, 0
-Gate.host, Gate.saidAt, Gate.armed = {}, {}, {}
+Gate.host, Gate.saidAt, Gate.armed, Gate.shortSince = {}, {}, {}, {}
 Gate.witnesses = {}
 Gate.wanted = {}             -- enemy key -> place, for the captures of rows
 Gate.ownTaken = {}           -- front point -> when we took it ourselves
@@ -290,7 +291,17 @@ function Gate:SayWitness(place)
     -- (Nothing would leave now, or nobody could join us: looked at again a little later.)
     local dir, again = Overlord.ChannelDirectory, now - self:AgainSec(place)
     if not self:CanHost() then self.saidAt[place] = again + 20 return false end
-    if dir and dir.SightMayWhisper and not dir:SightMayWhisper() then self.saidAt[place] = again + 10 return false end
+    if Overlord.Sync.ChannelKillDue and Overlord.Sync:ChannelKillDue() then self.saidAt[place] = again + 3 return false end
+    if dir and dir.SightMayWhisper then
+        -- (Three whispers at once, or what there is after SHORT_SEC of waiting.)
+        local since = self.shortSince[place]
+        if since and now - since > 60 then since = nil end
+        if not dir:SightMayWhisper(since and now - since >= self.SHORT_SEC and 1 or 3) then
+            self.shortSince[place], self.saidAt[place] = since or now, again + 5
+            return false
+        end
+        self.shortSince[place] = nil
+    end
     local _, me = KeyOf(Me())
     if not me or (fight and not self:InFight(place:sub(3)))
         or (not fight and (not host or not self:Sees(host.key) or not self:EnemyRow(place))) then return false end
@@ -696,8 +707,12 @@ function Gate:List()
     local now, list, sync = GetTime(), {}, Overlord.Sync
     local fronts, shard = Overlord.Fronts, Overlord.Shard
     for place, row in pairs(self.rows) do
-        if self:IsLive(row, now) and row.name ~= Me() then
-            local kind, id = self:Split(place)
+        local kind, id = self:Split(place)
+        -- (A keep or an outpost our side has taken: over, nobody is asked for it any more.)
+        local st = kind == "o" and row.faction == Overlord.PlayerFaction and Overlord.Outpost
+            and Overlord.Outpost.GetState and Overlord.Outpost:GetState(id)
+        local taken = st and st.status and st.status ~= "in_progress"
+        if not taken and self:IsLive(row, now) and row.name ~= Me() then
             local near = kind == "z" and Overlord.InActiveFront == true and fronts and fronts.GetZone
                 and (select(2, fronts:GetZone(id)) or {}).id == fronts.activeFrontId or false
             local mark = sync and sync.CaptureMarkFor and sync:CaptureMarkFor(kind, id, row.name) or nil
@@ -722,6 +737,7 @@ function Gate:Sweep()
         if self:IsLive(row, now) then left = left + 1 else self:Drop(place) end
     end
     for place, host in pairs(self.host) do if now - host.at > self.HOST_SEC then self.host[place] = nil else left = left + 1 end end
+    for place, at in pairs(self.shortSince) do if now - at > 60 then self.shortSince[place] = nil end end
     for place, at in pairs(self.saidAt) do if now - at > self:AgainSec(place) then self.saidAt[place] = nil end end
     for place, list in pairs(self.witnesses) do
         if not list[1] or now - list[1].at > self.WITNESS_SEC then self.witnesses[place] = nil else left = left + 1 end
@@ -828,7 +844,7 @@ function Gate:NoteInvite(name, otherLayer)
     local asked = follow.names[key]
     if not asked then return false end
     -- (Our request waits for his click as long as his line does: his answer, however late.)
-    if asked.via and GetTime() - asked.at < Overlord.CallAnswer.CALL_SEC then follow.at = GetTime() end
+    if GetTime() - asked.at < Overlord.CallAnswer.CALL_SEC then follow.at = GetTime() end
     -- (From far away the answer says nothing of the place we are going to.)
     if type(otherLayer) == "boolean" then asked.same = not otherLayer and self:AtPlace(asked.place) end
     return true

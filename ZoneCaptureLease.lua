@@ -581,6 +581,13 @@ function Lease:RestoreLocalWave(zone, rawWave)
     zone._localCaptureWaveId = waveId
     zone._localCaptureOpenedAt = GetTime() - math.max(0, tonumber(zone.holdTimeElapsed) or 0)
     zone._captureReleaseSentWave = nil
+    -- 2.12.1: the owner under it too, from what was saved: without it a capture made on another layer
+    -- meanwhile was refused for the rest of ours.
+    if zone._localCaptureBase == nil and (zone.previousOwner == "Alliance" or zone.previousOwner == "Horde")
+        and (tonumber(zone.capturedTime) or 0) > 0 then
+        zone._localCaptureBase = { status = "captured", owner = zone.previousOwner,
+            capturedTime = tonumber(zone.capturedTime), updatedAt = tonumber(zone.capturedTime) }
+    end
     return true
 end
 
@@ -775,17 +782,6 @@ function Lease:MapEntryPostdates(zone, rawCt, sinceWave)
     if not sinceWave then return true end
     local now = Overlord.ServerNow and Overlord.ServerNow() or time()
     return ct >= now - (GetTime() - (tonumber(remote.openedAt) or GetTime())) - 30
-end
-
--- 2.0.1: could the followed wave have reached its hold by now (the hold it had when
--- first seen here, plus the time since, thirty seconds of margin)?
-function Lease:WaveCouldHaveFinished(zone)
-    local remote = zone and zone._remoteCaptureLease
-    if type(remote) ~= "table" then return false end
-    local required = tonumber(remote.effectiveRequired) or BASE_HOLD_REQUIRED
-    local progressed = (tonumber(remote.openedHold) or 0)
-        + (GetTime() - (tonumber(remote.openedAt) or GetTime()))
-    return progressed >= required - 30
 end
 
 -- Prepare une resolution ZA totalement detachee pendant le dry-run atomique.
@@ -1903,6 +1899,13 @@ function Lease:FinalSatisfiesLocalRequirement(zone, owner, originName, waveId, f
         and observedDuration >= required - 15
 end
 
+-- 2.12.1: the owner under our capture may have moved since it began (MoveLocalBase): an ally's final from
+-- before that, told again late, ends nothing.
+local function NewerThanBase(zone, dated)
+    local base = zone._localCaptureBase
+    return type(base) ~= "table" or dated > (tonumber(base.capturedTime) or 0)
+end
+
 -- 2.1.1: on a refused channel the guild hears one copy of a capture and those holding others keep
 -- quiet, so a co-capturer holding a separate wave (anyone who stepped on the point before the
 -- start could be heard) would refuse it, and lose the point on leaving before that wave's timer
@@ -1912,9 +1915,58 @@ function Lease:GuildFinalEndsLocalWave(zone, owner, ts)
     local guild = Overlord.GuildLane
     if owner ~= zone.owner or not guild or not guild:HeardFromAuthor() then return false end
     local openedAt, dated = tonumber(zone._localCaptureOpenedAt), tonumber(ts)
-    if not openedAt or not dated then return false end
+    if not openedAt or not dated or not NewerThanBase(zone, dated) then return false end
     local nowWall = Overlord.ServerNow and Overlord.ServerNow() or time()
     return dated >= nowWall - (GetTime() - openedAt) - GUILD_FINAL_SLACK
+end
+
+-- 2.12.1: the same for a member of our group, whose client tells us himself (the game names the
+-- sender): on another layer he starts and finishes a capture of his own on the point where we run
+-- ours. His final was refused, and on giving up ours we alone went back to the former owner.
+function Lease:GroupFinalEndsLocalWave(zone, originName, owner, ts)
+    if owner ~= zone.owner or not self:IsGroupMember(originName) then return false end
+    local sync = Overlord.Sync
+    if not sync or not sync.IsUnauthenticatedRelayOrigin or sync:IsUnauthenticatedRelayOrigin(originName) then
+        return false
+    end
+    local openedAt, dated = tonumber(zone._localCaptureOpenedAt), tonumber(ts)
+    if not openedAt or not dated or not NewerThanBase(zone, dated) then return false end
+    local nowWall = Overlord.ServerNow and Overlord.ServerNow() or time()
+    return dated >= nowWall - (GetTime() - openedAt) - GUILD_FINAL_SLACK
+end
+
+-- 2.12.1: a capture made on another layer while we run our own on the same point. Ours goes on, but
+-- from that owner and date: should it fail, the point goes back to what everybody else shows, and
+-- what depends on the point (prerequisites, our maps) follows the right owner meanwhile.
+function Lease:MoveLocalBase(zone, owner, ts)
+    local base = zone and zone.holdAuthorityLocal and zone.status == "in_progress" and zone._localCaptureBase
+    local dated = tonumber(ts)
+    if type(base) ~= "table" or not dated or (owner ~= "Alliance" and owner ~= "Horde") then return false end
+    -- (Two captures in one second: the owner every map settles on, Sync DeterministicCaptureTieOwner.)
+    local from, sync = tonumber(base.capturedTime) or 0, Overlord.Sync
+    if dated < from or (dated == from and (owner == base.owner or not sync or not sync.DeterministicCaptureTieOwner
+        or sync:DeterministicCaptureTieOwner(zone.id, dated) ~= owner)) then return false end
+    base.owner, base.status, base.capturedTime, base.updatedAt = owner, "captured", dated, dated
+    base.previousOwner, base._assaultFromAvailable = nil, nil
+    zone.previousOwner, zone.capturedTime, zone._assaultFromAvailable = owner, dated, nil
+    if self.stats then self.stats.basesMoved = (self.stats.basesMoved or 0) + 1 end
+    return true
+end
+
+-- 2.12.1: the same under an assault we follow. Two players of the side holding the point finished it
+-- seconds apart (each on a layer), and the other side was already back on it: the second capture ends
+-- nothing here (see FinalSatisfiesLocalRequirement), but its date is the one everybody else keeps.
+-- Dropped, this map differed from the others for minutes, until a neighbour's was asked for.
+function Lease:MoveFollowedBase(zone, originName, owner, ts)
+    local remote = zone and not zone.holdAuthorityLocal and zone.status == "in_progress" and zone._remoteCaptureLease
+    local base, dated = remote and remote.base, tonumber(ts)
+    if type(base) ~= "table" or not dated or owner == nil or owner ~= base.owner or owner == remote.owner
+        or CanonicalPlayer(originName) == remote.originKey
+        or dated <= math.max(tonumber(base.capturedTime) or 0, tonumber(zone.capturedTime) or 0) then return false end
+    base.status, base.capturedTime, base.updatedAt = "captured", dated, dated
+    zone.previousOwner, zone.capturedTime = owner, dated
+    if self.stats then self.stats.basesMoved = (self.stats.basesMoved or 0) + 1 end
+    return true
 end
 
 function Lease:ShouldRejectFinal(zone, originName, waveId, owner, ts)
@@ -1927,7 +1979,9 @@ function Lease:ShouldRejectFinal(zone, originName, waveId, owner, ts)
         and zone._captureFinalUnattestedWaveId == validWave then
         return false
     end
-    if zone.holdAuthorityLocal and zone._localCaptureWaveId ~= validWave
+    local byGroup = zone.holdAuthorityLocal and zone._localCaptureWaveId ~= validWave
+        and self:GroupFinalEndsLocalWave(zone, originName, owner, ts)
+    if zone.holdAuthorityLocal and zone._localCaptureWaveId ~= validWave and not byGroup
         and not self:GuildFinalEndsLocalWave(zone, owner, ts) then return true end
     -- Une marque douce (arret faute de nouvelles, releve) ne bloque jamais une finale.
     if not IsHardTombstoned(zone.id, originKey, validWave) then return false end
@@ -1940,9 +1994,15 @@ function Lease:ShouldRejectFinal(zone, originName, waveId, owner, ts)
     -- never for one closed by anti-spoof or released.
     local key = LeaseKey(zone.id, originKey, validWave)
     if superseded.rows[key] == nil or superseded.rows[key] ~= tombstones[key] then return true end
-    local at = tonumber(ts)
-    if owner and at and zone.owner and zone.status ~= "in_progress"
-        and at > (tonumber(zone.capturedTime) or 0) then return false end
+    -- 2.12.1: under another assault we follow, it is compared with the owner beneath that assault.
+    -- Refused outright there, only the players who had never followed him took his capture.
+    local at, held = tonumber(ts), zone
+    if zone.status == "in_progress" and not byGroup then
+        held = not zone.holdAuthorityLocal and self:GetPersistableView(zone) or nil
+        if held == zone then held = nil end
+    end
+    if owner and at and held and zone.owner
+        and at > (tonumber(held.capturedTime) or 0) then return false end
     return true
 end
 

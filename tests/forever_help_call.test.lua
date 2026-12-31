@@ -547,6 +547,39 @@ assert(relay:find("sync:GroupCarries(p.kind, p.payload, #p.path == 1)", 1, true)
 assert(aux:find("CH = true }", 1, true) and aux:find("CH = 4 }", 1, true), "not capped per sender")
 local _, cuts = core:gsub('{ "SideBoards", "CityBosses", "HelpCall" }', "")
 assert(cuts == 3, "not cut in instances: " .. cuts)
+-- 2.12.1: a ghost who reloads still calls from the place of his fall.
+reset()
+ann, bob = newClient("Ann Caller"), newClient("Bob Rider")
+ann.sight = 2
+ann.dead = true
+ann.HC:NoteLife("PLAYER_DEAD")
+local kept = ann.env.OverlordCharDB
+clients = {}
+ann, bob = newClient("Ann Caller"), newClient("Bob Rider")
+ann.env.OverlordCharDB, ann.dead, ann.here, ann.pos = kept, true, "#1453", { 0.1, 0.1 }
+assert(ann.HC:Call() and log[#log].text:find("^1:A:1417:54:32:2:"), "the call of a ghost after a /reload: " .. log[#log].text)
+ann.dead = false
+ann.HC:NoteLife("PLAYER_ALIVE")
+assert(kept.helpDeath == nil, "the place of a death outlives it")
+-- The only mate of the group is of the other faction: he reads nothing of it.
+reset()
+ann, orc = newClient("Ann Caller"), newClient("Orc Smash", "Horde")
+group(ann, orc)
+ann.alone, ann.env.UnitIsUnit = true, function() return false end
+ann.O.Shard.RunsOverlord = function() return true end
+assert(ann.HC:Road() == true)
+ann.env.UnitFactionGroup = function() return "Horde" end
+assert(ann.HC:Road() == false, "an enemy mate passes for somebody who hears")
+-- By whisper alone: the horn wants one whisper, our own call for help a few past the reserve.
+local tokens
+ann.O.ChannelDirectory = { IsActive = function() return true end, ChainContacts = function() return { names = { "Bob Rider" } } end,
+    HelpMayWhisper = function(_, least) return tokens >= (least or 13) end }
+for _, case in ipairs({ { 0, false, false }, { 1, true, false }, { 12, true, false }, { 13, true, true } }) do
+    tokens = case[1]
+    assert(ann.HC:Road(1) == case[2] and ann.HC:Road() == case[3], "heard with " .. tokens .. " whispers left")
+end
+assert(aux:find("not help:Road(1)", 1, true))
+
 assert(read("Overlord.toc"):find("\nLayerGate.lua\nHelpAlert.lua\nHelpCall.lua\n", 1, true))
 assert(read("Bindings.xml"):find('OVERLORD_CALL_HELP', 1, true) and read("Commands.lua"):find('cmd == "sos"', 1, true))
 local texts = read("SideLocales.lua")

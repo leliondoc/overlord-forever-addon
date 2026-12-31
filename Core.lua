@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.12.0"
+Overlord.Version = "2.12.1"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -128,6 +128,15 @@ function Overlord:RefreshCaptureSyncGameplayAvailability()
             Overlord.Zones:_DoUpdateAvailableZones(true)
         elseif Overlord.Zones.UpdateAvailableZones then
             Overlord.Zones:UpdateAvailableZones(true)
+        end
+        -- 2.12.1: the fronts we are not in too (the front of the day after a login elsewhere): their
+        -- opening points stayed closed on the map until something was taken there.
+        if Overlord.Zones.RefreshInactiveFrontAvailability and Overlord.Fronts then
+            for _, frontId in ipairs(Overlord.Fronts.Order or {}) do
+                if frontId ~= Overlord.Fronts.activeFrontId then
+                    Overlord.Zones:RefreshInactiveFrontAvailability(frontId)
+                end
+            end
         end
     end
     self:RefreshCaptureSyncVisuals()
@@ -935,7 +944,8 @@ end
 
 -- (Named function: no closure per plate on every pass.)
 local function ReadPlateToken(plate)
-    return plate.namePlateUnitToken
+    -- (The game's own plate names its unit in unitToken, and its frame in unit.)
+    return plate.namePlateUnitToken or plate.unitToken or (plate.UnitFrame and plate.UnitFrame.unit)
 end
 
 function Overlord.Shard:PruneSight(now)
@@ -2259,6 +2269,10 @@ local function CompleteResumeFromInstance(reason)
     if not holdReleased then Overlord:RequireCaptureSync("instance") end
     if Overlord.Combat then Overlord.Combat:Resume() end
     if Overlord.Sync then Overlord.Sync:Resume() end
+    if Overlord._captureFloorDue and Overlord.Leaderboard and Overlord.Leaderboard.RaiseAllKnownCaptures then
+        Overlord._captureFloorDue = nil
+        pcall(Overlord.Leaderboard.RaiseAllKnownCaptures, Overlord.Leaderboard)
+    end
     if Overlord.MostWanted and Overlord.MostWanted.OnInstanceResume then
         pcall(Overlord.MostWanted.OnInstanceResume, Overlord.MostWanted)
     end
@@ -3853,6 +3867,14 @@ function Overlord:Initialize()
             if Overlord.Leaderboard and Overlord.Leaderboard.RestoreLocalKillsFromLatestHistoryIfNeeded then
                 Overlord.Leaderboard:RestoreLocalKillsFromLatestHistoryIfNeeded()
             end
+            -- (Once everything of the save is back.)
+            C_Timer.After(20, function()
+                if Overlord.InstanceSuspended then
+                    Overlord._captureFloorDue = true -- (done on the way out)
+                elseif Overlord.IsInitialized and Overlord.Leaderboard.RaiseAllKnownCaptures then
+                    Overlord.Leaderboard:RaiseAllKnownCaptures()
+                end
+            end)
             return true
         end, true)
 
@@ -3956,6 +3978,15 @@ function Overlord:Initialize()
                 Overlord.Sync:StartGuildIdentityHeartbeat()
             end
             if OverlordDB then OverlordDB._dominationPoolResyncPending = nil end
+            -- 2.12.1: logged in (or let go by the ruleset hold) inside a group: its members are greeted as
+            -- on joining one.
+            C_Timer.After(4 + math.random() * 4, function()
+                local directory = Overlord.ChannelDirectory
+                if directory and directory.GreetGroup and not Overlord.InstanceSuspended and IsInGroup()
+                    and not (Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup()) then
+                    directory:GreetGroup()
+                end
+            end)
             if Overlord.Sync.StartLoginCaptureSyncBurst then
                 Overlord.Sync:StartLoginCaptureSyncBurst()
             elseif Overlord.Sync.SendSyncRequest then
@@ -4296,7 +4327,7 @@ end
 local RULESET_WORLD_KEYS = {
     "zones", "frontVictories", "frontTruceResetEpoch",
     "outposts", "outpostTenants", "outpostCaptureCounts",
-    "frontLayouts", "pointHolders",
+    "frontLayouts", "pointHolders", "pointTakes",
 }
 -- Legacy single-victory fields still written and read as a fallback.
 local RULESET_WORLD_SCALARS = { "lastVictoryTimestamp", "lastVictoryFaction", "lastVictoryFrontId" }
@@ -5530,10 +5561,6 @@ local function DropClosedPoints()
         end
     end
     ForgetClosedVictories()
-    if Overlord.Outpost and Overlord.Outpost.DropClosedDays then Overlord.Outpost:DropClosedDays() end
-    if Overlord.Leaderboard and Overlord.Leaderboard.PurgeClosedDayOutposts then
-        Overlord.Leaderboard:PurgeClosedDayOutposts()
-    end
 end
 
 function Overlord:RunDayTurn(previousId, weekJustKnown)
@@ -5553,15 +5580,12 @@ function Overlord:RunDayTurn(previousId, weekJustKnown)
             self.CaptureLease:ExpireRemote(zone, "dayClosed")
         end
     end
-    -- Our own hold on an outpost of that front: the outpost tick runs outside the fronts too.
-    if self.Outpost and self.OutpostControl then
-        for siteKey, site in pairs(self.OutpostSites or {}) do
-            local st = site.frontId and fronts:IsFrontClosed(site.frontId) and self.Outpost:GetState(siteKey)
-            if st and st.holdAuthorityLocal then self.OutpostControl:RevertCapture(siteKey, st) end
-        end
-    end
     local wasIn = self.InActiveFront
     self:CheckActiveFrontZone()
+    -- (Its outpost stays open: its minimap icon is now the outpost's own, not the front's.)
+    if wasIn and not self.InActiveFront and self.MapMarkers and self.MapMarkers.CheckOutpostMinimap then
+        self.MapMarkers:CheckOutpostMinimap()
+    end
     if wasIn and not self.InActiveFront then
         local text = self:GetDayFrontClosedText()
         if text then self:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
@@ -5581,8 +5605,6 @@ function Overlord:CheckDayTurn()
     if daySeen.known and serial == daySeen.serial then return end
     local first, previousId, wasUnknown = not daySeen.known, daySeen.frontId, daySeen.serial == nil
     daySeen.known, daySeen.serial, daySeen.frontId = true, serial, fronts:GetDayFrontId()
-    -- (The week learned between the login and the first tick: the outposts were left alone.)
-    if first and serial and self.Outpost and self.Outpost.DropClosedDays then self.Outpost:DropClosedDays() end
     if first or not serial then return end
     self:RunDayTurn(previousId, wasUnknown)
 end

@@ -410,4 +410,24 @@ local arenaRow = assert(find(out, "Gurubashi Arena"), "No arena summary row")
 assert(arenaRow:find("12 captures kept (3 waiting to be judged), 4 older captures pushed out of the full ledger; refused: full 1, stale 2", 1, true),
     "Arena row wrong: " .. arenaRow)
 Overlord.Arena = savedArena
+-- 2.12.1: group mates on another version, and nobody linking us to the other faction.
+do
+    local realMates, realLink = net.OutdatedGroupMates, net.NoLinkToOtherFaction
+    net.OutdatedGroupMates = function() return {} end
+    net.NoLinkToOtherFaction = function() return false end
+    assert(not find(run(), "Group mates on another version") and not find(lines, "Other faction"), "rows without a cause")
+    net.OutdatedGroupMates = function() return { "Late Mate (2.11.0)" } end
+    net.NoLinkToOtherFaction = function() return true end
+    out = run()
+    assert(assert(find(out, "Group mates on another version")):find("Late Mate (2.11.0)", 1, true), "the late mate is not named")
+    assert(find(out, "Other faction"), "nobody says that the other faction cannot be heard")
+    -- The dot turns yellow for the mates, never for the missing link.
+    assert(select(1, Overlord.NetworkHealth:IndicatorLevel()) ~= "ok", "the dot ignores the mates")
+    net.OutdatedGroupMates = function() return {} end
+    local _, rows = Overlord.NetworkHealth:Compute()
+    local others = "ok"
+    for _, row in ipairs(rows) do if row.id ~= "link" and row.level ~= "ok" then others = row.level end end
+    assert(others ~= "ok" or select(1, Overlord.NetworkHealth:IndicatorLevel()) == "ok", "the missing link moves the dot")
+    net.OutdatedGroupMates, net.NoLinkToOtherFaction = realMates, realLink
+end
 print("Sync report: the arena row counts what its ledger refused and pushed out OK")

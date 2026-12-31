@@ -1388,6 +1388,27 @@ end
 print("forever_group_finder_relay: ok")
 
 -- ---------------------------------------------------------------------------
+-- 2.12.1: published again a moment after a withdrawal: the second group reaches the whole chain too
+-- ---------------------------------------------------------------------------
+do
+    reset()
+    local alice, bob, carl = newClient("Alice Smith"), newClient("Bob Stone"), newClient("Carl Reed")
+    link(alice, bob); link(bob, carl)
+    assert(alice.GF:Publish(spec()))
+    advance(30)
+    assert(carl.GF.board[key(alice)], "fixture: the first group reached Carl")
+    alice.GF:Unpublish("user"); advance(10)
+    assert(not carl.GF.board[key(alice)], "fixture: withdrawn")
+    assert(alice.GF:Publish(spec({ cap = 10 })))
+    advance(200)
+    assert(carl.GF.board[key(alice)] and carl.GF.board[key(alice)].cap == 10, "the group published again stops at the first hands")
+    -- (Twice at most: then the usual pace.)
+    log = {}
+    advance(200)
+    assert(#sent(alice, "^G:") == 0, "it is said again and again")
+end
+
+-- ---------------------------------------------------------------------------
 -- 2.5.0: a contact the relay has not heard for five minutes is no stranger for what it whispers
 -- to us: the withdrawal of the listing it brought, a newer copy, a window's question
 -- ---------------------------------------------------------------------------

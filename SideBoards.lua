@@ -322,7 +322,10 @@ function SB:StepExchange(board, force)
             if SB.ask ~= ask then return end
             SB.ask = nil
             SB.stats.silent = SB.stats.silent + 1
-            board.silent[peer] = Now()
+            -- (A board with a budget of its own: he most likely had none left this minute, which he
+            -- does not say. Left alone past that minute only, or a cut answer cost him ten.)
+            -- (At a time of our own: two who ask him in the same minute would meet there each time.)
+            board.silent[peer] = Now() - (board.budget and SB.SILENT_SEC - 75 - math.random(0, 60) or 0)
             board.late = ask
             local f = board.follow[side]
             if f and f.name == peer then board.follow[side] = nil end
@@ -479,6 +482,8 @@ function SB:OnAnswer(payload, sender)
         board.silent[ask.peer] = nil
         if not board.follow[ask.side] then board.follow[ask.side] = { name = ask.peer, turns = 0 } end
         local gap, same = board.receive(text, ask.peer)
+        -- (2.12.1, kill bar: he taught nothing. Two friends following each other kept one wrong total.)
+        if board.budget and gap >= 300 then board.follow[ask.side] = nil end
         -- (Counted from the ask: the answer took its time already.)
         board.nextAt = math.max(Now(), (board.askedAt or Now()) + gap)
         if same then board.same[ask.peer] = Now() end
@@ -553,6 +558,9 @@ end
 
 function SB:Tick()
     if self.ask then return end
+    -- (The kills of the day once before anything else: the bar of the panel is on screen from the start.)
+    local day = self.boards.D
+    if day and not day.askedAt and self:Step(day) then return end
     -- A round under way first, then the first board that is due.
     for _, id in ipairs(self.order) do
         if self.boards[id].round then return self:Step(self.boards[id]) end

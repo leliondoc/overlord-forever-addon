@@ -12,7 +12,7 @@ function UnitExists() return false end
 function InCombatLockdown() return false end
 function wipe(values) for key in pairs(values) do values[key] = nil end end
 local function expect(condition, message)
-    if not condition then error(message, 2) end
+    if not condition then error(message or "a check without a message failed", 2) end
 end
 local function timer(callback)
     return { callback = callback, Cancel = function(self) self.cancelled = true end }
@@ -166,7 +166,110 @@ do
         "a general's fall must be announced on screen once, without the raid sound: " .. tostring(warned[#warned]))
 end
 
--- 2.3.0: a player already in sight who takes command gets his nameplate badge at once.
+-- 2.12.1. The same claim is announced once, whatever his positions do; another claim again.
+do
+    local said = {}
+    Overlord.PrintNotification = function(_, text) said[#said + 1] = text end
+    general:OnCampaignReset()
+    serverNow = serverNow + 10
+    local claim = serverNow
+    for i = 1, 3 do
+        expect(general:ApplyRemotePosition("Far Horde", "Horde", "eu", 5, 5, 1, claim, claim + i), "fixture: position " .. i)
+        now = now + 130
+        general:PruneStale()
+        expect(general:GetSlot("Horde") == nil, "fixture: still there")
+    end
+    expect(#said == 1, "an enemy commander lost and found is announced each time: " .. #said)
+    serverNow = serverNow + 10
+    general:ApplyRemoteClaim("Far Horde", "Horde", "eu", 1, 1, 1, serverNow, false)
+    expect(#said == 2, "his next command is not announced")
+    general:OnCampaignReset()
+end
+
+-- 2.12.1. Two commanders of one side: the oldest claim wins for everybody, however late it is heard.
+do
+    leader, grouped = true, true
+    local said = {}
+    Overlord.PrintNotification = function(_, text) said[#said + 1] = text end
+    serverNow = serverNow + 100
+    local first = serverNow
+    expect(general:ApplyRemoteClaim("Second Leader", "Alliance", "eu", 1, 1, 1, first + 8, false), "fixture")
+    serverNow = serverNow + 30
+    -- (Heard first by a position: the one nobody had told us of.)
+    expect(general:ApplyRemotePosition("First Leader", "Alliance", "eu", 7, 7, 1, first, serverNow), "the sitting commander was refused")
+    expect(general:GetSlot("Alliance").holder == "First Leader" and general:GetSlot("Alliance").mapX == 7)
+    expect(not general:ApplyRemotePosition("Second Leader", "Alliance", "eu", 9, 9, 1, first + 8, serverNow + 1)
+        and general:GetSlot("Alliance").holder == "First Leader", "a leader who has just come took the command")
+    general:OnCampaignReset()
+    -- We command: a later claim changes nothing; an older one we had not heard of does, and we read it.
+    expect(general:TryClaim(true) and general:IsLocalHolder(), "fixture: our claim")
+    expect(not general:ApplyRemotePosition("Third Leader", "Alliance", "eu", 9, 9, 1, serverNow + 5, serverNow + 20) and general:IsLocalHolder())
+    expect(#said == 0, "a refused claim is announced")
+    expect(general:ApplyRemotePosition("First Leader", "Alliance", "eu", 9, 9, 1, first, serverNow), "we stay a second commander for good")
+    expect(not general:IsLocalHolder() and not OverlordDB.generalSession and general:GetSlot("Alliance").holder == "First Leader")
+    expect(#said == 1 and said[1]:find("First Leader commands in", 1, true), "deposed without a word")
+    general:OnCampaignReset()
+    -- The same second: one winner, whichever comes first.
+    for _, order in ipairs({ { "Aa Leader", "Bb Leader" }, { "Bb Leader", "Aa Leader" } }) do
+        for _, name in ipairs(order) do general:ApplyRemoteClaim(name, "Alliance", "eu", 1, 1, 1, first, false) end
+        expect(general:GetSlot("Alliance").holder == "Aa Leader", "two commanders of one second")
+        general:OnCampaignReset()
+    end
+    -- A date ahead of the server's is no claim, on a free place either; ours bears the server's clock.
+    expect(not general:CanAcceptClaim("Alliance", "Fast Clock", serverNow + 901, "eu") and general:CanAcceptClaim("Alliance", "Fast Clock", serverNow + 900, "eu"))
+    Overlord.ServerNow = function() return serverNow - 3600 end
+    expect(general:TryClaim(true) and general:GetLocalClaimTs() == serverNow - 3600, "our claim bears the clock of this PC")
+    Overlord.ServerNow = nil
+    general:OnCampaignReset()
+end
+
+-- 2.12.1. Off the fronts for longer than the others remember him, he gives the command back.
+do
+    serverNow = serverNow + 100
+    expect(general:TryClaim(true), "fixture: claim")
+    local beat = tickers[#tickers].callback
+    Overlord.Zones.IsWarFrontMapID = function() return false end
+    Overlord.InActiveFront = false
+    beat()
+    now = now + general:EntryStaleSec() - 5
+    beat()
+    expect(general:IsLocalHolder(), "a short trip costs the command")
+    now = now + 10
+    local said = {}
+    Overlord.L.GENERAL_RELEASED_SELF = "given back"
+    Overlord.PrintNotification = function(_, text) said[#said + 1] = text end
+    beat()
+    expect(not general:IsLocalHolder(), "he commands from a city for ever")
+    expect(#said == 1 and said[1]:find("given back", 1, true), "he lost the command without a word")
+    Overlord.Zones.IsWarFrontMapID = function() return true end
+    Overlord.InActiveFront = true
+end
+
+-- 2.12.1. The command comes back after a /reload, never days later nor on another character.
+do
+    local function back(change)
+        serverNow, now = serverNow + 100, now + 100
+        general:OnCampaignReset()
+        expect(general:TryClaim(true), "fixture: claim")
+        general:PersistSession()
+        local kept = OverlordDB.generalSession
+        general:OnCampaignReset()
+        OverlordDB.generalSession = kept
+        change()
+        general:OnEnterFront()
+        local held = general:IsLocalHolder()
+        expect(held or OverlordDB.generalSession == nil, "the old command waits for the next occasion")
+        return held
+    end
+    expect(back(function() serverNow = serverNow + 30 end), "a /reload lost the command")
+    expect(not back(function() serverNow = serverNow + 2 * 86400 end), "commander two days later without a click")
+    local name = Overlord.Sync.GetPlayerFullName
+    expect(not back(function() Overlord.Sync.GetPlayerFullName = function() return "Other Alt" end end), "another character took the command up")
+    Overlord.Sync.GetPlayerFullName = name
+    general:OnCampaignReset()
+end
+
+-- 2.3.0: a player already in sight-- 2.3.0: a player already in sight who takes command gets his nameplate badge at once.
 -- His plate came before his claim (no NAME_PLATE_UNIT_ADDED follows); the refresh used
 -- to repaint only the plates that had carried a badge before.
 do
@@ -198,7 +301,9 @@ do
     local oldUnitExists = UnitExists
     function UnitExists(unit) return plateNames[unit] ~= nil end
     function UnitIsPlayer(unit) return plateNames[unit] ~= nil end
-    Overlord.SafeUnitName = function(_, unit) return plateNames[unit] end
+    -- (Forever: UnitName gives the first name and the family name apart.)
+    Overlord.SafeUnitName = function(_, unit) return (tostring(plateNames[unit]):match("^(%a+)")), "General" end
+    Overlord.SafeGetUnitName = function(_, unit) return plateNames[unit] end
     dofile("GeneralNameplate.lua")
     local nameplates = Overlord.GeneralNameplate
     nameplates:OnNamePlateAdded("nameplate3")
