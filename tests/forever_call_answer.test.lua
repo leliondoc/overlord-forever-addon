@@ -474,6 +474,53 @@ for name, what in pairs({ OVERLORD_GUILD_HORN = "horn", OVERLORD_CALL_COMING = "
     assert(type(bob.env["BINDING_NAME_" .. name]) == "string", name .. " has no label")
 end
 
+-- 9b. 2.12.1. Two horns: once the newest is answered, the row offers the older one still waiting.
+reset()
+ann, bob = newClient("Ann Caller"), newClient("Bob Rider")
+local cat = newClient("Cat Caller")
+horn(ann, bob); horn(cat, bob, "f")
+assert(select(2, bob.CA:OpenHorn()) == "Cat Caller")
+bob.CA:OnKey("coming"); advance(1)
+assert(select(2, bob.CA:OpenHorn()) == "Ann Caller", "the first caller is forgotten")
+bob.CA:OnKey("coming"); advance(1)
+assert(sent(bob, "^C:g") == 1 and sent(bob, "^C:f") == 1 and last(ann):find("Bob Rider", 1, true) and select(2, bob.CA:OpenHorn()) == "Cat Caller")
+-- A /reload: both are still there, answered, and the older caller's time still runs.
+advance(100)
+do
+    local saved = bob.env.OverlordCharDB
+    for i, c in ipairs(clients) do if c == bob then table.remove(clients, i) end end
+    bob = newClient("Bob Rider")
+    bob.env.OverlordCharDB = saved
+    local call, name, left = bob.CA:OpenHorn()
+    assert(call and call.comingSent and name == "Cat Caller" and left > 490 and left < 500, "a /reload lost the horns heard: " .. tostring(left))
+    horn(ann, bob)
+    assert(#bob.CA.calls == 3 and select(2, bob.CA:OpenHorn()) == "Ann Caller")
+    advance(700)
+    assert(not bob.CA:OpenHorn(), "an old horn never ends")
+end
+-- A horn heard late ends with its caller's own ten minutes.
+bob.CA:HornLinks("f", "Cat Caller", {}, 110)
+assert(select(3, bob.CA:OpenHorn()) == bob.CA.CALL_SEC - 110, "a late horn outlives its caller's")
+
+-- 9c. 2.12.1. The caller is an ordinary member and his leader has no Overlord: he reads who asks to join.
+reset()
+ann, bob = newClient("Ann Caller"), newClient("Bob Rider")
+local lea = newClient("Lea Header")
+links = horn(ann, bob, "f")
+group(false, lea, ann)
+ann.O.Shard = { RunsOverlord = function() return false end }
+click(bob, linkOf(links, "j")); advance(1)
+assert(#ann.invites == 0 and last(ann):find("Bob Rider is on the way", 1, true), "the caller never knew he asked: " .. last(ann))
+-- Led by the other faction: no whisper can reach him, and nobody is told the request was passed on.
+reset()
+ann, bob, lea = newClient("Ann Caller"), newClient("Bob Rider"), newClient("Lea Header")
+group(false, lea, ann)
+ann.O.Shard = { RunsOverlord = function() return true end }
+assert(select(2, ann.CA:WhoInvites()) == true)
+ann.env.UnitFactionGroup = function() return "Horde" end
+local who, runs = ann.CA:WhoInvites()
+assert(who == nil and runs == false and not ann.CA:TakesHelpers(), "an enemy leader is asked to invite")
+
 -- 10. A name never opens a link or a colour of its own.
 ann.CA:NoteOwnCall("g")
 ann.CA:OnMessage("C:g", "WHISPER", "|cFFFF0000|Hx|hEvil")

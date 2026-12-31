@@ -51,6 +51,9 @@ local function advance(seconds)
     clock = stop
 end
 
+-- (A capped capture leaves by the relay's queue a little later: WaitForToken.)
+C_ChatInfo = C_ChatInfo or { SendAddonMessage = function() return 0 end }
+
 -- Thirty players of the list, all of them contacts (they greeted us under 2.2.0).
 local active = true
 dir.IsActive = function() return active end
@@ -109,6 +112,46 @@ active = true
 local addressed = packet("C", capture("elwynn_eastvale", "Alliance", now))
 addressed.target = contacts[1]
 assert(dir:ChainTargets(addressed, 1) == nil, "an addressed packet went along the chain")
+
+-- 2.12.1: a capture the chain cannot whisper now (no token left) is told a little later.
+do
+    local queued, realQueue = {}, net.Queue
+    net.Queue = function(_, p) queued[#queued + 1] = p; return true end
+    local tokens, at = dir.chain.tokens, dir.chain.at
+    dir.chain.tokens, dir.chain.at = 0, clock
+    local capped = packet("C", capture("elwynn_waits", "Alliance", now))
+    assert(dir:ChainTargets(capped, 1) == nil and #dir.waiting == 1, "a capped capture was dropped")
+    assert(dir:ChainTargets(capped, 1) == nil and #dir.waiting == 1, "one capture waits twice")
+    assert(dir:ChainTargets(packet("ZS", siege("elwynn_waits2", "A", now, "w77")), 1) == nil and #dir.waiting == 1,
+        "a siege in progress waits too: it is told again anyway")
+    advance(dir.WAIT_SEC + 1)
+    assert(#queued == 1 and queued[1].chainOnly and queued[1].id == capped.id and dir.waiting == nil,
+        "the capture that waited was not told: " .. #queued)
+    dir.chain.tokens, dir.chain.at = tokens, at
+    clock = clock - dir.WAIT_SEC - 1
+    -- Our news of a capture made minutes ago leave the tokens of our own captures and of our kills.
+    dir.chain.tokens, dir.chain.at, dir.waiting = 20, clock, nil
+    local old = packet("ZA", ("@P-%d-1:1:1|elwynn_waits3:H:%d:%d"):format(now, now - 600, now - 600))
+    local fresh = packet("C", capture("elwynn_waits4", "Alliance", now))
+    local toldOld = dir:ChainTargets(old, 1)
+    assert((not toldOld or #toldOld == 0) and #(dir.waiting or {}) == 1, "an old news emptied the bucket: " .. #(toldOld or {}))
+    local told = dir:ChainTargets(fresh, 1)
+    assert(told and #told > 0, "our own capture waited behind old news")
+    -- 2.12.1: a call for help short of tokens waits too, four of them at most: a capture finds a place.
+    local savedHelp = Overlord.HelpCall
+    Overlord.HelpCall = { Valid = function() return {} end }
+    dir.chain.tokens, dir.chain.at, dir.waiting = 5, clock, nil
+    for i = 1, 6 do
+        assert(dir:ChainTargets(packet("CH", "1:A:1417:5" .. i .. ":32:3:0:j", { contacts[i], me }, "WHISPER"), 1) == nil)
+    end
+    assert(#dir.waiting == dir.CH_WAIT, "calls for help waiting: " .. #dir.waiting)
+    dir.chain.tokens = 0
+    assert(dir:ChainTargets(packet("C", capture("elwynn_waits5", "Alliance", now)), 1) == nil and #dir.waiting == dir.CH_WAIT + 1)
+    Overlord.HelpCall = savedHelp
+    dir.chain.tokens, dir.chain.at, dir.waiting = tokens, at, nil
+    timers = {}
+    net.Queue = realQueue
+end
 
 -- 2. Passed on: a whispered copy from a contact, the next fan, never back to the path.
 local copy = packet("C", capture("elwynn_mirror_lake", "Alliance", now), { contacts[1], contacts[2], me }, "WHISPER")
@@ -429,6 +472,20 @@ do
         if lw(i, { contacts[20 + i], me }) then passed = passed + 1 end
     end
     assert(passed == dir.LW_PER_MIN, "witness lines passed on in a minute: " .. passed)
+    -- (2.12.1: the ones past the minute wait for the next, LW_WAIT of them; a battle's never does, and
+    -- leaves the minute's last place to a capture.)
+    local held = 0
+    for _, row in ipairs(dir.waiting or {}) do if row.kind == "LW" then held = held + 1 end end
+    assert(held == dir.LW_WAIT, "witness lines waiting: " .. held)
+    do
+        local minute, waiting = dir.chain.lwMinute, dir.waiting
+        dir.waiting, dir.chain.lwMinute = nil, { at = clock, count = dir.LW_PER_MIN - 1 }
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        local function word(place) return dir:ChainTargets(packet("LW", "1:pvp:5:A:Far Ally:" .. place .. ":x", { contacts[29], me }, "WHISPER"), 1) end
+        assert(word("b.elwynn") == nil and not dir.waiting, "a battle took the last place of the minute, or waits")
+        assert(word("z.elwynn_goldshire"), "a capture's word lost the place kept for it")
+        dir.waiting, dir.chain.lwMinute = waiting, minute
+    end
     for i = 1, 6 do
         dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
         if dir:ChainTargets(packet("FK", "1:elwynn:30:" .. (40 + i), { contacts[20 + i], me }, "WHISPER"), 1) then passed = passed + 1 end
@@ -495,6 +552,10 @@ do
     assert(not dir:HelpMayWhisper())
     dir.chain.tokens, dir.chain.at = dir.FORWARD_RESERVE + 3, clock
     assert(dir:HelpMayWhisper())
+    dir.chain.tokens, dir.chain.at = 1, clock
+    assert(dir:HelpMayWhisper(1) and not dir:HelpMayWhisper())
+    dir.chain.tokens, dir.chain.at = 0, clock
+    assert(not dir:HelpMayWhisper(1))
     advance(61)
     dir.chain.tokens, dir.chain.at = dir.SIGHT_RESERVE, clock
     assert(ch(10, { contacts[21], me }) == nil, "somebody else's call spent the kills' reserve")
@@ -982,6 +1043,81 @@ do
     dir:ChainTargets(packet("C", capture("memo_point_three", "Alliance", GetServerTime())), 1)
     assert(walks > 0, "the next frame did not walk the partners again")
     net.IsDirectPeer = realDirect
+end
+
+-- 2.12.1: a new group is greeted, the leader first, four at most, nobody of the other faction or
+-- offline; a contact on another map layout takes nobody's place.
+do
+    local names, greeted = {}, {}
+    local realGreet, realOutside, realStarted, realNet = dir.Greet, IsInInstance, dir.started, net.started
+    dir.started, net.started, Overlord.RelayEnabled = true, true, true
+    dir.Greet = function(_, name) greeted[#greeted + 1] = name; return true end
+    IsInGroup, IsInRaid = function() return true end, function() return true end
+    GetNumGroupMembers = function() return 9 end
+    for i = 1, 9 do names["raid" .. i] = "Mate " .. string.char(64 + i) end
+    local saved = { UnitExists, UnitIsUnit, UnitIsConnected, UnitFactionGroup, UnitIsGroupLeader, s.CanonicalForeverNameFromUnit }
+    UnitExists = function(unit) return names[unit] ~= nil end
+    UnitIsUnit = function(unit) return unit == "raid1" end
+    UnitIsConnected = function(unit) return unit ~= "raid2" end
+    UnitFactionGroup = function(unit) return unit == "raid3" and "Horde" or "Alliance" end
+    UnitIsGroupLeader = function(unit) return unit == "raid7" end
+    s.CanonicalForeverNameFromUnit = function(_, unit) return names[unit] end
+    assert(dir:GreetGroup() == dir.GROUP_GREETS and #greeted == dir.GROUP_GREETS and distinct(greeted), "greetings of a new group: " .. #greeted)
+    assert(greeted[1] == "Mate G", "the leader is not first: " .. greeted[1])
+    for _, name in ipairs(greeted) do
+        assert(name ~= "Mate A" and name ~= "Mate B" and name ~= "Mate C", "greeted ourselves, somebody offline or the other faction: " .. name)
+    end
+    -- The newcomer asks one of them for his map, and only one; nobody reachable yet: again 5 s later.
+    local realPeer, realAsk, realOld, asked = net.IsDirectPeer, s.SendSyncRequest, s.IsOutdatedMapPeer, {}
+    s.IsOutdatedMapPeer = function() return false end
+    s.SendSyncRequest = function(_, o) asked[#asked + 1] = o.betaTarget; return true end
+    net.IsDirectPeer = function() return false end
+    assert(dir:AskGroupMap() == nil and #asked == 0, "a map asked of nobody")
+    net.IsDirectPeer = function(_, name) return name == "Mate H" end
+    advance(6)
+    assert(#asked == 1 and asked[1] == "Mate H", "the newcomer did not ask one mate for his map: " .. #asked)
+    advance(30)
+    assert(#asked == 1, "the newcomer asked again after his answer: " .. #asked)
+    net.IsDirectPeer, s.SendSyncRequest, s.IsOutdatedMapPeer = realPeer, realAsk, realOld
+    UnitExists, UnitIsUnit, UnitIsConnected, UnitFactionGroup, UnitIsGroupLeader, s.CanonicalForeverNameFromUnit = unpack(saved, 1, 6)
+    IsInGroup, IsInRaid = function() return false end, function() return false end
+    dir.Greet, dir.started, net.started = realGreet, realStarted, realNet
+    local realPartners = dir.partners
+    dir.partners = { ["contact aa"] = { name = "Contact Aa", heardAt = clock, chainAt = clock, greetedAt = clock } }
+    local realLayout, live, contacts2 = net.PeerLayoutDiffers, dir:LiveCount(), dir:ContactCount()
+    net.PeerLayoutDiffers = function() return true end
+    assert(live > 0 and dir:LiveCount() == 0 and contacts2 > 0 and dir:ContactCount() == 0,
+        "players on another map layout fill the places: " .. dir:LiveCount() .. ", " .. dir:ContactCount())
+    net.PeerLayoutDiffers, dir.partners = realLayout, realPartners
+end
+
+-- 2.12.1: a raid of both factions. Only the mates of our side whisper to our side: the few who pass a
+-- fact on are drawn among them, and twice as many for a capture of the other side.
+do
+    IsInGroup, IsInRaid = function() return true end, function() return true end
+    local realMembers, realHolds, realHash = GetNumGroupMembers, s.GroupHoldsEnemy, net.HashFrac
+    GetNumGroupMembers = function() return 16 end
+    local theirs = 0
+    s.GroupHoldsEnemy = function() return theirs > 0, theirs end
+    local draw = 0
+    net.HashFrac = function() return draw end
+    local n = 0
+    local function speaks(side, at)
+        advance(120)
+        dir.chain.tokens, dir.chain.at = dir.CHAIN_BURST, clock
+        draw, n = at, n + 1
+        local targets = dir:ChainTargets(packet("C", "elwynn_mixed" .. n .. ":Someone Else:" .. side .. ":" .. GetServerTime() .. ":w1:g1",
+            { "Someone Else", "Raid Mate", me }, "RAID"), 1)
+        return targets ~= nil and #targets > 0
+    end
+    assert(speaks("Horde", 0.12) and not speaks("Horde", 0.13), "a raid of our side: two speakers of sixteen")
+    theirs = 8
+    assert(speaks("Alliance", 0.24) and not speaks("Alliance", 0.26), "a capture of ours: two of our eight")
+    assert(speaks("Horde", 0.49) and not speaks("Horde", 0.51), "a capture of theirs: four of our eight")
+    theirs = 14
+    assert(speaks("Horde", 0.99), "two mates of ours: both")
+    GetNumGroupMembers, s.GroupHoldsEnemy, net.HashFrac = realMembers, realHolds, realHash
+    IsInGroup, IsInRaid = function() return false end, function() return false end
 end
 
 print("Directory chain: fans, cover, start and release, guild speakers, caps, tokens, vouched map news, "

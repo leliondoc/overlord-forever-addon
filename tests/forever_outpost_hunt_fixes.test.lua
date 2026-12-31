@@ -121,7 +121,20 @@ run(function()
     print("Case 2 OK: stale mate hold restarts at 0, live one resumes")
 end)
 
--- (3) Fortress assault 400/600 updated 35 s ago is not stale; the player cannot start over it.
+-- 2.12.1: a defender on the site who sees no enemy reads the attackers' time, not the full one again.
+run(function()
+    local s = reset("in_progress")
+    s.ownerGuild, s.ownerFaction, s.holdTimeElapsed, s.updatedAt = "Enemy Guild", "Horde", 0, NOW - 120
+    enemies = 0
+    tick()
+    assert(op:GetLocalOutpostContestState(site) ~= nil, "fixture: the defender is not on the site")
+    assert(op:ShouldApplyRemoteOutpostHold(s, siteKey, 120, true, NOW) == true, "alone on the site, the timer of the assault is refused")
+    enemies = 1
+    tick()
+    assert(op:ShouldApplyRemoteOutpostHold(s, siteKey, 120, true, NOW) == false, "a defender facing an enemy no longer holds it")
+end)
+
+-- (3) Fortress assault 400/600-- (3) Fortress assault 400/600 updated 35 s ago is not stale; the player cannot start over it.
 run(function()
     local s = reset("in_progress")
     s.ownerGuild, s.ownerFaction = "Enemy Guild", "Horde"

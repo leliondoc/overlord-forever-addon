@@ -48,3 +48,20 @@ test("the map, the character sheet, the options and the action bars use script h
     // The action bar shortcut's logo follows events.
     assert.match(text("ActionShortcut.lua"), /actionIconEventFrame:RegisterEvent\("ACTIONBAR_SLOT_CHANGED"\)/);
 });
+
+// Seen in game on 2026-12-30: "Overlord tried to call PerformEmote" when the map opened in
+// combat. A map set from the addon's own execution keeps its mapID tainted until a /reload.
+// C_Map.OpenWorldMap goes through the client and Blizzard's own handler.
+test("the addon never opens, closes or sets the world map from its own execution", () => {
+    const found = [];
+    for (const { name, text } of sources) {
+        withoutComments(text).forEach((code, index) => {
+            const bare = /(?<!C_Map\.)\b(OpenWorldMap|ToggleWorldMap|OpenQuestLog)\b/.test(code);
+            const method = /WorldMapFrame\s*[:.]\s*(SetMapID|Show|Hide|SetShown|HandleUserAction\w*|AddDataProvider|AcquirePin|ResetZoom)\b/.test(code);
+            const panel = /\b(ShowUIPanel|HideUIPanel|ToggleFrame)\b[^\n]*WorldMapFrame/.test(code);
+            const write = /WorldMapFrame\.\w+\s*=[^=]/.test(code);
+            if (bare || method || panel || write) found.push(`${name}:${index + 1}: ${code.trim()}`);
+        });
+    }
+    assert.deepEqual(found, [], "the world map is driven from the addon:\n" + found.join("\n"));
+});

@@ -541,7 +541,7 @@ function Overlord.MapMarkers:CheckOutpostMinimap()
         onZoneMap, site = Overlord.Outpost:IsPlayerOnOutpostMap()
     end
     outpostMinimapStandaloneSite = not Overlord.InActiveFront and site
-        and site.standaloneOpenWorld and site or nil
+        and Overlord.Outpost:ActsAlone(site) and site or nil
     local sourceMapID = onZoneMap and site and Overlord.Outpost:GetGeometryMapID(site) or nil
     local outpostMapID = sourceMapID and ResolveOutpostMinimapMapID(sourceMapID) or nil
     if outpostMapID and not Overlord.InstanceSuspended then
@@ -1058,7 +1058,7 @@ function Overlord.MapMarkers:SetWorldMapOverlayMode(mode)
         Overlord.MapMarkers:HideProjectedKeepPins()
         Overlord.MapMarkers:HideProjectedOutpostPins()
     end
-    if prev == "mine" and mode ~= "mine" and mode ~= "front_mine" then
+    if (prev == "mine" or prev == "outpost") and mode ~= "mine" and mode ~= "front_mine" then
         Overlord.MapMarkers:HideMineOverlays()
     end
     if (prev == "ek" or prev == "kalimdor")

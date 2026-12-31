@@ -445,7 +445,20 @@ function Overlord.Outpost:IsStandaloneOpenWorldDisplayMap(mapID)
     for _, site in pairs(standaloneSites) do
         if not site.isFortress and standaloneSiteMatchesDisplayMap(site, mapID) then return true end
     end
-    return false
+    -- (2.12.1: a front closed today is not drawn, its outpost is.)
+    local front = Overlord.Fronts and Overlord.Fronts.ResolveFrontByOverlayMapID
+        and Overlord.Fronts:ResolveFrontByOverlayMapID(mapID)
+    if not front or not Overlord.Fronts.IsFrontClosed or not Overlord.Fronts:IsFrontClosed(front.id) then return false end
+    return next(self:GetSitesForFront(front.id)) ~= nil
+end
+
+-- 2.12.1: with one front open per day, the fronts' outposts do not close with their front (the
+-- author, 2026-12-31): they are taken and held on any day, by where the player stands, like the
+-- outposts outside the fronts.
+function Overlord.Outpost:ActsAlone(site)
+    if not site then return false end
+    return site.standaloneOpenWorld == true
+        or (site.frontId ~= nil and Overlord.Fronts ~= nil and Overlord.Fronts.ONE_FRONT_PER_DAY == true)
 end
 
 function Overlord.Outpost:GetSitesOnMap(mapID, frontId)
@@ -462,7 +475,6 @@ function Overlord.Outpost:GetSitesOnMap(mapID, frontId)
         or Overlord.Fronts:ResolveFrontByMapID(mapID)
     if not front then return list end
     if frontId and front.id ~= frontId then return list end
-    if Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(front.id) then return list end
     for _, site in pairs(self:GetSitesForFront(front.id)) do
         list[#list + 1] = site
     end
@@ -475,7 +487,12 @@ function Overlord.Outpost:ResolveSiteByMapID(mapID)
         if standaloneSiteMatchesPlayerMap(site, mapID) then return site end
     end
     if not Overlord.Fronts then return nil end
+    -- The front of this map (the active one stays the last front entered while its front is closed).
     local frontId = Overlord.Fronts.activeFrontId
+    if Overlord.Fronts.ONE_FRONT_PER_DAY then
+        local here = Overlord.Fronts:ResolveFrontByMapID(mapID)
+        frontId = here and here.id
+    end
     if not frontId then return nil end
     local bucket = sitesByFront[frontId]
     if not bucket then return nil end
@@ -501,15 +518,14 @@ function Overlord.Outpost:IsGameplayContextActive(site)
             return false
         end
     end
-    if site.standaloneOpenWorld then
+    if self:ActsAlone(site) then
         if Overlord.IsInCatchUpPhase and Overlord:IsInCatchUpPhase(true) then return false end
         local mapID = self:GetPlayerMapID()
-        return mapID and standaloneSiteMatchesPlayerMap(site, mapID) or false
+        if not mapID then return false end
+        if site.standaloneOpenWorld then return standaloneSiteMatchesPlayerMap(site, mapID) end
+        local front = Overlord.Fronts:ResolveFrontByMapID(mapID)
+        return front ~= nil and front.id == site.frontId
     end
-    -- One front per day: a front's outpost opens and closes with it (InActiveFront follows the
-    -- turn within a second; the clock is read here).
-    local fronts = Overlord.Fronts
-    if site.frontId and fronts and fronts.IsFrontClosed and fronts:IsFrontClosed(site.frontId) then return false end
     return Overlord.InActiveFront == true
 end
 
@@ -1101,8 +1117,6 @@ function Overlord.Outpost:ShouldProjectOutpostPinOnMap(site, projectionMapID)
     if not site or not projectionMapID or not site.mapID then return false end
     if projectionMapID == site.mapID then return false end
     if site.mapIDs and site.mapIDs[projectionMapID] then return false end
-    local fronts = Overlord.Fronts
-    if site.frontId and fronts and fronts.IsFrontClosed and fronts:IsFrontClosed(site.frontId) then return false end
     if site.regionalMapIDs and site.regionalMapIDs[projectionMapID] then return true end
     local MM = Overlord.MapMarkers
     if not MM then return false end
@@ -1151,7 +1165,9 @@ function Overlord.Outpost:ShouldApplyRemoteOutpostHold(st, siteKey, ht, fromSync
     if site and st.status == "in_progress" and st.ownerFaction and Overlord.PlayerFaction
         and st.ownerFaction ~= Overlord.PlayerFaction then
         local localContested, friendlyCount, enemyCount = self:GetLocalOutpostContestState(site)
-        if localContested ~= nil and (friendlyCount or 0) >= (enemyCount or 0) then
+        -- (2.12.1: only with an enemy in sight. Alone on the site, the capturers on another layer or out
+        -- of sight, a defender read the full time at each of their words.)
+        if localContested ~= nil and (enemyCount or 0) > 0 and (friendlyCount or 0) >= enemyCount then
             return false, ht
         end
     end
@@ -1251,28 +1267,6 @@ local function RestoreInterruptedOutpostCapture(st, site, wasInProgress)
     end
 end
 
--- One front per day: the outpost of a front holds nothing taken on another day than its front's.
-function Overlord.Outpost:DropClosedDays()
-    local fronts = Overlord.Fronts
-    if not fronts or not fronts.IsFactDateOpen then return end
-    for key, site in pairs(Overlord.OutpostSites or {}) do
-        local st = site.frontId and self:GetState(key)
-        if st and st.status == "in_progress" and fronts:IsFrontClosed(site.frontId) and not st.holdAuthorityLocal then
-            self:ApplyOutpostRestoreZoneView(st, { status = "captured" }, site)
-        end
-        -- (An assault still on: whoever held it since a closed day is not given it back.)
-        if st and st.status == "in_progress" and (tonumber(st.previousClaimedAt) or 0) > 0
-            and fronts:IsFactDateOpen(site.frontId, st.previousClaimedAt) == false then
-            st.previousOwnerGuild, st.previousOwnerFaction = "", nil
-            st.previousClaimedAt, st.previousExpiresAt, st.previousOwnerPool = 0, 0, ""
-        end
-        if st and st.status == "held" and fronts:IsFactDateOpen(site.frontId, st.claimedAt) == false then
-            for field in pairs(st) do st[field] = nil end
-            for field, value in pairs(defaultState()) do st[field] = value end
-        end
-    end
-end
-
 function Overlord.Outpost:RestoreOutposts()
     self:EnsureDB()
     local loginSyncUnconfirmed = Overlord.IsCaptureSyncGateActive and Overlord:IsCaptureSyncGateActive()
@@ -1308,7 +1302,6 @@ function Overlord.Outpost:RestoreOutposts()
             st._loginSyncUnconfirmed = nil
         end
     end
-    self:DropClosedDays()
 end
 
 function Overlord.Outpost:ResetOutpostsForCampaign()

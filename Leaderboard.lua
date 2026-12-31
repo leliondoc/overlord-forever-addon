@@ -5496,63 +5496,7 @@ function Overlord.Leaderboard:EnsureOutpostCapturerLedger()
     end
     return true
 end
--- One front per day, once per change of its rules (Fronts DAY_TOKEN): the saved captures of the
--- fronts' outposts dated on a day their front was closed go, in every world. Later ones are
--- refused at the door (RecordOutpostCapture). Waits for the region's week to be known.
-local outpostNewestSiteTenant
-function Overlord.Leaderboard:PurgeClosedDayOutposts()
-    local fronts = Overlord.Fronts
-    if not OverlordDB or not fronts or not fronts.IsFactDateOpen then return false end
-    if OverlordDB.outpostDayToken == fronts.DAY_TOKEN
-        or (fronts.ONE_FRONT_PER_DAY and not fronts:GetDayTurn()) then return false end
-    local function closed(siteKey, ts)
-        local site = Overlord.OutpostSites and Overlord.OutpostSites[siteKey]
-        return site ~= nil and site.frontId ~= nil and fronts:IsFactDateOpen(site.frontId, ts) == false
-    end
-    local changed, vacated = false, {}
-    local function purgeWorld(world)
-        if type(world) ~= "table" then return end
-        for siteKey, row in pairs(type(world.outpostTenants) == "table" and world.outpostTenants or {}) do
-            if type(row) == "table" and closed(siteKey, row.claimedAt) then
-                if world == OverlordDB then vacated[siteKey] = resolveOutpostLbPoolTag(row.pool) end
-                world.outpostTenants[siteKey], changed = nil, true
-            end
-        end
-        for rowKey, row in pairs(type(world.outpostCaptureCounts) == "table" and world.outpostCaptureCounts or {}) do
-            local cut = false
-            for at in pairs(type(row) == "table" and type(row.events) == "table" and row.events or {}) do
-                if closed(row.siteKey, at) then row.events[at], changed, cut = nil, true, true end
-            end
-            if cut then
-                local n, last, who = 0, 0, nil
-                for at, name in pairs(row.events) do
-                    local t = math.floor(tonumber(at) or 0)
-                    n = n + 1
-                    if t > last then last, who = t, name end
-                end
-                row.count, row.lastTs, row.lastCapturer = n, last, who
-            end
-            if type(row) == "table" and type(row.events) == "table" and next(row.events) == nil then
-                world.outpostCaptureCounts[rowKey] = nil
-            end
-        end
-    end
-    purgeWorld(OverlordDB)
-    for _, world in pairs(type(OverlordDB.worldsByPool) == "table" and OverlordDB.worldsByPool or {}) do
-        purgeWorld(world)
-    end
-    OverlordDB.outpostDayToken = fronts.DAY_TOKEN
-    if changed then
-        self:ResetOutpostLedgerCounters()
-        -- (The site goes back to the last guild that took it on an open day.)
-        for siteKey, pool in pairs(vacated) do
-            OverlordDB.outpostTenants[siteKey] = outpostNewestSiteTenant(self, siteKey, pool)
-        end
-        self:RequestOutpostLedgerRebuild()
-        self:MarkDirty()
-    end
-    return changed
-end
+
 function Overlord.Leaderboard:GetOutpostTenantsTable()
     if not OverlordDB then return {} end
     ensureOutpostLeaderboardTables(self)
@@ -5678,7 +5622,7 @@ end
 
 -- (2.8.3) The site's tenant from the ledger alone: the newest event of its rows (ties as in
 -- applyOutpostTenant). Used when the take that made the tenant lost a signature. Rare path.
-function outpostNewestSiteTenant(lb, siteKey, poolTag)
+local function outpostNewestSiteTenant(lb, siteKey, poolTag)
     local best, bestTs, bestTie = nil, 0, nil
     local keys, counts = outpostSiteRowKeys(lb, siteKey)
     for i = 1, #keys do
@@ -5849,6 +5793,15 @@ function Overlord.Leaderboard:IsOutpostCapturerPaced(capturer, claimTs, claimGap
     return true
 end
 
+-- (2.12.1) How many outposts and keeps the ledger says this character took.
+function Overlord.Leaderboard:GetSignedCaptureCount(capturer)
+    capturer = normalizeOutpostCapturer(capturer)
+    if not capturer or not OverlordDB then return 0 end
+    ensureOutpostLedgerCounters(self, self:GetOutpostCaptureCountsTable())
+    local list = self._outpostCapturerIndex and self._outpostCapturerIndex[outpostCapturerKey(capturer)]
+    return list and #list or 0
+end
+
 -- The event (site, guild, faction, second) is in the ledger, whoever made it.
 function Overlord.Leaderboard:HasOutpostEvent(siteKey, guild, faction, captureTs, poolTag)
     captureTs = math.floor(tonumber(captureTs) or 0)
@@ -5950,9 +5903,6 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
     if poolTag == "" or not outpostLbPoolMatchesCurrent(poolTag) then return false, false end
     local campaignStart = self:GetCurrentCampaignStart()
     if not self:IsTimestampInCurrentCampaign(captureTs, campaignStart) then return false, false end
-    local daySite = Overlord.OutpostSites and Overlord.OutpostSites[siteKey]
-    if daySite and daySite.frontId and Overlord.Fronts and Overlord.Fronts.IsFactDateOpen
-        and Overlord.Fronts:IsFactDateOpen(daySite.frontId, captureTs) == false then return false, false end
     ensureOutpostLeaderboardTables(self)
     local guildKey = guild:lower()
     local rowKey = outpostCaptureRowKey(siteKey, guildKey, poolTag)
@@ -6087,6 +6037,7 @@ function Overlord.Leaderboard:RecordOutpostCapture(siteKey, guild, faction, capt
     if replaced and Overlord.Outpost and Overlord.Outpost.AlignHeldToLedgerTake then
         Overlord.Outpost:AlignHeldToLedgerTake(siteKey)
     end
+    if incremented and self.NoteSignedTake then self:NoteSignedTake(siteKey, capturer, faction, captureTs) end
     return incremented or replaced, tenantChanged
 end
 
@@ -6167,7 +6118,6 @@ function Overlord.Leaderboard:EnsureOutpostLedgerPrepared(requireCurrent)
     if not OverlordDB then return "blocked" end
     ensureOutpostLeaderboardTables(self)
     self:EnsureOutpostCapturerLedger()
-    self:PurgeClosedDayOutposts()
     local source = OverlordDB.outpostCaptureCounts
     if self._outpostLedgerSource ~= source then
         self._outpostLedgerDirty = true
@@ -8380,6 +8330,131 @@ function Overlord.Leaderboard:CreditPlayerObjectiveCapture(
         sync:MarkFreshCaptureLeaderboardRow(playerName)
     end
     return true
+end
+
+-- ===== Captures this client knows of (2.12.1) =====
+-- A capture gave its point only to those who followed the siege live; everybody else waited for
+-- the capturer's total, hours when few neighbours hold it. The map knows better: it holds who
+-- took each point (Zones SetPointHolder: the capture itself, then the maps), and the ledger who
+-- signed each outpost and keep. A player's count is therefore never under the captures known here:
+-- a floor (max), never one more, so a total that already holds them does not move.
+-- OverlordDB.pointTakes: last[zone] = the newest take known (at, who, raised), n[who] = how many,
+-- by[zone][who] = already counted there (a map alone never counts the same player twice on a point:
+-- two names under one victory date take turns there, SetPointHolder).
+local TAKE_AGAIN_SEC = 110 -- under it, the same player on the same point is the same take
+function Overlord.Leaderboard:GetPointTakes()
+    local week = self:GetCurrentCampaignStart()
+    local takes = OverlordDB.pointTakes
+    if type(takes) ~= "table" or type(takes.last) ~= "table" or type(takes.n) ~= "table"
+        or week > 0 and (tonumber(takes.week) or 0) ~= week and not (Overlord.CampaignEpochsMatch
+            and Overlord:CampaignEpochsMatch(takes.week, week)) then
+        takes = { week = week, last = {}, n = {} }
+        OverlordDB.pointTakes = takes
+    end
+    return takes
+end
+
+-- The row of this point (SetPointHolder) is a take. sureAt: the date of a capture just heard
+-- (or made). Without it the row comes from a map: a victory dates every held point again under
+-- the same names, so the player we already know as its last taker has taken nothing new.
+function Overlord.Leaderboard:NoteKnownTake(zoneId, sureAt)
+    local row = OverlordDB and type(OverlordDB.pointHolders) == "table" and OverlordDB.pointHolders[zoneId]
+    if type(row) ~= "table" or not row.name then return false end
+    local at = math.floor(tonumber(row.at) or 0)
+    local takes = self:GetPointTakes()
+    local last = takes.last[zoneId]
+    if last and at <= (tonumber(last.at) or 0) then return false end
+    if not IsValidLeaderboardZone(zoneId) or not self:IsTimestampInCurrentCampaign(at) then return false end
+    local fronts = Overlord.Fronts
+    if fronts and fronts.IsEntryOpen and fronts:IsEntryOpen(zoneId, row.owner, at) == false then return false end
+    local key = GetKillDedupKey(row.name)
+    if not key then return false end
+    if last and last.who == key and (at ~= math.floor(tonumber(sureAt) or 0) or at - last.at < TAKE_AGAIN_SEC) then
+        return false
+    end
+    if type(takes.by) ~= "table" then takes.by = {} end
+    local counted = takes.by[zoneId] or {}
+    if counted[key] and at ~= math.floor(tonumber(sureAt) or 0) then return false end
+    counted[key], takes.by[zoneId] = true, counted
+    takes.last[zoneId] = { at = at, who = key }
+    takes.n[key] = (tonumber(takes.n[key]) or 0) + 1
+    takes.last[zoneId].raised = self:RaiseToKnownCaptures(row.name, row.owner, zoneId) or nil
+    return true
+end
+
+-- Brings a player's count up to the captures known here. True when it moved.
+function Overlord.Leaderboard:RaiseToKnownCaptures(name, faction, objectiveId)
+    local key = GetKillDedupKey(name)
+    if not key or not self:EnsureWritableCampaignBucket() then return false end
+    local signed = self.GetSignedCaptureCount and self:GetSignedCaptureCount(name) or 0
+    local known = signed + (tonumber(self:GetPointTakes().n[key]) or 0)
+    if known <= self:GetMaxCapturesForDedupName(name) then return false end
+    local info = self.playerInfo[name]
+    if not info or not info.faction or info.faction == "" then self:SetPlayerFaction(name, faction) end
+    if IsValidLeaderboardZone(objectiveId) then
+        local zones, found = self.captures[name] or {}, false
+        for i = 1, #zones do found = found or zones[i] == objectiveId end
+        if not found then zones[#zones + 1] = objectiveId end
+        self.captures[name] = zones
+    end
+    self:SetPlayerCaptureCount(name, known, true)
+    local sync = Overlord.Sync
+    if sync and sync.MarkFreshCaptureLeaderboardRow then sync:MarkFreshCaptureLeaderboardRow(name) end
+    if Overlord.LeaderboardUI and Overlord.LeaderboardUI.RequestRefresh then Overlord.LeaderboardUI:RequestRefresh() end
+    return true
+end
+
+-- A signed outpost or keep: a moment later, once its own message has given its point (or not).
+local SIGNED_WAIT_SEC = 8
+function Overlord.Leaderboard:NoteSignedTake(siteKey, capturer, faction, at)
+    local site = Overlord.OutpostSites and Overlord.OutpostSites[siteKey]
+    local waiting = self._signedTakes
+    if not site or not site.id or not C_Timer or not C_Timer.After then return end
+    if waiting then waiting[#waiting + 1] = { site.id, capturer, faction, at } return end
+    self._signedTakes = { { site.id, capturer, faction, at } }
+    C_Timer.After(SIGNED_WAIT_SEC, function()
+        local list = self._signedTakes
+        self._signedTakes = nil
+        for _, take in ipairs(list or {}) do
+            if self:RaiseToKnownCaptures(take[2], take[3], take[1]) then
+                self._signedRaised = self._signedRaised or {}
+                self._signedRaised[take[1] .. ":" .. tostring(GetKillDedupKey(take[2]))] = take[4]
+            end
+        end
+    end)
+end
+
+-- This very take already moved the count here: its own message, heard later, adds nothing.
+function Overlord.Leaderboard:IsTakeCounted(objectiveId, at, name)
+    local key = name and GetKillDedupKey(name)
+    at = tonumber(at) or 0
+    if not key or not OverlordDB then return false end
+    local signedAt = self._signedRaised and self._signedRaised[tostring(objectiveId) .. ":" .. key]
+    if signedAt and signedAt == at then return true end
+    local takes = OverlordDB.pointTakes
+    local last = type(takes) == "table" and type(takes.last) == "table" and takes.last[objectiveId]
+    return type(last) == "table" and last.raised == true and last.who == key
+        and math.abs((tonumber(last.at) or 0) - at) < TAKE_AGAIN_SEC
+end
+
+-- Once at login: what the save's map and ledger already know.
+function Overlord.Leaderboard:RaiseAllKnownCaptures()
+    if not OverlordDB then return end
+    for zoneId in pairs(type(OverlordDB.pointHolders) == "table" and OverlordDB.pointHolders or {}) do
+        self:NoteKnownTake(zoneId)
+    end
+    for _, row in pairs(self:GetOutpostCaptureCountsTable()) do
+        local site = type(row) == "table" and Overlord.OutpostSites and Overlord.OutpostSites[row.siteKey]
+        if site and type(row.events) == "table" and outpostLbPoolMatchesCurrent(row.pool) then
+            local done = {}
+            for at, name in pairs(row.events) do
+                if type(name) == "string" and not done[name] then
+                    done[name] = true
+                    self:RaiseToKnownCaptures(name, row.faction, site.id)
+                end
+            end
+        end
+    end
 end
 
 -- Sync : prend le max pour eviter les retours en arriere (meme logique que SetPlayerKills)

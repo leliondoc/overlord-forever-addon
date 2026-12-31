@@ -109,6 +109,9 @@ dir.stats = { reads = 0, fetches = 0, fetchFailed = 0, greeted = 0, answered = 0
 dir.world = {}
 
 local function now() return GetTime() end
+local function groupMate(name)
+    return sync.IsGroupMember ~= nil and IsInGroup() and sync:IsGroupMember(name) and true or false
+end
 local function outside() return not addon.InstanceSuspended and not IsInInstance() end
 local function readable(value)
     return value ~= nil and (not canaccessvalue or canaccessvalue(value))
@@ -618,10 +621,20 @@ function dir:AnsweringCount()
 end
 
 -- Partners answering us now, and greetings still waiting for their answer.
+-- (2.12.1: a player known to be on another map layout gives no map and passes no map news: he takes
+-- the place of nobody, here and in ContactCount. While a release spread, such partners filled every
+-- place and the up-to-date players of the list were never greeted.)
+local function otherLayout(name)
+    local net = addon.Relay
+    return net ~= nil and net.PeerLayoutDiffers ~= nil and net:PeerLayoutDiffers(name)
+end
+-- (2.12.1: nor a member of our group: what the chain carries reaches him by the group.)
 function dir:LiveCount()
     local count, at = 0, now()
     for _, row in pairs(self.partners) do
-        if self:IsUsable(row) or (row.greetedAt and at - row.greetedAt < self.ANSWER_WAIT
+        if otherLayout(row.name) or groupMate(row.name) then
+            -- (Not counted.)
+        elseif self:IsUsable(row) or (row.greetedAt and at - row.greetedAt < self.ANSWER_WAIT
             and not row.heardAt) then
             count = count + 1
         end
@@ -707,7 +720,7 @@ function dir:Greet(name)
     local row = partnerRow(name, true)
     if not row then return false end
     -- The whisper follows a route: one is written for this player unless a live one exists.
-    net:NoteDirectoryRoute(name)
+    net:NoteDirectoryRoute(name, groupMate(name))
     if not sendPresence(row) then return false end
     row.greetedAt, row.heardAt = now(), nil
     self.stats.greeted = self.stats.greeted + 1
@@ -716,6 +729,71 @@ function dir:Greet(name)
         if dir.generation == generation then dir:CheckAnswer(row) end
     end)
     return true
+end
+
+-- 2.12.1: we just joined a group. A mate's map is taken only once its presence was heard
+-- (Relay:IsOutdatedMapPeer), and presences come two minutes apart: until then one group held two
+-- maps. The newcomer greets GROUP_GREETS mates (its own presence, by whisper): each answers with
+-- its own, and whichever of the two lacks a capture asks for the map at once (Relay:MapDiffDue).
+-- The leader first, the others drawn; never a player of the other faction (the whispers of the
+-- relay stay in ours: the group's own presences do for them).
+dir.GROUP_GREETS = 4
+-- Mates of our faction online now: the leader (nil: us, or none), then the others.
+local function groupMates()
+    local prefix, count = "party", 4
+    if IsInRaid() then prefix, count = "raid", GetNumGroupMembers() or 0 end
+    local first, rest = nil, {}
+    for i = 1, count do
+        local unit = prefix .. i
+        if UnitExists(unit) and not UnitIsUnit(unit, "player") and (not UnitIsConnected or UnitIsConnected(unit))
+            and UnitFactionGroup(unit) == addon.PlayerFaction then
+            local name = sync:CanonicalForeverNameFromUnit(unit)
+            if name then
+                if UnitIsGroupLeader and UnitIsGroupLeader(unit) then first = name else rest[#rest + 1] = name end
+            end
+        end
+    end
+    return first, rest
+end
+function dir:GreetGroup()
+    local net = addon.Relay
+    if not self.started or not outside() or addon.RelayEnabled == false or not net or not net.started
+        or not IsInGroup() or not sync.CanonicalForeverNameFromUnit then return 0 end
+    local first, others = groupMates()
+    local at, rest = now(), {}
+    local function told(name)
+        local row = self.partners[name:lower()]
+        return row and at - (row.presenceAt or -1e9) < 60
+    end
+    for _, name in ipairs(others) do if not told(name) then rest[#rest + 1] = name end end
+    local sent = first and not told(first) and self:Greet(first) and 1 or 0
+    while sent < self.GROUP_GREETS and #rest > 0 do
+        if self:Greet(table.remove(rest, math.random(1, #rest))) then sent = sent + 1 end
+    end
+    self.stats.groupGreeted = (self.stats.groupGreeted or 0) + sent
+    return sent
+end
+
+-- 2.12.1: the newcomer then asks one mate for his map, drawn among those heard on our map rules: the
+-- answer holds only the fronts that differ (Sync SRPayload). Without it, a mate heard a moment
+-- before joining was asked nothing until his next presence. Nobody heard yet: tried again while the
+-- greetings are answered.
+function dir:AskGroupMap(attempt)
+    local net = addon.Relay
+    if not self.started or not outside() or addon.RelayEnabled == false or not net or not net.started
+        or not IsInGroup() or not sync.CanonicalForeverNameFromUnit then return nil end
+    local first, able = groupMates()
+    if first then able[#able + 1] = first end
+    while #able > 0 do
+        local name = table.remove(able, math.random(1, #able))
+        if net:IsDirectPeer(name) and not sync:IsOutdatedMapPeer(name) and sync:SendSyncRequest({ betaTarget = name }) then
+            self.stats.groupMapAsked = (self.stats.groupMapAsked or 0) + 1
+            return name
+        end
+    end
+    attempt = tonumber(attempt) or 1
+    if attempt < 4 then C_Timer.After(5, function() dir:AskGroupMap(attempt + 1) end) end
+    return nil
 end
 
 function dir:CheckAnswer(row)
@@ -1430,9 +1508,60 @@ end
 -- until dir:CommitChain(plan) is called on actual relay queue admission.
 -- A call for help of ours can leave by whisper now (HelpCall Road): a few of them past the reserve
 -- its own share stops at.
-function dir:HelpMayWhisper()
+function dir:HelpMayWhisper(least)
     takeTokens(0, 1)
-    return self.chain.tokens >= self.FORWARD_RESERVE + 3
+    return self.chain.tokens >= (least or self.FORWARD_RESERVE + 3)
+end
+-- 2.12.1: a capture (C, its final state, or one told as map news) that finds the bucket empty or the
+-- minute full waits here and goes by the same whispers a little later: dropped, whoever stood
+-- behind us kept the old owner for minutes. The bucket and the cover stay the judges: nothing more
+-- is sent in all, and a capture told meanwhile by another hand is not told again.
+dir.WAIT_MAX, dir.WAIT_SEC, dir.WAIT_AGE = 24, 8, 90
+-- (A call for help waits too, when it is the bucket that is short: CH_WAIT of them at once, so that a
+-- capture always finds a place.)
+-- (Who sees an enemy capturer too: a minute already full of battles, or a bucket a little short, and
+-- everybody behind us knew nobody to join. LW_WAIT of them at once.)
+dir.CH_WAIT, dir.LW_WAIT = 4, 2
+local function isSightOfCapture(p)
+    return p.kind == "LW" and p.payload:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%a)%.") ~= "b"
+end
+function dir:WaitForToken(p, shape, key, date, short)
+    local net = addon.Relay
+    if shape == "release" or not (shape == "news" or shape == "retelling" or p.kind == "C" or (short and (p.kind == "CH" or isSightOfCapture(p)))
+        or (p.kind == "ZS" and net.IsCaptureEnd and net.IsCaptureEnd(p))) then return end
+    local waiting = self.waiting or {}
+    self.waiting = waiting
+    local since = p.chainSince or now()
+    if #waiting >= self.WAIT_MAX or now() - since >= self.WAIT_AGE then return end
+    local calls, most = 0, p.kind == "CH" and self.CH_WAIT or p.kind == "LW" and self.LW_WAIT
+    for _, other in ipairs(waiting) do
+        if other.kind == p.kind then calls = calls + 1 end
+        if most and calls >= most then return end
+        if other.id == p.id and other.kind == p.kind and other.path[1] == p.path[1] then return end
+        -- (Its final state, or a news of it: one capture takes one place.)
+        if key and other.coverKey == key and shape ~= "retelling" and not other.retelling
+            and (date or 0) <= (other.coverDate or 0) then return end
+    end
+    -- (Too old once its turn comes: nobody would take it. The relay's packets live 120 s.)
+    local serverAt = addon.ServerNow and addon.ServerNow() or time()
+    if serverAt - (tonumber(p.at) or serverAt) + self.WAIT_SEC >= 110 then return end
+    -- (Under a path of its own: the relay adds us to the one it was heard with.)
+    local path = {}
+    for i, name in ipairs(p.path) do path[i] = name end
+    waiting[#waiting + 1] = { region = p.region, id = p.id, at = p.at, target = "*", path = path, kind = p.kind,
+        payload = p.payload, heardOn = p.heardOn, coverKey = key, coverDate = date, chainOnly = true, chainSince = since, retelling = shape == "retelling" or nil,
+        skipChannel = true, skipGroup = true, skipGuild = true }
+    self.stats.chainWaited = (self.stats.chainWaited or 0) + 1
+    if self.waitTimer then return end
+    self.waitTimer = true
+    local generation = self.generation
+    C_Timer.After(self.WAIT_SEC, function()
+        dir.waitTimer = nil
+        local list = dir.waiting
+        dir.waiting = nil
+        if not list or dir.generation ~= generation or not dir:IsActive() then return end
+        for _, copy in ipairs(list) do net:Queue(copy) end
+    end)
 end
 function dir:ChainTargets(p, fragmentCount, deferCommit)
     local net = addon.Relay
@@ -1501,8 +1630,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     end
     -- Our own retelling of it is not covered by the capture we just passed on.
     local newsZone = shape == "news" and own and key:match("^CAP|([^|]+)|") or nil
-    if newsZone and chain.retold and chain.retold[newsZone] == date then
-        chain.retold[newsZone] = nil
+    if newsZone and (p.retelling or (chain.retold and chain.retold[newsZone] == date)) then
+        if chain.retold then chain.retold[newsZone] = nil end
         shape = "retelling"
     end
     local start = startKey and chain.starts[startKey] or nil
@@ -1605,6 +1734,14 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         if heardOn == "GUILD" then audience = lane and lane.PeerCount and lane:PeerCount() or 1
         elseif heardOn == "PARTY" or heardOn == "RAID" then
             audience = GetNumGroupMembers and tonumber(GetNumGroupMembers()) or 1
+            -- 2.12.1: in a group of both factions, only the mates of our side whisper to our side.
+            if sync.GroupHoldsEnemy then
+                local _, theirs = sync:GroupHoldsEnemy()
+                audience = math.max(1, audience - (tonumber(theirs) or 0))
+                -- (A capture of the other side has no other way in: twice the speakers, the draw leaves
+                -- none of two in one case out of eight.)
+                if (tonumber(theirs) or 0) > 0 and enemyCapture(p) then audience = audience / 2 end
+            end
         end
         if shape ~= "release" and audience and audience > self.MULTICAST_SPEAKERS and net.HashFrac
             and net.HashFrac(me .. "|" .. key) >= self.MULTICAST_SPEAKERS / audience then
@@ -1658,6 +1795,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         if minuteFull or (intake and (intake.count >= self.PER_GATEWAY
             or (p.kind == "CH" and (intake.help or 0) >= self.CH_PER_GATEWAY))) then
             stats.chainCapped = stats.chainCapped + 1
+            self:WaitForToken(p, shape, key, date)
             return nil
         end
         -- (2.2.2: counted once a whisper leaves, below: a fact capped by the tokens or without a
@@ -1681,12 +1819,17 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         and not (p.kind == "GW" and #p.path > 1)
         -- (Nor for a call for help: the lane says it last, and may drop it.)
         and p.kind ~= "CH"
+    -- 2.12.1: nor our group for what the group carries (not for a whispered copy: its group copy waits
+    -- for another one to be heard, and may be given up).
+    local skipMates = IsInGroup() and p.heardOn ~= "WHISPER" and sync.GroupCarries ~= nil
+        and sync:GroupCarries(p.kind, p.payload, own) == true
     local view, leaves = {}, {}
     local contacts = self:ChainContacts(net)
     local lowers, names, known = contacts.lowers, contacts.names, contacts.known
     for i = 1, #names do
         local name = names[i]
-        if not onPath[lowers[i]] and not (skipGuild and lane0:IsGuildMate(name)) then
+        if not onPath[lowers[i]] and not (skipGuild and lane0:IsGuildMate(name))
+            and not (skipMates and groupMate(name)) and not (p.kind == "CH" and otherLayout(name)) then
             if known[i] then view[#view + 1] = name else leaves[#leaves + 1] = name end
         end
     end
@@ -1794,8 +1937,11 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
             stats.chainCapped = stats.chainCapped + 1
             return nil
         end
-        if sight and ((own and (fk.own or 0) >= self.LW_OWN_PER_MIN) or (not own and fk.count >= self.LW_PER_MIN)) then
+        -- (The minute's last one is a capture's: a battle's word comes from everybody there.)
+        if sight and ((own and (fk.own or 0) >= self.LW_OWN_PER_MIN)
+            or (not own and fk.count >= self.LW_PER_MIN - (isSightOfCapture(p) and 0 or 1))) then
             stats.chainCapped = stats.chainCapped + 1
+            if not own then self:WaitForToken(p, shape, key, date, true) end
             return nil
         end
         -- (A capture still waiting for its capturer to be known takes the minute's last arena
@@ -1807,7 +1953,12 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     end
     local reserve = help and (own and self.FORWARD_RESERVE or self.SIGHT_RESERVE)
         or (not arena and (fight or beat) and self.FK_RESERVE)
-        or (not own and self.FORWARD_RESERVE) or nil
+        or (not own and self.FORWARD_RESERVE)
+        -- (2.12.1: a capture older than two minutes told by us as map news, or one that waited: our own
+        -- captures and our kill total come first.)
+        or ((shape == "news" or shape == "retelling") and (p.chainOnly
+            or (date and (addon.ServerNow and addon.ServerNow() or time()) - date > 120))
+            and self.RANK_RESERVE + self.RANK_FAN) or nil
     local total = #forced + wanted + leafCount
     local frags = math.max(1, tonumber(fragmentCount) or 1)
     -- Refill tokens once without spending yet (allows deferred commit on queue admission).
@@ -1819,6 +1970,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
     if granted == 0 then
         chain.pendingIntake = nil
         stats.chainCapped = stats.chainCapped + 1
+        self:WaitForToken(p, shape, key, date, true)
         return nil
     end
     local pendingIntake = chain.pendingIntake
@@ -1892,10 +2044,11 @@ end
 
 -- The same for who sees an enemy capturer (LW): above the tokens our kill total takes (RANK_RESERVE
 -- + RANK_FAN), so that it is never the one to wait.
-function dir:SightMayWhisper()
+-- hands: whispers wanted at once (one alone is easily lost on the way).
+function dir:SightMayWhisper(hands)
     takeTokens(0, 1)
     local chain = self.chain
-    return chain.tokens > self.SIGHT_RESERVE and now() >= (chain.arenaHold or 0)
+    return chain.tokens >= self.SIGHT_RESERVE + (hands or 1) and now() >= (chain.arenaHold or 0)
 end
 
 -- (Sync SendAddonChecked: a whisper refused.) Everything waits for the bucket to refill, unless the
@@ -2209,7 +2362,7 @@ end
 function dir:ContactCount()
     local count = 0
     for _, row in pairs(self.partners) do
-        if row.chainAt and self:IsContact(row.name) then count = count + 1 end
+        if row.chainAt and self:IsContact(row.name) and not otherLayout(row.name) and not groupMate(row.name) then count = count + 1 end
     end
     return count
 end
@@ -2277,8 +2430,23 @@ function dir:Resume()
     -- refreshed them inside, every partner and contact is a stranger again and the chain's view is
     -- empty, as after a login. The next Tick boots (BOOT_GREETS greetings together) instead of one
     -- greeting a minute; a short instance keeps its partners and boots nothing.
-    if self.suspendedAt and now() - self.suspendedAt > 300 then self.wasIdle = true end
+    local away = self.suspendedAt and now() - self.suspendedAt or 0
+    if away > 300 then self.wasIdle = true end
     self.suspendedAt = nil
+    -- 2.12.1: what was captured meanwhile was not heard. Our group is greeted (its maps and ours are
+    -- compared at once), and while the channel is refused one partner is asked for his map: the
+    -- requests of an exit go by the channel, the group and Battle.net only, and a player alone waited
+    -- for his next round.
+    if away > 20 then
+        local back = self.generation
+        C_Timer.After(5 + math.random() * 10, function()
+            if dir.generation ~= back or not outside() then return end
+            if IsInGroup() then dir:GreetGroup() return end
+            local net = addon.Relay
+            local target = dir:PickPartner(function(name) return not sync:IsOutdatedMapPeer(name) end, "map")
+            if target and net then sync:SendSyncRequest({ betaTarget = target }) end
+        end)
+    end
     if self.started then self:Arm(self.TICK_SEC * (1 + math.random())) end
     -- (A total settling when the instance began: its timer died with the generation.)
     local settle, paused = self.chain and self.chain.settle, self.settlePaused

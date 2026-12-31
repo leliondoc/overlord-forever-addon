@@ -385,7 +385,15 @@ do
     row.button:GetScript("OnClick")(row.button)
     assert(sent[#sent].text == "C:1" and sent[#sent].target == "Gus Hart" and not GF:Booking())
     assert(row.button.label:GetText() == "Sign up")
+    -- 2.12.1: his listing not heard any more: the place is still shown, at the top, and can be given up.
+    row.button:GetScript("OnClick")(row.button)
+    GF:OnAddonMessage("R:1:b", "WHISPER", "Gus Hart")
     GF:RemoveEntry("gus hart")
+    UI:Refresh()
+    assert(first.entry.key == "gus hart" and first.title:GetText() == "Attack · Stromgarde" and first.button.label:GetText() == "Cancel",
+        "a place we hold is not shown without its leader's listing")
+    first.button:GetScript("OnClick")(first.button)
+    assert(sent[#sent].text == "C:1" and sent[#sent].target == "Gus Hart" and not GF:Booking() and first.entry.key ~= "gus hart")
     UI:Refresh()
 end
 assert(GF:Publish({ intent = "d", kind = "z", target = "stromgarde", cap = 20, minLevel = 20, auto = false }))

@@ -46,7 +46,20 @@ assert(MW.list[1].name == "Horde One" and MW.list[1].rank == 1, "first enemy is 
 assert(MW:IsWanted("Horde Five") and not MW:IsWanted("Horde Six"), "sixth enemy listed")
 assert(not MW:IsWanted("Ally One"), "an ally was listed as Most Wanted")
 
--- Alert once, then per-player and global delays.
+-- 2.12.1: the ranking moves and no window asks for it: a new view is asked for, ten minutes apart.
+do
+    local lb, asked = Overlord.Leaderboard, 0
+    lb.EnsureDisplayCache = function() asked = asked + 1 end
+    lb._displayCache.epoch, lb._displayCacheEpoch, Overlord._deferredModuleInitDone = 4, 4, true
+    for _ = 1, 20 do now = now + 61 MW:Refresh() end
+    assert(asked == 0, "a view asked for while nothing has changed")
+    lb._displayCacheEpoch = 5
+    for _ = 1, 20 do now = now + 61 MW:Refresh() end
+    assert(asked == 2 and #MW.list == 5, "views asked for in twenty minutes: " .. asked)
+    lb.EnsureDisplayCache, lb._displayCache.epoch = nil, 5
+end
+
+-- Alert once, then per-player-- Alert once, then per-player and global delays.
 units["Horde Two"], units["Horde Three"], units["Ally One"] = "Horde", "Horde", "Alliance"
 MW:OnNameplateAdded("Horde Two")
 assert(#printed == 1 and printed[1]:find("Horde Two", 1, true) and printed[1]:find("#2", 1, true),

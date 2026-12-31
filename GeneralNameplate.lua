@@ -171,9 +171,14 @@ local function NormalizeCleuName(name)
     return name
 end
 
+-- The whole name: UnitName gives the first name alone on Forever, and no holder ever matched.
+local function UnitFullName(unit)
+    return Overlord:SafeGetUnitName(unit, true)
+end
+
 local function TargetExchangesWithEnemyHolder()
     if not UnitExists("target") or not UnitIsPlayer("target") then return false end
-    local tkey = NameKey(NormalizeCleuName(Overlord:SafeUnitName("target", true)))
+    local tkey = NameKey(NormalizeCleuName(UnitFullName("target")))
     return tkey ~= nil and tkey == enemyHolderKey
 end
 
@@ -186,7 +191,7 @@ local function NameplateExchangesWithEnemyHolder()
     -- Chemin rapide : unite deja identifiee comme le general ennemi tant qu'elle reste affichee.
     -- Evite un balayage O(40) + SafeUnitName par nameplate a chaque appel (jusqu'a 2/s en duel General).
     if enemyHolderNameplateUnit and UnitExists(enemyHolderNameplateUnit) then
-        local ukey = NameKey(NormalizeCleuName(Overlord:SafeUnitName(enemyHolderNameplateUnit, true)))
+        local ukey = NameKey(NormalizeCleuName(UnitFullName(enemyHolderNameplateUnit)))
         if ukey == enemyHolderKey then
             return UnitExchangesWithPlayer(enemyHolderNameplateUnit)
         end
@@ -196,7 +201,7 @@ local function NameplateExchangesWithEnemyHolder()
     for i = 1, 40 do
         local unit = "nameplate" .. i
         if UnitExists(unit) and UnitIsPlayer(unit) then
-            local ukey = NameKey(NormalizeCleuName(Overlord:SafeUnitName(unit, true)))
+            local ukey = NameKey(NormalizeCleuName(UnitFullName(unit)))
             if ukey == enemyHolderKey then
                 enemyHolderNameplateUnit = unit
                 if UnitExchangesWithPlayer(unit) then
@@ -412,7 +417,7 @@ function Overlord.GeneralNameplate:RefreshUnit(unit)
         return
     end
 
-    local unitName = Overlord:SafeUnitName(unit, true)
+    local unitName = UnitFullName(unit)
     if not unitName or unitName == "" or unitName == "Unknown" then
         HideOverlay(unit)
         return
@@ -438,7 +443,7 @@ function Overlord.GeneralNameplate:OnNamePlateAdded(unit)
     if not UnitAffectingCombat or not UnitAffectingCombat("player") then return end
     RefreshHolderCache()
     if not enemyHolderKey then return end
-    local unitName = Overlord:SafeUnitName(unit, true)
+    local unitName = UnitFullName(unit)
     if not unitName or unitName == "" or unitName == "Unknown" then return end
     local ukey = NameKey(NormalizeCleuName(unitName))
     if ukey ~= enemyHolderKey then return end

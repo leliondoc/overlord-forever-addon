@@ -1166,13 +1166,57 @@ local function crossElected(p)
     return hashFrac(tostring(me):lower() .. "|" .. tostring(p.path[1]):lower()
         .. "|" .. tostring(p.id)) < share
 end
+-- 2.12.1: a mate of our group who plays the other faction (the game's roster). No whisper crosses the
+-- factions: what is addressed to him went nowhere, and a raid formed after a battle kept two maps, each
+-- side its own. The map packets addressed to him go by the group (tasksFor); the others stay as they
+-- were (the ladder is far too large for the raid's one message a second).
+function net:IsEnemyMate(name)
+    if not IsInGroup() or not sync.GetGroupMemberFaction then return false end
+    local side = sync:GetGroupMemberFaction(name)
+    return (side == "Alliance" or side == "Horde") and side ~= addon.PlayerFaction
+end
+net.ENEMY_MATE_KINDS = { SR = true, ZA = true, ZS = true, TV = true, VT = true, VF = true, OP = true, LO = true, LOC = true }
+-- One of our side asks for all: each waits a moment of its own, and gives way to a request of ours heard
+-- in the group within the last minute (Receive). What the answer teaches is told to the group and to our
+-- side as map news (Sync QueueMapNews), as for a Battle.net friend.
+function net:AskEnemyMate(name)
+    if self.enemyMateAsk then return false end
+    self.enemyMateAsk = true
+    local size = GetNumGroupMembers and tonumber(GetNumGroupMembers()) or 5
+    C_Timer.After(0.5 + math.random() * math.min(12, size * 0.5), function()
+        net.enemyMateAsk = nil
+        if addon.InstanceSuspended or not active() or not net:IsEnemyMate(name)
+            or GetTime() - (net.enemyMateAskedAt or -1000) < 60 then return end
+        if sync:SendSyncRequest({ betaTarget = name }) then
+            net.enemyMateAskedAt = GetTime()
+            net.stats.enemyMateAsked = (net.stats.enemyMateAsked or 0) + 1
+        end
+    end)
+    return true
+end
+-- 2.12.1: has nothing linked us to the other faction for half an hour? No live friend of ours, no
+-- player around who says he has one, no capture of theirs heard. Its captures then reach us no more
+-- than ours reach it. Not before five minutes of play (our loading): nobody has been heard yet.
+local loadedAt = GetTime()
+function net:NoLinkToOtherFaction()
+    local now = GetTime()
+    -- (Nothing is heard inside an instance: the wait starts again on the way out.)
+    if addon.InstanceSuspended or IsInInstance() then return false end
+    local since = now - math.max(loadedAt, tonumber(sync._instanceResumeTime) or 0)
+    if since < (sync._instanceResumeTime and 1800 or 300) or self:HasLiveEnemyBridge() then return false end
+    if sync._enemyFinalAt and now - sync._enemyFinalAt <= 1800 then return false end
+    if sync.GroupHoldsEnemy and sync:GroupHoldsEnemy() then return false end
+    for _, at in pairs(sameFactionBridges) do
+        if at > 0 and now - at <= 1800 then return false end
+    end
+    return true
+end
 function net:GetCrossElection() return sameFactionBridgeCount(), crossShare() end
 -- 2.5.0: a capture in progress (its start "ZS in_progress", its release "ZR") between the factions.
 -- A packet carries four names at most, and a Battle.net friend's copy came with three or four of
 -- them most of the time: the friend saw the capture begin and could tell nobody, or was not told
 -- at all because its own friend stood fifth in line. Measured on 304 whole clients with two
--- bridges, 2.4.0 and 2.5.0 alike: 0 to 12 of 24 players of the other side saw a capture begin
--- (its end always arrived: it is told again as map news, Sync:NoteMapNews).
+-- bridges, 2.4.0 and 2.5.0 alike: 0 to 12 of 24 players of the other side saw a capture begin.
 --  * Heard from a Battle.net friend of the other side: the hands it took over there are not
 --    counted over here. Its author stays, then us (Receive adds our name): two more hands
 --    after us on our side, three rows of whispers with the fans the chain gives a capture of
@@ -1194,22 +1238,40 @@ function net:CrossHands(p, transport, bnetID, me, retry)
     local mine = addon.PlayerFaction
     if (mine ~= "Alliance" and mine ~= "Horde") or type(p.payload) ~= "string" or type(me) ~= "string" then return end
     local side
+    -- 2.12.1: the end of a capture of ours that reaches us with its four names takes the second way
+    -- too, never elected away (crossElected). When it reached every bridge so, the other side learnt
+    -- it from a map only: 4 to 7 minutes for all of its players at once, measured.
+    local done
     if p.kind == "ZS" then
         local status, code = p.payload:match("^[^:]*:([^:]*):[^:]*:[^:]*:([AH]):")
-        if status ~= "in_progress" then return end
+        if status == "captured" then done = true elseif status ~= "in_progress" then return end
         side = code == "A" and "Alliance" or "Horde"
+    elseif p.kind == "C" then
+        side, done = p.payload:match("^[^:]*:[^:]*:([^:]*):"), true
     elseif p.kind ~= "ZR" and p.kind ~= "FK" then
         return
     end
-    if transport == "BNET" then
-        local faction = sync.GetBetaBNetTargetInfo and sync:GetBetaBNetTargetInfo(bnetID) or nil
+    local faction = transport == "BNET" and sync.GetBetaBNetTargetInfo and sync:GetBetaBNetTargetInfo(bnetID) or nil
+    -- (One of ours heard from a friend of our own side takes the second way like any other copy.)
+    if (transport == "RAID" or transport == "PARTY") and side ~= mine and not retry
+        and self:IsEnemyMate(p.path[#p.path]) then
+        -- 2.12.1: heard in a group of both factions from a mate of the other one: as from a Battle.net
+        -- friend. (The whole raid heard it: a few of us pass it on, SyncDirectory MULTICAST_SPEAKERS.)
+        p.path = { p.path[1] }
+        self.stats.crossHandsReset = (self.stats.crossHandsReset or 0) + 1
+    elseif transport == "BNET" and not (side == mine and faction == mine) then
+        -- 2.12.1: the end of a capture of theirs that came with its four names starts again under its
+        -- author's name and ours, as its start does: told as map news only, it came later and without
+        -- its name, and whoever followed another assault of that point left it out. With fewer names
+        -- it goes on as it is.
+        if done and #p.path < MAX_PATH then return end
         if (faction ~= "Alliance" and faction ~= "Horde") or faction == mine or side == mine then return end
         -- (A release says no side: not one whose author we know as a player of ours.)
         if not side and sync.GetBetaPeerFaction and sync:GetBetaPeerFaction(p.path[1]) == mine then return end
         p.path, p.crossFrom = { p.path[1] }, bnetID
         self.stats.crossHandsReset = (self.stats.crossHandsReset or 0) + 1
     elseif side == mine and not retry and #p.path >= MAX_PATH and self:HasLiveEnemyBridge() then
-        local share = crossShare()
+        local share = done and 1 or crossShare()
         if share < 1 and hashFrac(me:lower() .. "|" .. tostring(p.path[1]):lower() .. "|" .. tostring(p.id)) >= share then
             self.stats.crossElectionSkipped = (self.stats.crossElectionSkipped or 0) + 1
             return
@@ -1291,7 +1353,17 @@ function net:GuildPresenceLeavesUsQuiet(origin, now)
     return hashFrac(tostring(me):lower() .. "|" .. tostring(origin):lower() .. "|"
         .. math.floor(now / 600)) >= share
 end
-function net:MapDiffDue(digest, sum, peerDigest, peerSum, origin, now, friend)
+-- 2.12.1: the same for a presence said to a raid, when only the capture it names is news to us: a few ask
+-- (MAP_DIFF_ASKERS), the others ask the next mate that names it. A party asks at once.
+function net:RaidPresenceLeavesUsQuiet(origin, now, transport)
+    local size = transport == "RAID" and GetNumGroupMembers and tonumber(GetNumGroupMembers()) or 0
+    if size <= 8 or (addon.IsCaptureSyncPending and addon:IsCaptureSyncPending()) then return false end
+    local me = sync.GetPlayerFullName and sync:GetPlayerFullName() or ""
+    return hashFrac(tostring(me):lower() .. "|" .. tostring(origin):lower() .. "|"
+        .. math.floor(now / 600)) >= self.MAP_DIFF_ASKERS / size
+end
+-- newer: its newest capture is later than ours: we lack that one whatever the sums say (2.12.1).
+function net:MapDiffDue(digest, sum, peerDigest, peerSum, origin, now, friend, newer)
     local rows = self.mapDiffs
     if not rows then rows = {}; self.mapDiffs = rows end
     local key = (peerDigest - digest) % 2147483647
@@ -1307,7 +1379,7 @@ function net:MapDiffDue(digest, sum, peerDigest, peerSum, origin, now, friend)
         rows[key] = row
     end
     row.seen = now
-    if peerSum >= sum then
+    if peerSum >= sum or newer then
         local cap = friend and net.MAP_DIFF_FRIEND_WAIT or net.MAP_DIFF_MAX_WAIT
         -- A keep claim refused because our ranking did not know its capturer (or under that
         -- guild) becomes acceptable once the ranking learns him: then 10 min at most, as in
@@ -1518,12 +1590,14 @@ end
 -- makes no neighbour (IsPeer, GetDirectPeers and the counts leave it out) until a packet of
 -- theirs comes back: Receive then writes the route that packet came by and drops the mark (a
 -- neighbour when it came first-hand, a relayed route otherwise). A live route is never replaced.
-function net:NoteDirectoryRoute(name)
+-- mate (2.12.1): a member of our group, reached by whisper whatever we heard of him: a route through
+-- somebody else is replaced (a presence is never passed on, the greeting was lost there).
+function net:NoteDirectoryRoute(name, mate)
     local key = canonical(name)
     if not key or same(key, sync:GetPlayerFullName()) then return false end
     local lower = key:lower()
     local row = self.peers[lower]
-    if row and GetTime() - row.at <= 300 then return false end
+    if row and GetTime() - row.at <= 300 and not (mate and not row.bnet and (tonumber(row.hops) or 1) > 1) then return false end
     if row then
         row.name, row.at, row.via, row.transport, row.bnet, row.hops, row.directory =
             key, GetTime(), key, "WHISPER", nil, 1, true
@@ -1718,6 +1792,23 @@ function net:PeerLayoutDiffers(name)
     local layout = row and type(row.truceless) == "string" and row.truceless or nil
     return layout ~= nil and layout ~= net.LocalMapLayout()
 end
+-- 2.12.1: the members of our group whose own presence states another map layout ("Name (2.11.0)"):
+-- their points are not ours, and nothing on screen said so.
+function net:OutdatedGroupMates()
+    local out = {}
+    if not IsInGroup() or not sync.CanonicalForeverNameFromUnit then return out end
+    local prefix, count = "party", 4
+    if IsInRaid() then prefix, count = "raid", GetNumGroupMembers() or 0 end
+    for i = 1, count do
+        local unit = prefix .. i
+        local name = UnitExists(unit) and not UnitIsUnit(unit, "player") and sync:CanonicalForeverNameFromUnit(unit)
+        if type(name) == "string" and name ~= "" and self:PeerLayoutDiffers(name) then
+            local release = pagedCapabilities[canonical(name):lower()].release
+            out[#out + 1] = name .. (release and (" (" .. release .. ")") or "")
+        end
+    end
+    return out
+end
 function net:IsDispatching(sender)
     return self.context ~= nil and same(self.context.origin, sender)
 end
@@ -1745,6 +1836,11 @@ function net:IsDirectChannelDispatch()
     if c == nil or (tonumber(c.hops) or 0) ~= 0 then return false end
     -- 2.1.1: with no channel of our own, the guild stands in for it (map news: said, heard).
     return c.transport == "CHANNEL" or (c.transport == "GUILD" and not sync:GetChannelId())
+end
+-- 2.12.1: first-hand in our group: a map news said there is heard too (it is told outside as well).
+function net:IsDirectGroupDispatch()
+    local c = self.context
+    return c ~= nil and (tonumber(c.hops) or 0) == 0 and (c.transport == "RAID" or c.transport == "PARTY")
 end
 function net:IsDirectLocalDispatch()
     local c = self.context
@@ -2108,6 +2204,8 @@ local function tasksFor(p, wire)
     end
     if route and route.bnet then
         bnet(route.bnet)
+    elseif route and net.ENEMY_MATE_KINDS[p.kind] and net:IsEnemyMate(p.target) then
+        for _, fragment in ipairs(fragments) do add("GROUP", fragment, "BF") end
     elseif route then
         -- Any other route (channel, whisper, group) is a same-faction neighbour: one whisper.
         for _, fragment in ipairs(fragments) do add("WHISPER", fragment, "BF", route.via, route.via) end
@@ -2277,6 +2375,8 @@ local function tasksFor(p, wire)
         -- (the cursor advances identically). Coverage only adds substitutes and,
         -- while busy, removes repeats.
         local entries, picked = {}, {}
+        -- (2.12.1: whispers of the member list only, SyncDirectory WaitForToken: its friends had it.)
+        if p.chainOnly then bridges, others, probes = {}, {}, {} end
         for _, id in ipairs(bridges) do entries[#entries + 1] = { id = id } end
         if #probes > 0 then
             local start = net.probeCursor or 0
@@ -2500,6 +2600,8 @@ end
 -- A relayed copy whose fan-out is entirely covered is not a failure: it is
 -- handled (like a forwarded one) and the coverage of its path is kept.
 local function noTask(p, tasks, reason)
+    -- (2.12.1: a capture waiting for whispers, tried again: it waits on or was told meanwhile. No loss.)
+    if p.chainOnly and (reason == "missing" or reason == "no_transport") then return false end
     if reason == "suppressed" then
         net.stats.groupCopySuppressed = (net.stats.groupCopySuppressed or 0) + 1
         return true
@@ -2531,7 +2633,7 @@ local function noTask(p, tasks, reason)
 end
 function net:Queue(p, immediate)
     if not p or not allowed[p.kind] then return false end
-    if isZaBatchLost(p) then
+    if not p.chainOnly and isZaBatchLost(p) then
         self.stats.zaBatchSkipped = (self.stats.zaBatchSkipped or 0) + 1
         return rejectAdmission(p)
     end
@@ -2566,7 +2668,7 @@ function net:Queue(p, immediate)
     local presenceKey = p.kind == "NH" and p.target == "*" and p.path[1]:lower()
     local previous = presenceKey and pendingPresence[presenceKey]
     -- A held group-only copy must never replace the full forward of the same packet.
-    local statePrevious = not p.groupOnly and not p.crossOnly and waitingStateItem(p) or nil
+    local statePrevious = not p.groupOnly and not p.crossOnly and not p.chainOnly and waitingStateItem(p) or nil
     if statePrevious and p.at < statePrevious.p.at then return true end
     local replace = previous and previous.index == 1
         and not previous.tasks[1].sending and p.at >= previous.p.at
@@ -3161,6 +3263,8 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
     local seal = sealer.of(p.at, p.kind, p.payload)
     if seen[key] == seal and not retryForward then return false end
     local addressed = p.target == "*" or same(p.target, me)
+    if p.kind == "SR" and p.target ~= "*" and (transport == "RAID" or transport == "PARTY")
+        and self:IsEnemyMate(p.target) then self.enemyMateAskedAt = GetTime() end
     -- An intermediate targeted hop can reject a packet after route lookup or
     -- queue admission. Do not seal origin:id until at least one forwarding task
     -- is accepted, so another verified path can deliver the same packet.
@@ -3336,6 +3440,7 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
                     truceless = p.payload:match("~t0~y(%w+)~")
                         or (p.payload:find("~t0~", 1, true) and true) or nil,
                     release = p.payload:match("^(%d%d?%d?%.%d%d?%d?%.%d%d?%d?)%f[%D]") }, CAPABILITY_RING)
+            if sync.CheckRemoteVersion then sync.CheckRemoteVersion(pagedCapabilities[originKey].release) end
         end
         -- 2.2.0: a presence addressed to us alone, whispered by its own author: a player who
         -- found us in the channel's member list, or the answer to our greeting (SyncDirectory.lua),
@@ -3366,6 +3471,9 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         local enemyFriend = (friendFaction == "Alliance" or friendFaction == "Horde")
             and (addon.PlayerFaction == "Alliance" or addon.PlayerFaction == "Horde")
             and friendFaction ~= addon.PlayerFaction
+        -- 2.12.1: a group mate of the other faction is such a friend, reached by the group.
+        local enemyMate = #p.path == 1 and (transport == "RAID" or transport == "PARTY") and self:IsEnemyMate(origin)
+        enemyFriend = enemyFriend or enemyMate
         local lastMapAt = sync._lastFullZaAt
         if enemyFriend then lastMapAt = sync._lastEnemyFullZaAt end
         local recentFullMap = lastMapAt and now - lastMapAt < 45
@@ -3388,13 +3496,20 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
             capabilityRow.mapSession = tostring(p.id or ""):match("^(.-)%-")
         end
         local noNews, diffRow, stampOnly = false, nil, false
+        -- 2.12.1, while the channel is refused: this neighbour names a capture later than all of ours. No
+        -- map received a moment ago held it, nor our last request to him: only the pace of the
+        -- difference (MapDiffDue) and the two pulls a minute limit the question.
+        local newerSaid = peerStamp ~= nil and peerStamp > (localMapStamp())
+            and addon.ChannelDirectory ~= nil and addon.ChannelDirectory.IsActive ~= nil and addon.ChannelDirectory:IsActive()
         local guildQuiet = transport == "GUILD" and self:GuildPresenceLeavesUsQuiet(origin, now)
         if peerDigest and peerSum and peerSites ~= nil then
-            local _, sum, digest = localMapStamp()
+            local newest, sum, digest = localMapStamp()
             -- An empty stamp (a neighbour still waiting for its own login map) holds
             -- nothing to pull and no difference to keep: no news.
             if peerDigest ~= digest and peerSum > 0 and not guildQuiet then
-                diffRow = self:MapDiffDue(digest, sum, peerDigest, peerSum, origin, now, transport == "BNET")
+                diffRow = self:MapDiffDue(digest, sum, peerDigest, peerSum, origin, now, transport == "BNET" or enemyMate,
+                    enemyMate or (peerStamp ~= nil and peerStamp > newest
+                        and not (peerSum < sum and self:RaidPresenceLeavesUsQuiet(origin, now, transport))))
             end
             noNews = diffRow == nil
         elseif peerStamp and peerStamp <= (localMapStamp()) then
@@ -3436,7 +3551,10 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         -- a few minutes earlier (answered with nothing new) then kept the door shut for
         -- the captures its side had just made. Retries of one same difference keep their
         -- own schedule (MapDiffDue), and the friend's budget stays one pull a minute.
-        local originGap = (enemyFriend and diffRow) and 60 or 300
+        -- 2.12.1: likewise a group mate: two players side by side compare their maps.
+        local originGap = (diffRow and (enemyFriend or newerSaid or (#p.path == 1 and sync.IsGroupMember
+            and sync:IsGroupMember(origin)))) and 60 or 300
+        if newerSaid and diffRow then recentFullMap = false end
         if #p.path == 1 and (version < self.MAP_MIN_PROTOCOL
             or p.payload:match("~t0~y(%w+)~") ~= net.LocalMapLayout()
             or (net.MapCutActive() and not p.payload:find("~t0~", 1, true))) then
@@ -3446,7 +3564,9 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
             -- Bound this cache by the same live peer population.
             self.requested = self.requested or {}
             if not self.requestOrder then self.requestOrder = {} end
-            if sync:SendSyncRequest({ betaTarget = origin }) then
+            local asked
+            if enemyMate then asked = self:AskEnemyMate(origin) else asked = sync:SendSyncRequest({ betaTarget = origin }) end
+            if asked then
                 remember(self.requested, self.requestOrder, origin:lower(), now, 125)
                 if stampOnly then
                     if enemyFriend then self.stampPullEnemyAt = now else self.stampPullAt = now end
@@ -3514,6 +3634,8 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
     -- A call for help nobody of our faction would take (malformed, or the other faction's, heard in a
     -- mixed group): it says where a lone player stands.
     if relayable and p.kind == "CH" and not (addon.HelpCall and addon.HelpCall:Valid(p.payload)) then relayable = false end
+    -- (Nor the other faction's horn, heard in a mixed group: nobody behind us would show it.)
+    if relayable and p.kind == "FC" and p.payload:sub(1, 1) ~= (addon.PlayerFaction == "Horde" and "H" or "A") then relayable = false end
     if p.kind == "GI" then
         self.stats.giForwardSkipped = (self.stats.giForwardSkipped or 0) + 1
     end
@@ -3535,8 +3657,32 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
     -- K et EK ne sont jamais retransmis : un avis de mort d'un ancien client ne doit
     -- plus inonder le relais a travers nous (il reste livre localement).
     -- 2.5.0: a capture in progress between the factions (CrossHands).
-    if relayable and p.target == "*" and (p.kind == "ZS" or p.kind == "ZR" or p.kind == "FK") and #p.path > 1 then
+    if relayable and p.target == "*" and (p.kind == "ZS" or p.kind == "ZR" or p.kind == "FK" or p.kind == "C") and #p.path > 1 then
         self:CrossHands(p, transport, bnetID, me, retryForward)
+    end
+    -- 2.12.1: a capture of the other side that came with all its hands used stopped here: only this
+    -- player showed it. Told again as map news (once, if our map holds it: Sync:NoteMapNews).
+    if relayable and not retryForward and transport == "BNET" and p.target == "*" and #p.path >= MAX_PATH
+        and (p.kind == "C" or (p.kind == "ZS" and isTerminal(p))) and sync.NoteMapNews then
+        pcall(sync.NoteMapNews, sync, p.payload:match("^([^:]+)"), nil, true)
+    end
+    -- 2.12.1: a group of both factions: a capture of our side is said there under its author's name and
+    -- ours, whatever hands it took to reach us. With all four spent it was not said there at all, with
+    -- three the other side heard it and could tell nobody. Held as any group copy: one of us says it.
+    local mixedCopy
+    if relayable and not retryForward and p.target == "*" and (p.kind == "C" or p.kind == "ZS" or p.kind == "ZR")
+        and transport ~= "RAID" and transport ~= "PARTY" and sync.GroupHoldsEnemy and sync:GroupHoldsEnemy()
+        and not (addon.LayerJumper and addon.LayerJumper.IsHopGroup and addon.LayerJumper:IsHopGroup()) then
+        local copyPath = { origin }
+        if type(me) == "string" and not same(origin, me) then copyPath[2] = me end
+        mixedCopy = { region = p.region, id = p.id, at = p.at, target = "*", path = copyPath, kind = p.kind, payload = p.payload }
+        if holdForward("G:" .. key, mixedCopy, "group", transport) then
+            self.stats.groupCopiesHeld = (self.stats.groupCopiesHeld or 0) + 1
+        else
+            -- (Hold table full: said at once.)
+            mixedCopy.groupOnly, mixedCopy.skipChannel, mixedCopy.heardOn = true, true, transport
+            if self:Queue(mixedCopy) ~= true then mixedCopy = nil end
+        end
     end
     if relayable and p.kind ~= "K" and p.kind ~= "EK" and forwardPresence and #p.path < MAX_PATH
         and (p.target == "*" or not addressed) then
@@ -3636,7 +3782,7 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         -- Group mates without the channel still need a copy: one held group-only
         -- copy per hearer, dropped as soon as a mate's copy is heard in the group.
         if (transport == "CHANNEL" or transport == "GUILD" or transport == "WHISPER") and p.target == "*" and p.kind ~= "NH"
-            and p.kind ~= "SH" and IsInGroup() and not retryForward
+            and p.kind ~= "SH" and IsInGroup() and not retryForward and not mixedCopy
             and not (Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup())
             and (not sync.GroupCarries or sync:GroupCarries(p.kind, p.payload)) then
             if holdForward("G:" .. key, p, "group", transport) then
@@ -4179,5 +4325,5 @@ end
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["SyncRelay.lua"] = function() return { addon = addon, sync = sync, net = net, allowed = allowed, MAX_PACKET = MAX_PACKET, MAX_PATH = MAX_PATH, TTL = TTL, FRAGMENT_CHUNK = FRAGMENT_CHUNK, FRAGMENT_RECEIVE_MAX = FRAGMENT_RECEIVE_MAX, MAX_FRAGMENTS = MAX_FRAGMENTS, ASSEMBLY_IDLE_TIMEOUT = ASSEMBLY_IDLE_TIMEOUT, MAX_BRIDGE_FRIENDS = MAX_BRIDGE_FRIENDS, MAX_QUEUE = MAX_QUEUE, ROUTINE_FORWARD_SEC = ROUTINE_FORWARD_SEC, ROUTINE_FRESH_FORWARD_SEC = ROUTINE_FRESH_FORWARD_SEC, ROUTINE_FRESH_AGE = ROUTINE_FRESH_AGE, OP_PROGRESS_FORWARD_SEC = OP_PROGRESS_FORWARD_SEC, routineForwarded = routineForwarded, routineForwardedOrder = routineForwardedOrder, CATCHUP_QUEUE = CATCHUP_QUEUE, PAGED_QUEUE = PAGED_QUEUE, MAP_CATCHUP_EXTRA = MAP_CATCHUP_EXTRA, MAP_RELAY_BATCH = MAP_RELAY_BATCH, CATCHUP_RATE = CATCHUP_RATE, STATE_QUEUE = STATE_QUEUE, STATE_RATE = STATE_RATE, BULK_MAX_WAIT = BULK_MAX_WAIT, BULK_AGED_SERVE_INTERVAL = BULK_AGED_SERVE_INTERVAL, lastBulkAgedServeAt = lastBulkAgedServeAt, PRESENCE_RECLAIM_FLOOR = PRESENCE_RECLAIM_FLOOR, URGENT = URGENT, urgentLane = urgentLane, bulkLane = bulkLane, catchupLane = catchupLane, stateLane = stateLane, pendingPresence = pendingPresence, pumping = pumping, dedup = dedup, kindStatsCount = kindStatsCount, lostZaBatches = lostZaBatches, lostZaBatchCount = lostZaBatchCount, LOST_ZA_BATCH_SEC = LOST_ZA_BATCH_SEC, SEEN_RING = SEEN_RING, PLAYER_RING = PLAYER_RING, PEER_RING = PEER_RING, CAPABILITY_RING = CAPABILITY_RING, seen = seen, recent = recent, assemblies = assemblies, channelHeard = channelHeard } end
-Overlord.MemoryParts["SyncRelay.lua#2"] = function() return { channelHeardOrder = channelHeardOrder, NH_FORWARD_SEC = NH_FORWARD_SEC, NH_INTERVAL = NH_INTERVAL, nhForwarded = nhForwarded, nhForwardedOrder = nhForwardedOrder, SH_FORWARD_SEC = SH_FORWARD_SEC, shForwarded = shForwarded, shForwardedOrder = shForwardedOrder, NH_RELAY_SLOTS = NH_RELAY_SLOTS, PRESENCE_PROBES = PRESENCE_PROBES, pagedCapabilities = pagedCapabilities, pagedCapabilityOrder = pagedCapabilityOrder, seenOrder = seenOrder, recentOrder = recentOrder, assemblyOrder = assemblyOrder, peerOrder = peerOrder, forwardRetry = forwardRetry, forwardRetryOrder = forwardRetryOrder, serial = serial, session = session, mapStampCache = mapStampCache, BNET_ALIVE_SEC = BNET_ALIVE_SEC, bnetHeard = bnetHeard, bnetHeardCount = bnetHeardCount, CROSS_FULL_BRIDGES = CROSS_FULL_BRIDGES, CROSS_TARGET = CROSS_TARGET, CROSS_MIN_SHARE = CROSS_MIN_SHARE, CROSS_ELECTED_KINDS = CROSS_ELECTED_KINDS, sameFactionBridges = sameFactionBridges, sameFactionBridgesOrder = sameFactionBridgesOrder, bridgeCountCache = bridgeCountCache, heldForwards = heldForwards, heldCount = heldCount, HELD_FORWARD_MAX = HELD_FORWARD_MAX, sealer = sealer, CATCHUP_KINDS = CATCHUP_KINDS, DIRECT_PEER_SAMPLE = DIRECT_PEER_SAMPLE, directCountCache = directCountCache, pump = pump, tokens = tokens, budgetAt = budgetAt, catchupCredit = catchupCredit, catchupAt = catchupAt, stateCredit = stateCredit, stateAt = stateAt, mapServiceRun = mapServiceRun, mapControlCooldown = mapControlCooldown, pagedServiceRun = pagedServiceRun, DEDUP_KINDS = DEDUP_KINDS, COVER_TTL = COVER_TTL } end
+Overlord.MemoryParts["SyncRelay.lua#2"] = function() return { channelHeardOrder = channelHeardOrder, NH_FORWARD_SEC = NH_FORWARD_SEC, NH_INTERVAL = NH_INTERVAL, nhForwarded = nhForwarded, nhForwardedOrder = nhForwardedOrder, SH_FORWARD_SEC = SH_FORWARD_SEC, shForwarded = shForwarded, shForwardedOrder = shForwardedOrder, NH_RELAY_SLOTS = NH_RELAY_SLOTS, PRESENCE_PROBES = PRESENCE_PROBES, pagedCapabilities = pagedCapabilities, pagedCapabilityOrder = pagedCapabilityOrder, seenOrder = seenOrder, recentOrder = recentOrder, assemblyOrder = assemblyOrder, peerOrder = peerOrder, forwardRetry = forwardRetry, forwardRetryOrder = forwardRetryOrder, serial = serial, session = session, mapStampCache = mapStampCache, BNET_ALIVE_SEC = BNET_ALIVE_SEC, bnetHeard = bnetHeard, bnetHeardCount = bnetHeardCount, CROSS_FULL_BRIDGES = CROSS_FULL_BRIDGES, CROSS_TARGET = CROSS_TARGET, CROSS_MIN_SHARE = CROSS_MIN_SHARE, CROSS_ELECTED_KINDS = CROSS_ELECTED_KINDS, sameFactionBridges = sameFactionBridges, sameFactionBridgesOrder = sameFactionBridgesOrder, loadedAt = loadedAt, bridgeCountCache = bridgeCountCache, heldForwards = heldForwards, heldCount = heldCount, HELD_FORWARD_MAX = HELD_FORWARD_MAX, sealer = sealer, CATCHUP_KINDS = CATCHUP_KINDS, DIRECT_PEER_SAMPLE = DIRECT_PEER_SAMPLE, directCountCache = directCountCache, pump = pump, tokens = tokens, budgetAt = budgetAt, catchupCredit = catchupCredit, catchupAt = catchupAt, stateCredit = stateCredit, stateAt = stateAt, mapServiceRun = mapServiceRun, mapControlCooldown = mapControlCooldown, pagedServiceRun = pagedServiceRun, DEDUP_KINDS = DEDUP_KINDS, COVER_TTL = COVER_TTL } end
 Overlord.MemoryParts["SyncRelay.lua#3"] = function() return { COVER_PENDING = COVER_PENDING, COVER_RECORDS = COVER_RECORDS, COVER_COPIES = COVER_COPIES, LOCAL_PEER_FRESH = LOCAL_PEER_FRESH, BRIDGE_LK_SUBJECT_GAP = BRIDGE_LK_SUBJECT_GAP, BRIDGE_LK_PER_MIN = BRIDGE_LK_PER_MIN, BRIDGE_LK_FANOUT = BRIDGE_LK_FANOUT, BRIDGE_LK_ALLOWANCE = BRIDGE_LK_ALLOWANCE, BRIDGE_LK_MAX_ROWS = BRIDGE_LK_MAX_ROWS, bridgeLK = bridgeLK, bridgeOut = bridgeOut, ELECTION_TARGET = ELECTION_TARGET, ELECTION_MIN_SHARE = ELECTION_MIN_SHARE, ELECTION_FALLBACK_MIN = ELECTION_FALLBACK_MIN, ELECTION_FALLBACK_SPAN = ELECTION_FALLBACK_SPAN, bridgeCopies = bridgeCopies, bridgeCopiesOrder = bridgeCopiesOrder, bridgeFlush = bridgeFlush } end

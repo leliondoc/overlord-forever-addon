@@ -989,6 +989,7 @@ function Overlord.Zones:ClearFrontVictories()
     OverlordDB.lastVictoryFrontId = nil
     OverlordDB.frontTruceResetEpoch = {}
     OverlordDB.pointHolders = {}
+    OverlordDB.pointTakes = nil
     OverlordDB.frontCapitalImmuneFrom = nil -- 1.7: no capital protection any more
     if Overlord.Sync and Overlord.Sync.ClearTruceReleaseState then
         Overlord.Sync:ClearTruceReleaseState()
@@ -1215,37 +1216,64 @@ local function HolderName(name)
     return name
 end
 
--- sure: said by the capture itself; a map only fills what is missing.
-function Overlord.Zones:SetPointHolder(zoneId, owner, at, guild, name, sure)
+-- sure: said by the capture itself; a map only fills what is missing. fromState (2.12.1): read in a
+-- final state (ZS), which an assault given up sends too: it names somebody only while nobody is, and
+-- gives way to any other name. A guild taken from our ranking (guessed) gives way to one that is said.
+function Overlord.Zones:SetPointHolder(zoneId, owner, at, guild, name, sure, fromState)
     at = math.floor(tonumber(at) or 0)
     if not OverlordDB or not zoneId or at <= 0 or (owner ~= "Alliance" and owner ~= "Horde") then return end
     guild, name = HolderGuild(guild), HolderName(name)
     if not guild and not name then return end
+    -- 2.12.1: a capture leaves its guild out when it does not fit: the one our ranking knows.
+    local ranking = not guild and Overlord.Leaderboard
+    if ranking and ranking.GetHotPlayerGuildState then guild = HolderGuild((ranking:GetHotPlayerGuildState(name))) end
+    local guessed = ranking and guild ~= nil or nil
     if type(OverlordDB.pointHolders) ~= "table" then OverlordDB.pointHolders = {} end
     local row = OverlordDB.pointHolders[zoneId]
     if type(row) == "table" then
         local rowAt = tonumber(row.at) or 0
         if rowAt > at then return end
+        -- 2.12.1: two names under one date (two mates finishing in the same second; a victory dates
+        -- every point again under the names each client knew): every client keeps the same one,
+        -- whatever it heard last.
+        if rowAt == at and row.owner == owner and name and row.name == name and guessed and not row.guessed then
+            guild, guessed = row.guild or guild, not row.guild or nil
+        end
+        if rowAt == at and row.owner == owner and name and row.name and name ~= row.name and (fromState or row.fromState) then
+            if fromState then return end
+            sure = true
+        elseif rowAt == at and row.owner == owner and name and row.name and name ~= row.name then
+            local sync = Overlord.Sync
+            local mine = sync and sync.GetCaptureContributorDedupKey and sync:GetCaptureContributorDedupKey(row.name) or row.name
+            local theirs = sync and sync.GetCaptureContributorDedupKey and sync:GetCaptureContributorDedupKey(name) or name
+            if theirs > mine then return end
+            sure = sure or theirs < mine
+        end
         if rowAt == at and row.owner == owner and not sure then
             -- (Two captures under one date, after a victory: never the name of one with the guild
             -- of the other.)
-            if (not row.name or not name or row.name == name) and (not row.guild or not guild or row.guild == guild) then
-                row.guild, row.name = row.guild or guild, row.name or name
+            if (not row.name or not name or row.name == name)
+                and (not row.guild or not guild or row.guild == guild or row.guessed or guessed) then
+                if guild and (not row.guild or (row.guessed and not guessed)) then row.guild, row.guessed = guild, guessed end
+                row.name = row.name or name
+                if name and not fromState then row.fromState = nil end
             end
             return
         end
     end
-    OverlordDB.pointHolders[zoneId] = { owner = owner, at = at, guild = guild, name = name }
+    OverlordDB.pointHolders[zoneId] = { owner = owner, at = at, guild = guild, name = name, guessed = guessed,
+        fromState = fromState and name and true or nil }
 end
 
--- The guild and the name of whoever took this point for the side that holds it (nil when unknown).
+-- The guild and the name of whoever took this point for the side that holds it (nil when unknown), and
+-- whether that guild is only our ranking's.
 function Overlord.Zones:GetPointHolder(zone)
     local row = zone and OverlordDB and type(OverlordDB.pointHolders) == "table" and OverlordDB.pointHolders[zone.id]
     if type(row) ~= "table" then return nil end
     local view = StableZoneView(zone)
     if not view or not view.owner or view.owner ~= row.owner
         or math.floor(tonumber(view.capturedTime) or 0) ~= row.at then return nil end
-    return row.guild, row.name
+    return row.guild, row.name, row.guessed
 end
 
 -- Fin de treve (1.7) : rien ne revient. La capitale tombee reste au vainqueur jusqu'a ce

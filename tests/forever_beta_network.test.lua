@@ -160,11 +160,19 @@ end
 -- else rotates among such friends only.
 for _, kind in ipairs(kinds) do
     b.Relay:NoteBNetHeard(c); b.Relay:NoteBNetHeard(us); c.Relay:NoteBNetHeard(b)
-    assert(a.Relay:Send(kind, string.rep("x", 450)))
+    -- (A faction horn says its side first: the other side's is not passed on, below.)
+    assert(a.Relay:Send(kind, (kind == "FC" and "A" or "x") .. string.rep("x", 449)))
     drain()
     local received = d.received[#d.received]
     assert(received and received.kind == kind and received.origin == a.name
         and #received.payload == 450, "Community message lost through gateway: " .. kind)
+end
+do
+    local beforeB, beforeD = #b.received, #d.received
+    assert(a.Relay:Send("FC", "H:front:front:1:j"))
+    drain()
+    assert(#b.received == beforeB + 1 and #d.received == beforeD, "the other faction's horn went further than the one who heard it")
+    table.remove(b.received)
 end
 assert(#d.received == #kinds, "Duplicate routes produced duplicate delivery")
 assert(#us.received == #kinds, "Global Forever data did not reach the former NA route")

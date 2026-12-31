@@ -214,6 +214,39 @@ do
     GetTime, SB.Net = realTime, realNet
 end
 
+-- 6b2. 2.12.1: a neighbour who taught nothing is not the one followed: two friends following each other
+-- kept the same wrong total.
+do
+    fresh()
+    local board, peer = SB.boards.D, SB.Canonical("Ann Rider")
+    local receive = board.receive
+    for _, case in ipairs({ { 300, nil }, { 60, peer } }) do
+        board.silent, board.same, board.follow, board.late = {}, {}, {}, nil
+        board.receive = function() return case[1], false end
+        SB.ask = { board = board, peer = peer, side = 0, at = GetTime(), page = 1 }
+        SB:OnAnswer("1:D:" .. SB.Pool() .. ":x", "Ann Rider")
+        assert(SB.ask == nil, "fixture: the answer was not read")
+        local followed = board.follow[0]
+        assert((followed and followed.name) == case[2], "followed after an answer worth " .. case[1])
+    end
+    board.receive, board.follow = receive, {}
+end
+
+-- 6c. 2.12.1: the kills of the day are asked for before any other board, once.
+do
+    local real, first = SB.Step, {}
+    SB.Step = function(_, board) first[#first + 1] = board.id or board return false end
+    local day, asked, order = SB.boards.D, SB.boards.D.askedAt, SB.order
+    SB.order, SB.boards.Z = { "Z", "D" }, { id = "Z" }
+    day.askedAt, SB.ask = nil, nil
+    SB:Tick()
+    assert(first[1] == (day.id or day), "another board is asked for first")
+    first, day.askedAt = {}, 1
+    SB:Tick()
+    assert(#first == #SB.order, "the day's board is asked for twice in a pass")
+    SB.Step, day.askedAt, SB.order, SB.boards.Z = real, asked, order, nil
+end
+
 -- 7. The table does not grow without end.
 do
     fresh()

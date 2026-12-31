@@ -714,6 +714,9 @@ function GF:TrySend()
     if ok then
         own.tries, own.polls, own.refusals = 0, 0, 0
         own.sentAt, own.sentCount, own.sentRaid, own.live = now, count, raid, true
+        -- (On the boards this copy lives a few minutes: should the channel close again, the hands
+        -- take over at once.)
+        own.forceSpread = true
         if own.state ~= "live" then
             own.state = "live"
             self:Touch()
@@ -1659,7 +1662,7 @@ function GF:OnNotReceived(text, sender)
 end
 
 -- The place this player holds in a planned group, per character, kept through a reload:
--- { key, name, start, intent, kind, target, told }.
+-- { key, name, start, row (the listing as we signed up to it), told }.
 function GF:Booking()
     if self._booking == nil then
         local db, me = self:DB(), self:PlayerName()
@@ -1667,6 +1670,9 @@ function GF:Booking()
         local saved = type(db.booked) == "table" and db.booked[me] or nil
         self._booking = type(saved) == "table" and type(saved.key) == "string" and type(saved.name) == "string"
             and tonumber(saved.start) and saved or false
+        -- (Read back once it has started: the invitation may have been sent while we were away.)
+        -- (Unless it did reach us: refused, it came a second time after a /reload.)
+        if self._booking and not saved.invited and saved.start <= ServerNow() then saved.open, saved.busy, saved.asked = true, true, nil end
     end
     local booking = self._booking
     local past = booking and ServerNow() - booking.start or 0
@@ -1700,6 +1706,7 @@ function GF:CancelBooking()
     local booking = self:Booking()
     if not booking then return false end
     self:SetBooking(nil)
+    if self.apply and self.apply.key == booking.key then self:EndApply() end
     self:Whisper(booking.name, "C:" .. self.VERSION)
     return true
 end
@@ -1726,10 +1733,20 @@ function GF:PromoteBooking(booking, now, invited)
     self:Touch()
 end
 
+-- (His listing not heard since our own login or instance: asked for as we signed up to it.)
 function GF:AskAgain(booking)
-    local entry = self.board[booking.key]
+    local entry = self.board[booking.key] or self:BookedRow(booking)
     if self.apply or not entry or GF.Ahead(entry) or not self:CanSignUp(entry) then return end
-    booking.asked = self:SignUp(booking.key) or nil
+    booking.asked = self:SignUp(booking.key, entry) or nil
+end
+
+-- The group we hold a place in, as the board showed it that day; nil when it was not kept.
+function GF:BookedRow(booking)
+    local row = booking and booking.row
+    if type(row) ~= "table" or not self.INTENTS[row.intent] or not self.KINDS[row.kind] then return nil end
+    return { key = booking.key, name = booking.name, start = booking.start, intent = row.intent, kind = row.kind,
+        target = row.target, info = self:DescribeTarget(row.kind, row.target), class = row.class, level = row.level,
+        count = row.count, cap = row.cap, minLevel = row.minLevel }
 end
 
 function GF:SayPlanOff(booking)
@@ -1744,6 +1761,7 @@ function GF:OnBookingReply(status, key)
     if not booking or booking.key ~= key then return false end
     local ours = self.apply and self.apply.key == key
     if status == "invited" then
+        booking.invited = true
         if not ours then self:PromoteBooking(booking, GetTime(), true) end
         return false
     end
@@ -1821,7 +1839,7 @@ function GF:OnReply(text, sender)
         if not apply.start then return self:Touch() end
         local other = self:Booking()
         if other and other.key ~= apply.key then self:CancelBooking() end
-        self:SetBooking({ key = apply.key, name = apply.name, start = apply.start })
+        self:SetBooking({ key = apply.key, name = apply.name, start = apply.start, row = apply.row })
         Notify(string.format(T("GF_CHAT_PLAN_MINE", "You are signed up for %s's group at %s. The invitation comes at the start."),
             apply.name, GF.Clock(apply.start)))
         return
@@ -2151,15 +2169,27 @@ function GF:TrySpread(own, faction, mode)
     local changed = not own.spreadAt or count ~= own.sentCount or raid ~= own.sentRaid
     if not changed and not own.forceSpread and now - own.spreadAt < 2 * self.HAND_INTERVAL - 90 then
         own.tries = 0
+        if own.spreadLive and own.state ~= "live" then
+            own.state = "live"
+            self:Touch()
+        end
         return self:ScheduleSend(self.HAND_INTERVAL * (0.95 + 0.1 * self.Random()))
     end
+    -- (Published again a moment after a withdrawal: the first hands pass one copy of a leader on per
+    -- HAND_FORWARD_GAP, and keep this one for themselves. Said once more after that.)
+    local early = not own.spreadAt and self._lastSpreadAt and now - self._lastSpreadAt < self.HAND_FORWARD_GAP + 10
     if self:SpreadOwn(own, faction, count, raid, now, changed or own.forceSpread) then
         own.tries, own.polls, own.refusals, own.forceSpread = 0, 0, 0, nil
         own.sentAt, own.sentCount, own.sentRaid, own.spreadAt, own.spreadLive = now, count, raid, now, true
+        self._lastSpreadAt = now
         self:SaveOwn()
         if own.state ~= "live" then
             own.state = "live"
             self:Touch()
+        end
+        if early then
+            own.forceSpread = true
+            return self:ScheduleSend(self.HAND_FORWARD_GAP + 10)
         end
         return self:ScheduleSend(self.HAND_INTERVAL * (0.95 + 0.1 * self.Random()))
     end
@@ -2690,6 +2720,12 @@ function GF:GetApplyStatus(key)
     return nil
 end
 
+-- Do we hold a place in that player's planned group, started or not? (Invited: the game asks.)
+function GF:HoldsPlace(key)
+    local booking = self:Booking()
+    return booking ~= nil and booking.key == key and self:GetApplyStatus(key) ~= "invited"
+end
+
 -- 2026-12-21 (asked by players: nobody sees a group that starts unless the window is open): a
 -- chat line with a link to sign up. Read from the board on the module's own clock, so several
 -- groups at once wait their turn instead of being lost; nothing is sent.
@@ -2778,8 +2814,8 @@ function GF:CanSignUp(entry)
     return true
 end
 
-function GF:SignUp(key)
-    local entry = self.board[key]
+function GF:SignUp(key, known)
+    local entry = known or self.board[key]
     local ok, reason, arg = self:CanSignUp(entry)
     if not ok then return false, reason, arg end
     local faction = self:FactionCode()
@@ -2810,7 +2846,8 @@ function GF:SignUp(key)
     if not self:Whisper(entry.name, msg) then return false, "GF_ERR_SEND" end
     if Overlord.LayerGate and Overlord.LayerGate.Unfollow then Overlord.LayerGate:Unfollow(key, entry.name) end
     local apply = { key = key, name = entry.name, at = GetTime(), sentAt = GetTime(), status = "sent", rev = entry.rev,
-        start = ahead, aside = aside }
+        start = ahead, aside = aside, row = ahead and { intent = entry.intent, kind = entry.kind, target = entry.target,
+            class = entry.class, level = entry.level, count = entry.count, cap = entry.cap, minLevel = entry.minLevel } or nil }
     self.apply = apply
     self:EnsureTicker()
     C_Timer.After(self.APPLY_TIMEOUT, function()
@@ -2915,8 +2952,11 @@ function GF:OnTick()
         elseif left <= self.PLAN_REMIND and not booking.told then
             booking.told = true
             -- (In his group already: nothing to do. His listing not heard of late: said.)
+            -- (Nor a leader quiet to a client that has not listened for long itself.)
+            local listened = now - (self._startedAt or now)
+                > (self:Mode() == "channel" and self.ANNOUNCE_DEAF or self.ANNOUNCE_DEAF_HANDS)
             if not self:IsWith(booking.name) then
-                Notify(string.format(self.board[booking.key]
+                Notify(string.format((self.board[booking.key] or not listened)
                     and T("GF_CHAT_PLAN_SOON", "%s's group starts in %d min. To be invited, leave your group and any instance.")
                     or T("GF_CHAT_PLAN_QUIET", "%s's group starts in %d min, but its leader has not been heard lately. Your place is kept."),
                     booking.name, math.max(1, math.ceil(left / 60))))

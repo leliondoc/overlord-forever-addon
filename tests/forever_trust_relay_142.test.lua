@@ -388,11 +388,18 @@ assert(s:AdmitCaptureFinalRate("Fast Capper", "zone_b", t0 + 50, "Fast Capper"),
 assert(s:AdmitCaptureFinalRate("Other Capper", "zone_c", t0 + 21, "Other Capper"), "another capturer was rate limited")
 assert(s:GetSuspiciousSenderDiagnostics():find("Fast Capper", 1, true), "rate-limited capturer not reported")
 
--- ===== (6) ZA owner flips while live traffic is received need a second source
-local zone = { id = "zone_live", owner = "Alliance", capturedTime = t0 - 300 }
+-- ===== (6) ZA owner flips of a CAPITAL while live traffic is received need a second source
+local zone = { id = "zone_live", owner = "Alliance", capturedTime = t0 - 300, isCapital = true }
 assert(not s:IsSuspiciousZaFlip("zone_live", zone, "Horde", t0 - 100, "Peer One"),
     "a flip without any live traffic was held")
 s:NoteLiveZoneTraffic("zone_live")
+-- 2.12.1: never an ordinary point: a capture made on another layer came minutes later for the players
+-- who had fought there than for their group mates.
+do
+    local plain = { id = "zone_live", owner = "Alliance", capturedTime = t0 - 300 }
+    local heldPlain, confirmedPlain = s:IsSuspiciousZaFlip("zone_live", plain, "Horde", t0 - 100, "Peer One")
+    assert(not heldPlain and not confirmedPlain, "a later capture of an ordinary point was held back")
+end
 local held, confirmed = s:IsSuspiciousZaFlip("zone_live", zone, "Horde", t0 - 100, "Peer One")
 assert(held and not confirmed, "first source applied a surprising flip")
 -- The check is pure: the claim exists only once the batch is committed.
@@ -407,7 +414,7 @@ assert(not s:IsSuspiciousZaFlip("cap_live", { id = "cap_live", owner = "Alliance
     "Horde", t0 - 100, "Peer One"), "a capital flip was held")
 -- Two origins relayed by the same gateway are one source; another gateway is a second one.
 do
-    local zoneGw = { id = "zone_gw", owner = "Alliance", capturedTime = t0 - 300 }
+    local zoneGw = { id = "zone_gw", owner = "Alliance", capturedTime = t0 - 300, isCapital = true }
     s:NoteLiveZoneTraffic("zone_gw")
     net.context = { origin = "Forged One", gateway = "Gateway Peer", hops = 1 }
     held, confirmed = s:IsSuspiciousZaFlip("zone_gw", zoneGw, "Horde", t0 - 100, "Forged One")
@@ -421,7 +428,7 @@ do
     assert(not held and confirmed, "a different gateway did not count as a second source")
     -- 2.2.0: map news vouched along the channel's member list (an author nobody heard) never
     -- confirms a claim made by another vouched copy: one sender whispering it to two hands.
-    local zoneV = { id = "zone_vouched", owner = "Alliance", capturedTime = t0 - 300 }
+    local zoneV = { id = "zone_vouched", owner = "Alliance", capturedTime = t0 - 300, isCapital = true }
     s:NoteLiveZoneTraffic("zone_vouched")
     net.context = { origin = "Made Up", gateway = "Hand One", hops = 1, vouched = true }
     held = s:IsSuspiciousZaFlip("zone_vouched", zoneV, "Horde", t0 - 100, "Made Up")
@@ -474,7 +481,7 @@ do
     for i = 1, 64 do flips[#flips + 1] = { zoneId = "fill_" .. i, owner = "Horde", ct = t0 } end
     s:CommitZaFlipClaims(flips, {}, "Flooder")
     advance(1)
-    local fresh = { id = "zone_fresh", owner = "Alliance", capturedTime = t0 - 300 }
+    local fresh = { id = "zone_fresh", owner = "Alliance", capturedTime = t0 - 300, isCapital = true }
     s:NoteLiveZoneTraffic("zone_fresh")
     s:CommitZaFlipClaims({ { zoneId = "zone_fresh", owner = "Horde", ct = t0 - 100 } }, {}, "Peer One")
     held, confirmed = s:IsSuspiciousZaFlip("zone_fresh", fresh, "Horde", t0 - 100, "Peer Two")
@@ -486,11 +493,11 @@ end
 -- zones being fought over on their old owner for five more minutes), nor when the map
 -- is the answer of a Battle.net friend of the other faction to a request of ours.
 do
-    local seen = { id = "zone_seen", owner = "Alliance", capturedTime = t0 - 300 }
+    local seen = { id = "zone_seen", owner = "Alliance", capturedTime = t0 - 300, isCapital = true }
     s:NoteLiveZoneTraffic("zone_seen", "Horde")
     held, confirmed = s:IsSuspiciousZaFlip("zone_seen", seen, "Horde", t0 - 100, "Peer One")
     assert(not held and not confirmed, "the capture announced by the live traffic was held when a map confirmed it")
-    local other = { id = "zone_other", owner = "Horde", capturedTime = t0 - 300 }
+    local other = { id = "zone_other", owner = "Horde", capturedTime = t0 - 300, isCapital = true }
     s:NoteLiveZoneTraffic("zone_other", "Horde")
     held = s:IsSuspiciousZaFlip("zone_other", other, "Alliance", t0 - 100, "Peer One")
     assert(held, "a flip against the faction seen live was not held")

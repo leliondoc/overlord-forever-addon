@@ -241,7 +241,7 @@ grouped = false
 do
     units.party1 = nil
     see("nameplate7", "Kim Low")
-    C_NamePlate = { GetNamePlates = function() return { { namePlateUnitToken = "nameplate7" } } end }
+    C_NamePlate = { GetNamePlates = function() return { { unitToken = "nameplate7" } } end }
     now = now + MARK.GROUP_SCAN
     shard:Update()
     now = now + MARK.GROUP_SCAN
@@ -726,7 +726,7 @@ do
     local held = C_NamePlate
     C_NamePlate = { GetNamePlates = function()
         local plates = {}
-        for token in pairs(units) do if token:find("^nameplate") then plates[#plates + 1] = { namePlateUnitToken = token } end end
+        for token in pairs(units) do if token:find("^nameplate") then plates[#plates + 1] = { UnitFrame = { unit = token } } end end
         return plates
     end }
     local function scan(wait) now = now + wait shard:LookAround(now) end

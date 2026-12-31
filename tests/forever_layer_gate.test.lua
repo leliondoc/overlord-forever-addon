@@ -378,6 +378,14 @@ bob.marks["Gor Mash"] = 482137
 local list = bob.Gate:List()
 assert(#list == 2 and list[1].place == PLACE and list[1].near and list[1].mark == 482137 and list[1].enemy and not list[2].enemy
     and list[1].label == "Stromgarde (Arathi Highlands)", "the list of the window")
+-- (2.12.1: a keep our side has taken: nobody can be asked for it any more.)
+do
+    local getState = bob.O.Outpost.GetState
+    bob.O.Outpost.GetState = function() return { status = "held", ownerFaction = "Alliance" } end
+    assert(#bob.Gate:List() == 1 and bob.Gate:List()[1].place == PLACE, "a keep already ours is still offered")
+    bob.O.Outpost.GetState = getState
+    assert(#bob.Gate:List() == 2)
+end
 bob.Gate:NoteCapture(KEEP, "Alliance", "Bob Rider", true)
 assert(#bob.Gate:List() == 1, "our own capture is listed")
 advance(95)
@@ -852,6 +860,36 @@ assert(count("LW") == 0, "said into the void")
 may = true
 for _ = 1, 5 do line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(5) end
 assert(count("LW") == 1, "said into the void once, never again")
+-- 2.12.1: our kill total is about to leave on the channel: the word waits for it, then goes.
+reset()
+wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+do
+    local due = true
+    wes.O.Sync.ChannelKillDue = function() return due end
+    for _ = 1, 4 do line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(3) end
+    assert(count("LW") == 0, "said when the channel would not take it")
+    due = false
+    for _ = 1, 4 do line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(3) end
+    assert(count("LW") == 1, "never said after the kill total")
+end
+-- 2.12.1: whispers for one hand only: the word waits a little for three, then takes what there is.
+reset()
+wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+do
+    local hands = 1
+    wes.O.ChannelDirectory = { SightMayWhisper = function(_, wanted) return hands >= (wanted or 1) end }
+    local function lines(n) for _ = 1, n do line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(3) end end
+    lines(4)
+    assert(count("LW") == 0, "said with one whisper to spare")
+    hands = 3
+    lines(4)
+    assert(count("LW") == 1, "three whispers to spare, and nothing said")
+    reset()
+    wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+    wes.O.ChannelDirectory = { SightMayWhisper = function(_, wanted) return (wanted or 1) <= 1 end }
+    lines(16)
+    assert(count("LW") == 1, "never said when the bucket stays short: " .. count("LW"))
+end
 
 -- 18c. A battle: an ally who makes kills there says so with his mark, once for all; its chat line
 -- shows that layer and "Join", which asks him.
@@ -1074,6 +1112,15 @@ ask.group = { size = 13, raid = true, leader = false, leaderName = "Lea Header",
     members = { ["Lea Header"] = true, ["Wes Watcher"] = true }, units = {} }
 ask.Gate:OnEvent("GROUP_JOINED")
 assert(ask.Gate.follow and ask.Gate.follow.joined and ask.Gate:Host(ask.Gate.follow).leave, "a late invitation keeps us in the raid")
+-- 2.12.1: the same for the ally asked himself, who clicked "Invite" two minutes later.
+reset()
+ask = newClient("Bob Rider")
+ask.Gate:Follow("Lea Header", "lea header", true, nil, PLACE)
+advance(150)
+assert(ask.Gate:NoteInvite("Lea Header", true) == true and not ask.Gate:MayAccept(), "a late invitation is accepted for us")
+ask.group = { size = 2, raid = false, leader = false, leaderName = "Lea Header", members = { ["Lea Header"] = true }, units = {} }
+ask.Gate:OnEvent("GROUP_JOINED")
+assert(ask.Gate.follow and ask.Gate.follow.joined and ask.Gate:Host(ask.Gate.follow).leave, "a late click keeps us in his group")
 -- A leader named to us counts only with the ally who named him in the group.
 battle("seen")
 ask.Gate:NoteInvite("Lea Header", true)

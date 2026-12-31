@@ -537,7 +537,7 @@ local function RowOnEnter(row)
         TipLine(string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), entry.minLevel), "text")
     end
     TipLine(ModeText(gf, entry), "text")
-    if not entry.isOwn and gf:GetApplyStatus(entry.key) == "booked" then
+    if not entry.isOwn and gf:HoldsPlace(entry.key) then
         TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
     elseif not entry.isOwn then
         local ok, reason, arg = gf:CanSignUp(entry)
@@ -574,7 +574,7 @@ local function SignUpOnClick(btn)
     local entry = row and row.entry
     if not entry or not gf or entry.isOwn then return end
     ClickSound()
-    if gf:GetApplyStatus(entry.key) == "booked" then
+    if gf:HoldsPlace(entry.key) then
         gf:CancelBooking()
         return GFUI:Refresh()
     end
@@ -591,7 +591,7 @@ local function SignUpOnEnter(btn)
     if not entry or not gf or not GameTooltip then return end
     GameTooltip:SetOwner(btn, "ANCHOR_TOP")
     local ok, reason, arg = gf:CanSignUp(entry)
-    if gf:GetApplyStatus(entry.key) == "booked" then
+    if gf:HoldsPlace(entry.key) then
         TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
         TipLine(T("GF_TIP_CANCEL", "Click: give up your place."), "muted", true)
     elseif ok and gf.Ahead(entry) then
@@ -731,10 +731,10 @@ local function PaintRow(row, entry, index, gf)
     local status = (not own) and gf:GetApplyStatus(entry.key) or nil
     local can, reason = true, nil
     if not own and not status then can, reason = gf:CanSignUp(entry) end
-    local booked = status == "booked"
+    local booked = not own and gf:HoldsPlace(entry.key)
     local key = (gf.Ahead(entry) or 0) .. "|" .. entry.key .. "|" .. entry.intent .. entry.kind .. entry.target .. "|" .. entry.cap
         .. "|" .. entry.count .. "|" .. entry.minLevel .. "|" .. entry.class .. "|" .. entry.level
-        .. "|" .. (own and "own" or status or reason or "ok") .. "|" .. (index % 2)
+        .. "|" .. (own and "own" or booked and "place" or status or reason or "ok") .. "|" .. (index % 2)
     if row.paintKey == key then return end
     row.paintKey = key
 
@@ -781,6 +781,13 @@ end
 local function PaintList(f, gf)
     local list = f.list
     local total, players = gf:FillBoard(boardBuf)
+    -- (The place we hold, while its leader's listing has not been heard: it can be given up.)
+    local booking = gf:Booking()
+    local held = booking and not gf.board[booking.key] and gf:BookedRow(booking)
+    if held then
+        table.insert(boardBuf, 1, held)
+        total, players = total + 1, players + (held.count or 0)
+    end
     local own = gf.own
     local ownRow
     if own then
@@ -1105,6 +1112,18 @@ local function PaintForm(card, gf)
     local start = gf.PlanStart(data.delay)
     form.publish.label:SetText(start and string.format(T("GF_PUBLISH_PLAN", "Plan for %s"), gf.Clock(start))
         or T("GF_PUBLISH", "Publish"))
+    -- (The quarter passes while the window stays open: the button says the next one.)
+    if start and GFUI._planFor ~= start then
+        GFUI._planFor = start
+        C_Timer.After(math.max(1, start - (tonumber(data.delay) or 0) * 60 - GetServerTime() + 1), function()
+            if GFUI._planFor == start then
+                GFUI._planFor = nil
+                GFUI:RequestRefresh()
+            end
+        end)
+    elseif not start then
+        GFUI._planFor = nil
+    end
     form.autoHelp:SetText(form.autoText[start and "planned" or "open"])
     local place = PlaceText(gf, data.kind, data.target)
     if form.placeText ~= place then
@@ -1243,7 +1262,7 @@ function GFUI:CreateFrame()
     f:SetScript("OnHide", function()
         GFUI._refreshPending = false
         GFUI._refreshToken = (GFUI._refreshToken or 0) + 1
-        GFUI._channelTimer = nil
+        GFUI._channelTimer, GFUI._planFor = nil, nil
         if GameTooltip then GameTooltip:Hide() end
         if Overlord.PlayPanelCloseSound then Overlord:PlayPanelCloseSound() end
         if Overlord.UI.ScheduleActionGridActiveRefresh then Overlord.UI:ScheduleActionGridActiveRefresh() end
@@ -1303,9 +1322,10 @@ function GFUI:Refresh()
     -- An empty board waiting on the channel looks again by itself: every 5 s until the
     -- channel answers, then once when the listening time is over. One timer at a time,
     -- forgotten when the window hides (OnHide).
+    -- (By hand, a question may not have left, or found nobody: looked at again while it is empty.)
     local waiting = frame.list.channelState
-    if waiting and waiting ~= "open" and not self._channelTimer then
-        local delay = 5
+    if waiting and (waiting ~= "open" or gf:Mode() == "relay") and not self._channelTimer then
+        local delay = waiting == "open" and 30 or 5
         if waiting == "listening" then
             local _, remaining = gf:ChannelState()
             delay = (remaining or 0) + 0.5

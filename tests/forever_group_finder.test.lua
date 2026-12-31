@@ -608,6 +608,22 @@ do
     advance(300)
     assert(not bob.GF:Booking() and said(bob, "your place is cancelled") == 1, "his place ends without a word")
 
+    -- 2.12.1: he logs in again just after the start: no listing heard yet, the invitation missed him. He
+    -- asks for his place as he signed up to it.
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    for i, other in ipairs(clients) do if other == bob then table.remove(clients, i) end end
+    bob.GF:OnEvent("PLAYER_LOGOUT"); bob.GF:RegisterLiveEvents(false); bob.GF:StopTicker(); bob.GF._sendGen = -1
+    toStart(alice, 40)
+    clients[#clients + 1] = bob
+    bob = again(bob)
+    bob.GF.OnListing = function() end
+    advance(1)
+    bob.GF:RemoveEntry(key(alice))
+    advance(40)
+    assert(#sentBy(bob, "WHISPER", "^J:") == 1, "without the listing he never asks for his place: " .. #sentBy(bob, "WHISPER", "^J:"))
+    assert(bob.GF:HoldsPlace(key(alice)) or bob.GF:GetApplyStatus(key(alice)) == "invited")
+
     -- The leader is in somebody else's group at the start: everybody is told, no ghost place is left.
     local carl
     alice, bob, carl = plan(nil, "Bob Stone", "Carl Reed")
@@ -687,6 +703,14 @@ do
     assert(#lead.invites == 4 and #lead.GF.pending == 5, #lead.invites .. " invited")
     lead = again(lead); advance(15)
     assert(lead.GF.own and #lead.invites == 4 and #lead.GF.pending == 1, "a reload lost those still waiting: " .. #lead.invites)
+
+    -- Invited at the start, he refused: a /reload does not bring the invitation back.
+    alice, bob = plan(nil, "Bob Stone")
+    book(alice, bob)
+    toStart(alice, 8); deliver()
+    assert(#alice.invites == 1 and bob.GF:Booking() and bob.GF:Booking().invited, "fixture: invited")
+    bob = again(bob); advance(60); deliver()
+    assert(#alice.invites == 1, "a refused invitation came again: " .. #alice.invites)
 
     -- Another character of the account publishes his own group meanwhile: the plan waits for its leader.
     alice, bob = plan({ delay = 120 }, "Bob Stone")

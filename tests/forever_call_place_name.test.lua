@@ -15,4 +15,6 @@ local unknown = sync:ResolveFactionCallPlace("redridge_old_watch_tower", "")
 assert(unknown == "Old Watch Tower", "Unknown id not made readable: " .. tostring(unknown))
 local _, unknownFront = sync:ResolveFactionCallPlace("", "stranglethorn_vale")
 assert(unknownFront == "Stranglethorn Vale", "Unknown front id not made readable: " .. tostring(unknownFront))
+-- 2.12.1: an id that carries escape codes names nothing.
+assert(sync:ResolveFactionCallPlace("x_|cffff0000|Hurl_free gold|h[official]|h|r", "redridge") == "", "escape codes printed from a call")
 print("Call to arms: zone and front names, never raw ids")

@@ -216,7 +216,7 @@ f.answerBtn._s.OnClick(f.answerBtn, "RightButton")
 assert(come == 1 and hop == 1, "the call is not answered")
 horn.comingSent = true
 UI:Refresh()
-assert(f.answerBtn.line._text == L.CALL_COMING_SENT:format("Aldren"), "nothing says we answered")
+assert(f.answerBtn.line._text == "Aldren: you are on your way", "nothing says we answered")
 horn = nil
 for _ = 1, 5 do UI.beat() end
 assert(f.answerBtn.line._text == L.CALL_NONE and f.answerBtn.status._text == "" and #later == 0, "a call that is over stays on the row")
@@ -225,6 +225,11 @@ Overlord.GroupFinder = { pending = {}, outstanding = {}, PruneOutstanding = func
     Booking = function() end, Clock = function() return "21:00" end }
 UI:Refresh()
 assert(f.groupsBtn.line._text == "Your group starts at 21:00", f.groupsBtn.line._text)
+-- (Our own at nine, and a place in one that starts before it.)
+Overlord.GroupFinder.Booking = function() return { start = 3 } end
+Overlord.GroupFinder.Clock = function(at) return at == 3 and "20:30" or "21:00" end
+UI:Refresh()
+assert(f.groupsBtn.line._text == "Your group starts at 20:30", "the later of the two groups is told: " .. f.groupsBtn.line._text)
 Overlord.GroupFinder = GFold
 UI:Refresh()
 assert(f.groupsBtn.line._text == L.TOOLS_GROUPS_DESC)

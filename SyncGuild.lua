@@ -812,7 +812,8 @@ local function mayPost(self, entry, at)
         -- again right after its release was the third relayed word of the minute; given up
         -- here, the point fell without a sign for the whole guild. The last of the share is
         -- still left to a capture.
-        local waits = entry.kind == "ZS" and entry.level == ALERT
+        -- (2.12.1: a faction horn too: no catch-up brings it back.)
+        local waits = (entry.kind == "ZS" or entry.kind == "FC") and entry.level == ALERT
         if not (waits and entry.capped) then self.stats.capped = self.stats.capped + 1 end
         entry.capped = true
         return false, not waits
@@ -916,7 +917,14 @@ function lane:Flush()
         local allowed, drop = mayPost(self, best, at)
         if allowed then drop = post(self, best, at) end
         -- A presence or a site's progress comes again by itself.
-        if not drop and best.level == ROUTINE then drop = true end
+        -- (2.12.1: not a call for help: said again a little later, five times at most, the others first.)
+        if not drop and best.level == ROUTINE then
+            if best.kind == "CH" and (best.tries or 0) < 5 then
+                best.tries, best.due = (best.tries or 0) + 1, at + 10
+            else
+                drop = true
+            end
+        end
         if drop then
             for i = #outbox, 1, -1 do
                 if outbox[i] == best then table.remove(outbox, i) break end
@@ -1121,6 +1129,14 @@ end
 -- A whole packet heard in the guild, once the relay has taken it: said, nothing left for us
 -- to say about it. relayed: its sender is not its author.
 function lane:NoteHeardPacket(p, relayed)
+    -- 2.12.1: a capture or a siege of another layout of its front is refused by all of our version
+    -- (Sync:FrontMarkRefuses): it says nothing for us. Counted as said, a guild mate not updated yet
+    -- kept our own report of the same point from the guild, and the maps stayed apart.
+    if (p.kind == "C" or p.kind == "ZS") and sync.TakeFrontMark then
+        local body, mark = sync:TakeFrontMark(p.payload)
+        local ours = type(body) == "string" and sync:GetFrontMark(body:match("^([^:]+)"))
+        if ours and ours ~= mark then return end
+    end
     local at, key, seconds = now(), self:CoverKey(p)
     -- One fact takes one from the share, however many holders say it, and only what the guild
     -- carries: anything else a guild mate pushes through it says nothing about its share.

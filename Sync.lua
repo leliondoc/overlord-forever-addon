@@ -511,6 +511,9 @@ local function CheckRemoteVersion(remoteVersion)
         end
     end
 end
+-- 2.12.1: also from a neighbour's own presence (Relay:Receive). A map request reaches few players
+-- while the channel is refused, and nobody asks an older client for its map.
+Overlord.Sync.CheckRemoteVersion = CheckRemoteVersion
 
 -- 1.8.2: a client from before 1.7.0 is no longer part of the map exchange (see
 -- Relay.MAP_MIN_PROTOCOL): known by its own presence, or by the version its
@@ -1884,9 +1887,22 @@ local ZA_FLIP_LIVE_WINDOW, ZA_FLIP_MAX_HOLD, ZA_FLIP_MAX = 300, 300, 64
 -- au-dela du plafond, et le ZA suivant de la meme source etait tenu de nouveau.
 local ZA_FLIP_CLAIM_TTL = 2 * ZA_FLIP_MAX_HOLD
 priv.zaFlipClaims = {}
+function Overlord.Sync:IsCapitalOf(zoneId, faction)
+    local fronts = Overlord.Fronts
+    local _, front = nil, nil
+    if fronts and fronts.GetZone then _, front = fronts:GetZone(zoneId) end
+    if not front or not fronts.GetEnemyCapitalId or (faction ~= "Alliance" and faction ~= "Horde") then return false end
+    return fronts:GetEnemyCapitalId(faction == "Alliance" and "Horde" or "Alliance", front.id) == zoneId
+end
 function Overlord.Sync:IsSuspiciousZaFlip(zoneId, zone, owner, ct, sender)
     if not zone or not owner or zone.owner == owner then return false, false end
     if zone._loginSyncUnconfirmed or zone._captureFinalUnattested then return false, false end
+    -- 2.12.1: capitals only (a forged capital would end the front). All layers share one map: live
+    -- traffic heard on a point says nothing against a later capture made on another layer. Held, that
+    -- capture came up to five minutes later for the players who fought there than for their group
+    -- mates: two maps side by side, on the very point being fought over.
+    -- (Nor a capital its own side takes back: no victory can come of it.)
+    if not zone.isCapital or self:IsCapitalOf(zoneId, owner) then return false, false end
     -- 2.0.1: under a followed assault zone.owner is the attacker. An entry that gives
     -- the point to the owner below the wave changes no owner (only the date of his
     -- capture): it was held as a flip, every time, since the wave is live traffic.
@@ -2185,6 +2201,16 @@ function Overlord.Sync:GetBetaPeerFaction(name)
     return nil
 end
 
+-- 2.12.1: whose map is this? As above, or a mate of a group of both factions: the game's roster
+-- says his side. Maps only (NoteFullMapReceived, MapNewsSource): the ladder never goes by the group.
+function Overlord.Sync:GetMapPeerFaction(name)
+    local faction = self:GetBetaPeerFaction(name)
+    if faction and faction ~= Overlord.PlayerFaction then return faction end
+    local roster = self.GetGroupMemberFaction and self:GetGroupMemberFaction(name) or nil
+    if roster == "Alliance" or roster == "Horde" then return roster end
+    return faction
+end
+
 function Overlord.Sync:RunBetaPeerLoginCatchup(attempt)
     local net = Overlord.Relay
     if not net or Overlord.InstanceSuspended or IsInInstance() then
@@ -2244,7 +2270,7 @@ function Overlord.Sync:NoteFullMapReceived(sender)
     local now = GetTime()
     self._lastFullZaAt = now
     self._mapRetryChain = 0
-    local theirs, mine = self:GetBetaPeerFaction(sender), Overlord.PlayerFaction
+    local theirs, mine = self:GetMapPeerFaction(sender), Overlord.PlayerFaction
     if theirs and mine and theirs ~= mine then
         self._lastEnemyFullZaAt = now
     else
@@ -2571,6 +2597,13 @@ function Overlord.Sync:ChannelTokenReady()
     return tokens >= 1
 end
 
+-- Our own kill total leaves on the channel within two seconds: whatever could take its place waits.
+-- (It never waits itself: critical.)
+function Overlord.Sync:ChannelKillDue()
+    return self._channelKillPending ~= nil
+        and (tonumber(self._channelKillAt) or 0) + self.CHANNEL_KILL_INTERVAL - GetTime() < 2
+end
+
 -- Ce que le canal transporte encore. Forteresses/avant-postes : seulement un siege
 -- en cours (alerte « attaque ») ; kills : seulement les notres, un total / 30 s.
 function Overlord.Sync:ChannelCarries(kind, payload, isOrigin)
@@ -2582,8 +2615,9 @@ function Overlord.Sync:ChannelCarries(kind, payload, isOrigin)
     end
     if self.CHANNEL_OFF_KINDS[kind] then return false end
     -- Who sees an enemy capturer (LayerGate): from its author only, one per place and 90 s.
-    -- (Not while our own kill total waits for its turn there: it goes first.)
-    if kind == "LW" then return isOrigin == true and not self._channelKillPending end
+    -- (2.12.1: not when our own kill total is about to leave. As long as one waited, a player who kept
+    -- killing never said it: nobody knew an ally to join.)
+    if kind == "LW" then return isOrigin == true and not self:ChannelKillDue() end
     if kind == "OP" then
         local status = type(payload) == "string" and payload:match("^v%d+:[^:]*:([^:]*)") or nil
         return status == "in_progress"
@@ -2638,6 +2672,9 @@ end
 function Overlord.Sync:GroupCarries(kind, payload, isOrigin)
     -- CH (a call for help): to its caller's own group once, never a copy passed on.
     if kind == "CH" then return isOrigin == true end
+    -- 2.12.1: our own map news (see ChannelCarries): a player with a friend of the other faction
+    -- showed its captures while his mates, without the channel, did not.
+    if kind == "ZA" then return self:ChannelCarries(kind, payload, isOrigin) end
     -- FK (paliers de combat) : information de fond, deja portee par le relais.
     if self.CHANNEL_OFF_KINDS[kind] or kind == "VB" or kind == "FK" or kind == "LW" then return false end
     if kind == "OP" then
@@ -2688,8 +2725,7 @@ function Overlord.Sync:SendBridgeLKToChannel(payload)
     -- Our own kill total waiting for its channel slot goes first, but only when it is
     -- due within 2 s (Blizzard refuses two messages about 1 s apart): a fighting bridge
     -- has one pending most of the time, and the enemy total waited for tens of seconds.
-    if self._channelKillPending
-        and (tonumber(self._channelKillAt) or 0) + self.CHANNEL_KILL_INTERVAL - GetTime() < 2 then
+    if self:ChannelKillDue() then
         return false, "wait"
     end
     if not self:TakeChannelToken(false) then return false, "wait" end
@@ -3409,7 +3445,7 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
             ok, err = pcall(self.OnReceiveGuildIdentity, self, payload or "", sender, channel)
         end
     elseif msgType == "FC" then
-        self:OnReceiveFactionCall(payload or "", sender)
+        self:OnReceiveFactionCall(payload or "", sender, channel)
     elseif msgType == "CH" then
         if Overlord.HelpCall then
             ok, err = pcall(Overlord.HelpCall.OnReceive, Overlord.HelpCall, payload or "", sender, channel)
@@ -5118,7 +5154,7 @@ end
 -- /ov network: whole maps (page batches of a global map) by side of their sender, and
 -- the enemy captures a map taught us in place of their live final. Counters only.
 function Overlord.Sync:NoteMapBatch(sender, event, batch)
-    local theirs, mine = self:GetBetaPeerFaction(sender), Overlord.PlayerFaction
+    local theirs, mine = self:GetMapPeerFaction(sender), Overlord.PlayerFaction
     local side = (theirs and mine and theirs ~= mine) and "enemy" or "own"
     local stats = self._mapBatchStats
     if not stats then
@@ -5135,7 +5171,7 @@ end
 -- is repaired: the sender is asked for the missing pages alone ("R<id>.<list>" in the mode field
 -- of a request; a client that does not know it answers a whole map, as before), and it sends
 -- them again from the pages it kept for MAP_SERVED_SEC (the same snapshot: same id, same
--- bodies). At most MAP_REPAIRS rounds per snapshot, MAP_RETRY_CHAIN in a row (a complete map
+-- bodies). At most MAP_REPAIRS rounds per snapshot, MAP_RETRY_CHAIN per snapshot (a complete map
 -- resets it) and MAP_RETRY_BUDGET per MAP_RETRY_WINDOW. Nothing without a loss.
 Overlord.Sync.MAP_BATCH_CHECK_SEC, Overlord.Sync.MAP_RETRY_CHAIN = 30, 2
 Overlord.Sync.MAP_RETRY_WINDOW, Overlord.Sync.MAP_RETRY_BUDGET = 600, 4
@@ -5305,6 +5341,9 @@ function Overlord.Sync:RepairLostMapBatch(sender, batch, id)
     local dir = Overlord.ChannelDirectory
     if not (dir and dir.PeerSettles and dir:PeerSettles(sender)) then return false end
     local now = GetTime()
+    -- (2.12.1: per snapshot. Counted over all of them, two unlucky answers ended the repairs of a client
+    -- without a map until the whole one it could not get: an old map for twenty minutes and more.)
+    if self._mapRetryId ~= id then self._mapRetryId, self._mapRetryChain = id, 0 end
     if (self._mapRetryChain or 0) >= self.MAP_RETRY_CHAIN then return false end
     local window = self._mapRetryWindow
     if not window or now - window.at >= self.MAP_RETRY_WINDOW then
@@ -5380,7 +5419,7 @@ function Overlord.Sync:MapNewsSource(sender)
     -- First-hand only: the reply of a friend we asked comes straight over Battle.net.
     -- The origin name of a relayed packet is written by the hop that passed it on.
     if self.IsUnauthenticatedRelayOrigin and self:IsUnauthenticatedRelayOrigin(sender) then return nil end
-    local theirs, mine = self:GetBetaPeerFaction(sender), Overlord.PlayerFaction
+    local theirs, mine = self:GetMapPeerFaction(sender), Overlord.PlayerFaction
     if (theirs == "Alliance" or theirs == "Horde") and (mine == "Alliance" or mine == "Horde")
         and theirs ~= mine then return true end
     return nil
@@ -5396,9 +5435,17 @@ function Overlord.Sync:MapNewsEntry(entry)
     if ct <= 0 then ct = NormalizeRemoteTimestamp(ts) or 0 end
     return zoneId, (code == "A" and "Alliance" or (code == "H" and "Horde" or nil)), ct
 end
+-- Owner and capture date a map would give for this point: under an assault, those beneath it (2.12.1:
+-- a capture learnt on a point under assault was never told; the assault given up, only we had it).
+function Overlord.Sync:MapNewsHeld(zone)
+    local view = zone.status == "in_progress" and Overlord.Zones and Overlord.Zones.GetStableZoneView
+        and Overlord.Zones:GetStableZoneView(zone) or zone
+    if type(view) ~= "table" or view.status == "in_progress" then return nil, 0 end
+    return view.owner, math.floor(tonumber(view.capturedTime) or 0)
+end
 function Overlord.Sync:MapNewsMark(zone)
-    return (zone.status == "in_progress" and "*" or tostring(zone.owner or "N"))
-        .. "@" .. tostring(math.floor(tonumber(zone.capturedTime) or 0))
+    local owner, ct = self:MapNewsHeld(zone)
+    return tostring(owner or "N") .. "@" .. tostring(ct)
 end
 function Overlord.Sync:MapNewsView(entries)
     local view = {}
@@ -5418,11 +5465,12 @@ end
 -- our relay queue: enemyOnly, since our own faction heard its captures first-hand).
 function Overlord.Sync:NoteMapNews(zoneId, ct, enemyOnly)
     local zone = self:MapNewsZone(zoneId)
-    ct = math.floor(tonumber(ct) or (zone and tonumber(zone.capturedTime)) or 0)
+    local heldBy, heldAt = nil, 0
+    if zone then heldBy, heldAt = self:MapNewsHeld(zone) end
+    ct = math.floor(tonumber(ct) or heldAt)
     local now = Overlord.ServerNow and Overlord.ServerNow() or time()
     if not zone or ct <= 0 or now - ct > self.MAP_NEWS_AGE then return false end
-    if enemyOnly and (zone.status == "in_progress" or zone.owner == nil
-        or zone.owner == Overlord.PlayerFaction) then return false end
+    if enemyOnly and (heldBy == nil or heldBy == Overlord.PlayerFaction) then return false end
     -- Said once: not again for the same capture (a second copy of its final expiring in
     -- our queue, the same map answered twice, someone else's announcement of it).
     if priv.mapNewsTold and priv.mapNewsTold[zoneId] == ct then return false end
@@ -5447,7 +5495,8 @@ end
 function Overlord.Sync:QueueMapNews(entries, before, sender)
     -- One announcement per friend per two minutes: a friend whose maps keep changing
     -- (or who sends maps nobody asked for) cannot make us speak every fifteen seconds.
-    -- What it teaches meanwhile is applied here and left to the usual pulls.
+    -- What it teaches meanwhile is applied here, and told together once the two minutes are over
+    -- (2.12.1: it was told to nobody; what changed again by then goes under its new date).
     local key, now = tostring(sender or ""):lower(), GetTime()
     priv.mapNewsFriendAt = priv.mapNewsFriendAt or {}
     local limited = priv.mapNewsFriendAt[key] ~= nil and now - priv.mapNewsFriendAt[key] < 120
@@ -5459,11 +5508,12 @@ function Overlord.Sync:QueueMapNews(entries, before, sender)
             -- other faction on that point in the last minutes) is applied here, since
             -- the friend's reply is the only door to its side, but it is not ours to
             -- spread: the channel learns it from a second source, as before.
-            local said = owner ~= nil and ct > 0 and zone.status ~= "in_progress" and zone.owner == owner
-                and math.floor(tonumber(zone.capturedTime) or 0) == ct
-                and not (before[zoneId]:match("^([^@]*)@") ~= owner
+            local heldBy, heldAt = self:MapNewsHeld(zone)
+            local ours = owner ~= nil and ct > 0 and heldBy == owner and heldAt == ct
+                and not (zone.isCapital and not self:IsCapitalOf(zoneId, owner) and before[zoneId]:match("^([^@]*)@") ~= owner
                     and self:HasRecentLiveZoneTraffic(zoneId) and priv.liveZoneOwner[zoneId] ~= owner)
-                and not limited and self:NoteMapNews(zoneId, ct)
+            if ours and limited then self:DeferMapNews(key, zoneId, ct) end
+            local said = ours and not limited and self:NoteMapNews(zoneId, ct)
             if said then priv.mapNewsFriendAt[key] = now end
             -- Learnt but not announced (too old, contradicted, not a capture).
             if not said then priv.mapNewsPartial = true end
@@ -5471,6 +5521,20 @@ function Overlord.Sync:QueueMapNews(entries, before, sender)
     end
     -- (The mark only qualifies an announcement to come.)
     if not priv.mapNews then priv.mapNewsPartial = nil end
+end
+function Overlord.Sync:DeferMapNews(key, zoneId, ct)
+    priv.mapNewsDeferred = priv.mapNewsDeferred or {}
+    local list = priv.mapNewsDeferred[key]
+    if list then list[zoneId] = ct return end
+    priv.mapNewsDeferred[key] = { [zoneId] = ct }
+    C_Timer.After(math.max(1, 121 - (GetTime() - (priv.mapNewsFriendAt[key] or 0))), function()
+        local due = priv.mapNewsDeferred[key]
+        priv.mapNewsDeferred[key] = nil
+        if Overlord.InstanceSuspended or not due then return end
+        for id, date in pairs(due) do
+            if Overlord.Sync:NoteMapNews(id, date) then priv.mapNewsFriendAt[key] = GetTime() end
+        end
+    end)
 end
 -- Our presence after an announcement: the friend that gave us the map sees whether we
 -- hold captures it lacks. Only when everything learnt was said (otherwise the presence
@@ -5492,7 +5556,8 @@ function Overlord.Sync:PostponeMapNews(pageBody)
     local pending = priv.mapNews
     if not pending or priv.mapNewsPostponed then return end
     local net = Overlord.Relay
-    if not net or not net.IsDirectChannelDispatch or not net:IsDirectChannelDispatch()
+    if not net or not net.IsDirectChannelDispatch
+        or not (net:IsDirectChannelDispatch() or (net.IsDirectGroupDispatch and net:IsDirectGroupDispatch()))
         or (net.IsTargetedDispatch and net:IsTargetedDispatch()) then return end
     for entry in tostring(pageBody or ""):gmatch("[^,]+") do
         local zoneId, owner, ct = self:MapNewsEntry(entry)
@@ -5513,8 +5578,9 @@ function Overlord.Sync:DropHeardMapNews(entries, skipped)
         if not (skipped and skipped[i]) then
             local zoneId, owner, ct = self:MapNewsEntry(entries[i])
             local zone = owner and ct > 0 and self:MapNewsZone(zoneId) or nil
-            if zone and zone.status ~= "in_progress" and zone.owner == owner
-                and math.floor(tonumber(zone.capturedTime) or 0) == ct then
+            local heldBy, heldAt = nil, 0
+            if zone then heldBy, heldAt = self:MapNewsHeld(zone) end
+            if zone and heldBy == owner and heldAt == ct then
                 priv.mapNewsTold[zoneId] = ct
                 if pending and pending[zoneId] == ct then
                     pending[zoneId] = nil
@@ -5566,24 +5632,32 @@ function Overlord.Sync:FlushMapNews()
     local zones = {}
     for zoneId, ct in pairs(pending) do
         local zone = self:MapNewsZone(zoneId)
-        if zone and zone.status ~= "in_progress" and not zone._loginSyncUnconfirmed
-            and (zone.owner == "Alliance" or zone.owner == "Horde")
-            and math.floor(tonumber(zone.capturedTime) or 0) == ct then
+        local heldBy, heldAt = nil, 0
+        if zone then heldBy, heldAt = self:MapNewsHeld(zone) end
+        if zone and not zone._loginSyncUnconfirmed and (heldBy == "Alliance" or heldBy == "Horde") and heldAt == ct then
             zones[#zones + 1] = zone
         end
     end
     table.sort(zones, function(a, b)
-        local x, y = tonumber(a.capturedTime) or 0, tonumber(b.capturedTime) or 0
+        local x, y = pending[a.id], pending[b.id]
         if x ~= y then return x > y end
         return tostring(a.id) < tostring(b.id)
     end)
-    while #zones > self.MAP_NEWS_ZONES do zones[#zones], partial = nil, true end
+    -- 2.12.1: what does not fit goes with the next round (they were dropped for good: a bridge
+    -- opening after an hour apart told its four newest captures, and the faction kept a third map).
+    local later
+    local function postpone()
+        later = later or {}
+        later[zones[#zones].id] = pending[zones[#zones].id]
+        zones[#zones], partial = nil, true
+    end
+    while #zones > self.MAP_NEWS_ZONES do postpone() end
     local pages, count
     local directory = Overlord.ChannelDirectory
     if directory and directory.IsActive and directory:IsActive() then
         -- 2.2.0: along the channel's member list a news is taken as one capture (SyncDirectory
         -- VouchesMapNews): one page of one entry per capture, the newest few.
-        while #zones > 4 do zones[#zones], partial = nil, true end
+        while #zones > 4 do postpone() end
         pages, count = {}, 0
         for i = 1, #zones do
             local one, n = self:BuildZoneAllSnapshotPages({ zones[i] }, "P")
@@ -5593,15 +5667,23 @@ function Overlord.Sync:FlushMapNews()
         while #zones > 0 do
             pages, count = self:BuildZoneAllSnapshotPages(zones, "P")
             if (count or 0) <= 3 then break end
-            zones[#zones], partial = nil, true
+            postpone()
         end
+    end
+    if later and #zones > 0 then
+        priv.mapNews = later
+        priv.mapNewsTimer = true
+        C_Timer.After(self.MAP_NEWS_GAP, function()
+            priv.mapNewsTimer = nil
+            if Overlord.Sync and Overlord.Sync.FlushMapNews then pcall(Overlord.Sync.FlushMapNews, Overlord.Sync) end
+        end)
     end
     if #zones == 0 or not count or count == 0 then return 0 end
     -- (Before the pages are queued: a final that expires in the relay queue while they
     -- are admitted must find the capture already said and the spacing already running.)
     priv.mapNewsTold = priv.mapNewsTold or {}
     for i = 1, #zones do
-        priv.mapNewsTold[zones[i].id] = math.floor(tonumber(zones[i].capturedTime) or 0)
+        priv.mapNewsTold[zones[i].id] = pending[zones[i].id]
     end
     priv.mapNewsSentAt = GetTime()
     local refused
@@ -6018,6 +6100,24 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         local alreadyApplied = finalRequirementZone and finalRequirementZone.owner == newOwner
             and tonumber(finalRequirementZone.capturedTime) == ts
         self:NoteEnemyCaptureFinal(newOwner, "C", alreadyApplied and "duplicate" or "expiredWave")
+        -- 2.12.1: heard after its own final state (ZS), which had already closed it: the point is
+        -- right, who took it (with the guild a ZS does not carry) and his count are still to learn.
+        if alreadyApplied and Overlord.Zones.SetPointHolder then
+            Overlord.Zones:SetPointHolder(zoneId, newOwner, ts, capturerGuild, triggerName)
+            if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then
+                Overlord.Leaderboard:NoteKnownTake(zoneId, ts)
+            end
+            return
+        end
+        -- Taken on another layer while we run our own capture of it (MoveLocalBase).
+        if Overlord.CaptureLease.MoveLocalBase
+            and Overlord.CaptureLease:MoveLocalBase(finalRequirementZone, newOwner, ts)
+            and Overlord.Zones.SetPointHolder then
+            Overlord.Zones:SetPointHolder(zoneId, newOwner, ts, capturerGuild, triggerName, true)
+            if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then
+                Overlord.Leaderboard:NoteKnownTake(zoneId, ts)
+            end
+        end
         return
     end
     if Overlord.CaptureLease
@@ -6026,6 +6126,16 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
             finalRequirementZone, newOwner, triggerName, captureWaveId,
             captureFinalRequirement) then
         self:NoteEnemyCaptureFinal(newOwner, "C", "otherCapturer")
+        if Overlord.CaptureLease.MoveFollowedBase and self:AdmitCaptureFinalRate(triggerName, zoneId, ts, sender)
+            and Overlord.CaptureLease:MoveFollowedBase(finalRequirementZone, triggerName, newOwner, ts) then
+            if Overlord.Zones.SetPointHolder then
+                Overlord.Zones:SetPointHolder(zoneId, newOwner, ts, capturerGuild, triggerName, true)
+            end
+            if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then
+                Overlord.Leaderboard:NoteKnownTake(zoneId, ts)
+            end
+            Overlord:MarkDirty()
+        end
         return
     end
     if not self:AdmitCaptureFinalRate(triggerName, zoneId, ts, sender) then
@@ -6102,6 +6212,8 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
             end
         end
     end
+    -- (After the credit above: who did not follow the siege counts the capture from here.)
+    if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
 
     -- La preuve d'etat est verifiee avant tout effet ; CanCreditDirectCapture ne
     -- sert plus qu'au point de classement du declencheur authentifie.
@@ -6282,7 +6394,8 @@ function Overlord.Sync:WithPointHolder(zone, part)
     if not part or not Overlord.Zones or not Overlord.Zones.GetPointHolder then return part end
     local head, date = part:match("^([^:]+:[AH]:)%d+:(%d+)$")
     if not head then return part end
-    local guild, name = Overlord.Zones:GetPointHolder(zone)
+    local guild, name, guessed = Overlord.Zones:GetPointHolder(zone)
+    if guessed then guild = nil end
     if not guild and not name then return part end
     return head .. ":" .. date .. ":" .. (guild or "") .. ":" .. (name or "")
 end
@@ -6725,7 +6838,7 @@ end
 
 function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     -- Routed request: delayed replies return through SendWhisper's beta route.
-    local viaBetaBroadcast = false
+    local viaBetaBroadcast, enemyMateAsksAll = false, false
     local requestSession = nil
     local enemyFriendKey = nil
     if channel ~= "BETA" and replyToOverride and self._enemyBNetRequesters then
@@ -6762,6 +6875,7 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
         -- reply at once; the replies saturated the relay (24 % losses in 8 min).
         -- A lone requester is still covered by its targeted login/periodic pulls.
         viaBetaBroadcast = not Overlord.Relay:IsTargetedDispatch()
+        enemyMateAsksAll = viaBetaBroadcast and Overlord.Relay.IsEnemyMate ~= nil and Overlord.Relay:IsEnemyMate(sender)
         requestSession = context and context.session or nil
         channel = viaBetaBroadcast and "CHANNEL" or "WHISPER"
         replyToOverride = sender
@@ -6839,6 +6953,10 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
             self:OnReceiveVictoryFaction(math.floor(remoteVTs) .. ":" .. senderVF .. ":" .. senderVFront)
         end
     end
+
+    -- 2.12.1: a group mate of the other faction asking everybody: a whole map addressed to him would
+    -- fill the group's one message a second. He asks one of us for the fronts that differ (Relay AskEnemyMate).
+    if enemyMateAsksAll then return end
 
     -- Pendant la gate, ne repondre qu'avec un Q global exact. Sans cette voix
     -- non canonique, trois joueurs qui /reload ensemble attendraient tous une
@@ -7531,6 +7649,27 @@ function Overlord.Sync:GetGroupMemberFaction(sender)
         and self:GetCaptureContributorDedupKey(sender) or sender:lower()
     local value = key and GetGroupMemberNames()[key:lower()] or nil
     return type(value) == "string" and value or nil
+end
+-- 2.12.1: does our group hold a player of the other faction, and how many mates play it? (Asked for
+-- every capture heard: kept 5 s.)
+local enemyMateSeen = { at = -1000, count = 0 }
+function Overlord.Sync:GroupHoldsEnemy()
+    if not IsInGroup() then return false, 0 end
+    local now = GetTime()
+    if now - enemyMateSeen.at >= 5 then
+        GetGroupMemberNames()
+        enemyMateSeen.at, enemyMateSeen.count = now, 0
+        -- (By unit: the names table holds each mate under two spellings.)
+        local seen = {}
+        for name, unit in pairs(cachedGroupUnits) do
+            local side = cachedGroupNames[name]
+            if not seen[unit] and (side == "Alliance" or side == "Horde") and side ~= Overlord.PlayerFaction then
+                seen[unit] = true
+                enemyMateSeen.count = enemyMateSeen.count + 1
+            end
+        end
+    end
+    return enemyMateSeen.count > 0, enemyMateSeen.count
 end
 
 
@@ -8381,6 +8520,14 @@ local function TryHealStaleEnemyOwnerFromFriendlyCapture(zone, status, owner, ts
 end
 
 -- Recoit l'etat complet d'une zone avec proprietaire et timestamp (cross-faction)
+-- 2.12.1: a capture is never older than the wave that made it. An assault given up also ends with a
+-- "captured" state: the point back to its owner, on his former date, signed by the assailant. Taken as
+-- a capture, it named him as the one who took the point, and could count it for him.
+local function StateTellsTake(waveId, ts)
+    local lease = Overlord.CaptureLease
+    local began = lease and lease.WaveBeganAt and lease:WaveBeganAt(waveId)
+    return began == nil or (tonumber(ts) or 0) >= began
+end
 function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
     if not payload then return end
     -- 2.0.8: the sender's front mark goes last, after any optional field below.
@@ -8538,6 +8685,13 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
             local alreadyApplied = knownStateZone and knownStateZone.owner == owner
                 and tonumber(knownStateZone.capturedTime) == ts
             self:NoteEnemyCaptureFinal(owner, "ZS", alreadyApplied and "duplicate" or "expiredWave")
+            -- (As for a C: its own word only.)
+            if self:CaptureContributorMatchesSender(zsCapturerName, sender) and Overlord.CaptureLease.MoveLocalBase
+                and Overlord.CaptureLease:MoveLocalBase(knownStateZone, owner, ts) and Overlord.Zones.SetPointHolder
+                and StateTellsTake(zsWaveId, ts) then
+                Overlord.Zones:SetPointHolder(zoneId, owner, ts, nil, zsCapturerName, nil, true)
+                if Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
+            end
             return
         end
         if captureFinalClaimKey and Overlord.CaptureLease
@@ -8546,6 +8700,14 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
                 knownStateZone, owner, zsCapturerName, zsWaveId,
                 zsFinalRequirement) then
             self:NoteEnemyCaptureFinal(owner, "ZS", "otherCapturer")
+            if self:CaptureContributorMatchesSender(zsCapturerName, sender) and Overlord.CaptureLease.MoveFollowedBase
+                and Overlord.CaptureLease:MoveFollowedBase(knownStateZone, zsCapturerName, owner, ts) then
+                if Overlord.Zones.SetPointHolder and StateTellsTake(zsWaveId, ts) then
+                    Overlord.Zones:SetPointHolder(zoneId, owner, ts, nil, zsCapturerName, nil, true)
+                    if Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
+                end
+                Overlord:MarkDirty()
+            end
             return
         end
         stateClaimKey = captureFinalClaimKey or table.concat({
@@ -8634,6 +8796,11 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
         self:FinalizeAcceptedCaptureFinal(
             targetZone, zoneId, zsCapturerName, zsWaveId,
             ts, priv.zsPayloadDedup, finalDeliveryDedupKey)
+        -- 2.12.1: who took it, for a client the C never reached (no map is sent for a name alone).
+        if Overlord.Zones.SetPointHolder and StateTellsTake(zsWaveId, ts) then
+            Overlord.Zones:SetPointHolder(zoneId, owner, ts, nil, zsCapturerName, nil, true)
+            if Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
+        end
         -- Une fin ZS canonique peut etre la derniere zone de n'importe quel camp.
         -- Le check est idempotent et ne doit pas dependre d'un ancien overlay visuel.
         self:CheckTotalVictoryFromSync()
@@ -8976,7 +9143,8 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
     -- plus ancienne d'une seconde ou deux, comme un C (GuildFinalEndsLocalWave).
     if ts > localTs or (directRevertVerified and ts == localTs)
         or (status == "captured" and IsLocalAuthoritativeCapture(zone) and Overlord.CaptureLease
-            and Overlord.CaptureLease:GuildFinalEndsLocalWave(zone, owner, ts)) then
+            and (Overlord.CaptureLease:GuildFinalEndsLocalWave(zone, owner, ts)
+                or Overlord.CaptureLease:GroupFinalEndsLocalWave(zone, zsCapturerName, owner, ts))) then
         -- Protection : allie encore sur le disque - ignorer abandon/revert d'un partant.
         if AllyStillCapturingOnDisk(zone) then
             if status == "available" or status == "locked" then
@@ -9937,6 +10105,7 @@ function Overlord.Sync:OnReceiveZoneAll(
     -- Dry-run conservateur des lots v2. Le commit ne commence que si chaque
     -- entree peut converger depuis l'etat local actuel et si une capitale prise
     -- est valide dans la vue finale du lot entier.
+    local heldEntries
     if snapshotAtomic and snapshotConsensusComplete then
         local stagedEntries = {}
         for entryIndex, entry in ipairs(entries) do
@@ -10014,7 +10183,14 @@ function Overlord.Sync:OnReceiveZoneAll(
             local heldLocally = not preserveRemoteLease
                 and stateZone.status == "in_progress" and stateZone.isHolding
                 and stateZone.owner == Overlord.PlayerFaction
-            if heldLocally then staleSkipMask[entryIndex] = true end
+            if heldLocally then
+                -- (An entry no other guard refused may move the owner under our capture, below.)
+                if not staleSkipMask[entryIndex] and owner and Overlord.CaptureLease.MoveLocalBase then
+                    heldEntries = heldEntries or {}
+                    heldEntries[#heldEntries + 1] = { zone = stateZone, owner = owner, ct = ct }
+                end
+                staleSkipMask[entryIndex] = true
+            end
 
             local skipPairMutation = preserveRemoteLease or heldLocally
             if loginPairRepairMode then
@@ -10105,11 +10281,11 @@ function Overlord.Sync:OnReceiveZoneAll(
                     -- maps: on a client that still followed the siege, the capture they
                     -- announced was dropped and the point went back to the defender
                     -- when the wave timed out.
-                    -- Not before the siege could have reached its hold: a partial map
-                    -- cannot show a capture earlier than the capturer can make it.
-                    if (snapshotComplete or (Overlord.CaptureLease:MapEntryPostdates(
-                            staged.zone, staged.ct, true)
-                            and Overlord.CaptureLease:WaveCouldHaveFinished(staged.zone))) and (staged.owner ~= nil
+                    -- 2.12.1: even before this siege could have reached its hold: his side took
+                    -- the point on another layer. Left out, the siege given up put the former
+                    -- owner back here only.
+                    if (snapshotComplete or Overlord.CaptureLease:MapEntryPostdates(
+                            staged.zone, staged.ct, true)) and (staged.owner ~= nil
                             and staged.owner == staged.zone._remoteCaptureLease.owner) then
                         if preserveRemoteLeaseMask[staged.entryIndex] == "mismatch"
                             or preserveRemoteLeaseMask[staged.entryIndex]
@@ -10123,15 +10299,15 @@ function Overlord.Sync:OnReceiveZoneAll(
                             preserveRemoteLeaseMask[staged.entryIndex] = "rebase"
                         elseif staged.owner ~= nil
                             and staged.owner ~= staged.zone._remoteCaptureLease.owner
-                            and Overlord.CaptureLease:MapEntryPostdates(staged.zone, staged.ct)
-                            and not Overlord.CaptureLease:MapEntryPostdates(staged.zone, staged.ct, true) then
+                            and Overlord.CaptureLease:MapEntryPostdates(staged.zone, staged.ct) then
                             -- 2.0.1: the defender's capture is newer than the one under
-                            -- the wave and older than the wave: the wave stays, on that
-                            -- capture. It was dropped, and a wave that ended without a
-                            -- capture put the older one back until a later whole map.
-                            -- A date inside the wave is never his (he cannot have taken
-                            -- the point since): written under the wave, it outdated the
-                            -- wave's own final, which was then refused as stale.
+                            -- the wave: the wave stays, on that capture. It was dropped,
+                            -- and a wave that ended without a capture put the older one
+                            -- back until a later whole map. 2.12.1: also when it is dated
+                            -- inside the wave: all layers share one map, he took the point
+                            -- on another one meanwhile (left out, the wave given up put
+                            -- the former owner back here only). The wave's own final is
+                            -- dated later still and ends it as before.
                             preserveRemoteLeaseMask[staged.entryIndex] = "cleanup"
                         else
                             -- The two maps disagree on this orange zone only (one side
@@ -10193,7 +10369,8 @@ function Overlord.Sync:OnReceiveZoneAll(
     -- 2.0.1 map news: what a partial map heard first-hand on our channel states, our
     -- channel has heard.
     if zaSnapshotScope == "P" and Overlord.Relay and Overlord.Relay.IsDirectChannelDispatch
-        and Overlord.Relay:IsDirectChannelDispatch()
+        and (Overlord.Relay:IsDirectChannelDispatch()
+            or (Overlord.Relay.IsDirectGroupDispatch and Overlord.Relay:IsDirectGroupDispatch()))
         and not (Overlord.Relay.IsTargetedDispatch and Overlord.Relay:IsTargetedDispatch()) then
         pcall(self.DropHeardMapNews, self, entries, staleSkipMask)
     end
@@ -10217,6 +10394,13 @@ function Overlord.Sync:OnReceiveZoneAll(
     end
 
     priv.mapNewsBefore = priv.mapNewsSource and self:SafeMapNewsView(entries) or nil
+    -- 2.12.1: the point we are capturing keeps our capture, on the newest owner the map names.
+    if heldEntries then
+        for _, held in ipairs(heldEntries) do
+            Overlord.CaptureLease:MoveLocalBase(held.zone, held.owner, held.ct)
+        end
+    end
+
     for entryIndex, entry in ipairs(entries) do
         -- 4e champ (capturedTime) optionnel pour retro-compat avec anciens clients
         local zoneId, ownerCode, ts, ct, owner = ParseZoneAllEntry(entry)
@@ -10626,6 +10810,7 @@ function Overlord.Sync:OnReceiveZoneAll(
                 local _, _, ct = self:MapNewsEntry(entries[i])
                 if held and owner and held.owner == owner and math.floor(tonumber(held.capturedTime) or 0) == ct then
                     Overlord.Zones:SetPointHolder(zoneId, owner, ct, guild, name)
+                    if Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId) end
                 end
             end
         end
@@ -11107,6 +11292,12 @@ function Overlord.Sync:OnGroupChanged()
             priv.groupJoinCatchUpPending = false
             -- 2.5.0: the two-player group of a layer change: same realm, same map, no catch-up.
             if Overlord.LayerJumper and Overlord.LayerJumper.IsHopGroup and Overlord.LayerJumper:IsHopGroup() then return end
+            -- 2.12.1: one map for the whole group from the start (SyncDirectory GreetGroup).
+            if joinCatchUp and Overlord.ChannelDirectory and Overlord.ChannelDirectory.GreetGroup then
+                Overlord.ChannelDirectory:GreetGroup()
+                -- (One mate asked for the fronts that differ: no request to the whole group besides.)
+                if Overlord.ChannelDirectory:AskGroupMap() then return end
+            end
             if sync.IsLargeEvent and sync:IsLargeEvent() and not joinCatchUp then
                 if sync.ScheduleActivePeriodicCatchUp then
                     sync:ScheduleActivePeriodicCatchUp()
@@ -12329,6 +12520,10 @@ function Overlord.Sync:BroadcastZoneState(zone, forceBNetZS, primaryOnly)
         and GetTime() - zone._lastCaptureFinalAt <= 15
     local terminalLocalWave = status == "captured"
         and (zone._localCaptureWaveId ~= nil or recentFinalProof)
+    -- 2.12.1: our capture given up over one made on another layer since it began (MoveLocalBase): this
+    -- state would sign that capture with our name. The release of our wave (ZR) says all there is to say.
+    if terminalLocalWave and not recentFinalProof and Overlord.CaptureLease and Overlord.CaptureLease.WaveBeganAt
+        and capturedAt >= (Overlord.CaptureLease:WaveBeganAt(zone._localCaptureWaveId) or math.huge) then return end
     if (status == "in_progress" or terminalLocalWave) and Overlord.PlayerFaction then
         if terminalLocalWave or (zone.isHolding and zone.holdAuthorityLocal
             and zone.owner == Overlord.PlayerFaction) then

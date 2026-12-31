@@ -314,9 +314,9 @@ do
     end
     local cases = {
         { "unproven N", function() setN(X, EPOCH + 5000) end, function() end, "Alliance" },
-        -- 2.0.1: a flip is a change of the owner UNDER the wave (here nobody held the
-        -- point); the defender's own newer capture is none (see 1k).
-        { "held flip", function() set(X, "Alliance", EPOCH + 3000) end, function()
+        -- 2.12.1: another owner UNDER the wave (here nobody held the point) is no longer held on an
+        -- ordinary point (all layers share one map): the wave goes on over the owner the map gives.
+        { "new owner", function() set(X, "Alliance", EPOCH + 3000) end, function()
             sync:GetPriv().zaFlipClaims[X] = nil
             sync:NoteLiveZoneTraffic(X)
         end, nil },
@@ -332,31 +332,29 @@ do
         assert(state(Y) == "Horde@" .. (EPOCH + 2600 + i),
             "an orange zone's " .. case[1] .. " rejected the whole map: " .. state(Y))
         assert(zx._remoteCaptureLease == lease and zx.status == "in_progress"
-            and lease.base.owner == case[4] and (lease.base.capturedTime or 0) == (case[4] and EPOCH + 2000 or 0),
-            "an orange zone's " .. case[1] .. " closed or rebased its wave")
+            and lease.base.owner == "Alliance" and lease.base.capturedTime == (i == 1 and EPOCH + 2000 or EPOCH + 3000),
+            "an orange zone's " .. case[1] .. " closed or rebased its wave: " .. tostring(zx._remoteCaptureLease == lease)
+            .. " " .. tostring(zx.status) .. " " .. tostring(zx.owner) .. " base " .. tostring(lease.base.owner) .. "@" .. tostring(lease.base.capturedTime))
         assert(sync._lastFullZaAt, "the map with an orange zone's " .. case[1] .. " was not recorded")
-        assert(i ~= 2 or sync:GetPriv().zaFlipClaims[X], "the flip was not held (vacuous case)")
+        assert(not sync:GetPriv().zaFlipClaims[X], "an ordinary point's new owner was held")
         zx._remoteCaptureLease = nil
         set(X, "Alliance", EPOCH + 2000)
     end
     sync:GetPriv().zaFlipClaims[X] = nil
     Overlord.CaptureLease.CommitRemoteStablePlan = commitPlan
 end
-print("Partial merge: an unproven N or a held flip on an orange zone keeps its wave, the map merges")
+print("Partial merge: an unproven N or a new owner on an orange zone keeps its wave, the map merges")
 
 -- (1i) 2.0.1: a map that arrives while we capture a point ourselves is merged like any
 -- other. The whole map used to be refused: a player who chains captures learnt nothing
 -- by map for as long as he captured, and finished points and sieges on a map that
 -- lacked the enemy's captures (2026-10-12, Ashenvale: both capitals besieged at once).
--- Only the point we hold keeps its local state; a flip confirmed by the 5-minute cap
--- is applied at once.
+-- Only the point we hold keeps its local state.
 do
     set(X, "Horde", EPOCH + 3000); set(Y, "Horde", EPOCH + 2700)
     local pages = snapshot()
     set(X, "Alliance", EPOCH + 2000); set(Y, "Horde", EPOCH + 500)
     sync:NoteLiveZoneTraffic(X)
-    local claims = sync:GetPriv().zaFlipClaims
-    claims[X] = { owner = "Horde", ct = EPOCH + 3000, sender = "seed", firstAt = GetTime() - 301, at = GetTime() - 301 }
     local zy = zoneOf(Y)
     zy.status, zy.isHolding, zy.holdAuthorityLocal = "in_progress", true, true
     zy.owner, zy.previousOwner, zy.holdTimeElapsed = "Alliance", "Horde", 60
@@ -364,7 +362,6 @@ do
     deliver(pages)
     assert(state(X) == "Horde@" .. (EPOCH + 3000),
         "a map received while we capture another point was refused as a whole: " .. state(X))
-    assert(claims[X] == nil, "an applied flip kept its claim")
     assert(zy.status == "in_progress" and zy.isHolding and zy.holdAuthorityLocal and zy.owner == "Alliance"
         and zy.previousOwner == "Horde" and zy.holdTimeElapsed == 60 and zy.capturedTime == EPOCH + 500,
         "the point we are capturing was touched by the map: " .. tostring(zy.status) .. "/" .. tostring(zy.owner))
@@ -441,15 +438,16 @@ do
         and lease.base.owner == "Alliance" and lease.base.capturedTime == T - 900,
         "the defender's newer capture did not go under the followed siege: " .. tostring(lease.base.capturedTime - T))
     assert(sync:GetPriv().zaFlipClaims[W] == nil, "the defender's own newer capture was held as a flip")
-    -- A date inside the siege is never the defender's (he cannot have taken the point
-    -- since): written under the wave it outdated the wave's own final, refused as stale.
-    -- It stays out, held like any surprising entry on a point with live traffic.
+    -- 2.12.1: a date inside the siege too: all layers share one map, the defender took the point
+    -- on another one. The siege goes on, over that capture; given up, the point is his since then,
+    -- as for everybody else; its own final, later still, ends it.
     pages = news("Alliance", T - 20)
     lease = followed("k2b")
     deliver(pages)
     assert(zw._remoteCaptureLease == lease and zw.status == "in_progress" and zw.owner == "Horde"
-        and lease.base.owner == "Alliance" and lease.base.capturedTime == T - 4000 and zw.capturedTime == T - 4000,
-        "a defender's capture dated inside the siege went under it: " .. tostring(lease.base.capturedTime - T))
+        and lease.base.owner == "Alliance" and lease.base.capturedTime == T - 20 and zw.capturedTime == T - 20,
+        "a defender's capture dated inside the siege was left out: " .. tostring(lease.base.capturedTime - T))
+    lease.base.capturedTime, zw.capturedTime = T - 4000, T - 4000
     assert(Overlord.CaptureLease:MapEntryPostdates(zw, T - 20, true)
         and not Overlord.CaptureLease:MapEntryPostdates(zw, T - 181, true)
         and Overlord.CaptureLease:MapEntryPostdates(zw, T - 179, true)
@@ -462,27 +460,24 @@ do
     sync:GetPriv().zaFlipClaims[W] = nil
     -- The same once the hold no longer applies (here: no live traffic noted on the
     -- point; in game: a second source, five minutes, or a friend's reply): the entry
-    -- reaches the plan of the wave and still stays out of it.
+    -- reaches the plan of the wave and goes under it as well.
     pages = news("Alliance", T - 21) -- (another date: an identical map is not parsed twice)
     lease = followed("k2c")
     sync:GetPriv().liveZoneSeenAt[W] = nil
     deliver(pages)
     assert(sync:GetPriv().zaFlipClaims[W] == nil, "fixture: the entry was held, the wave's plan was not reached")
     assert(zw._remoteCaptureLease == lease and zw.status == "in_progress"
-        and lease.base.capturedTime == T - 4000 and zw.capturedTime == T - 4000,
-        "a defender's capture dated inside the siege went under it once the hold was over: "
+        and lease.base.capturedTime == T - 21 and zw.capturedTime == T - 21,
+        "a defender's capture dated inside the siege was left out once the hold was over: "
         .. tostring(lease.base.capturedTime - T))
-    -- Not before the siege could have reached its hold (first seen ten seconds ago,
-    -- two minutes to hold): a partial map cannot show the capture that early.
+    -- 2.12.1: even before the siege could have reached its hold (first seen ten seconds ago, two
+    -- minutes to hold): his side took the point on another layer.
     pages = news("Horde", T - 2)
     lease = followed("k2d")
     lease.openedAt = GetTime() - 10
     deliver(pages)
-    assert(zw._remoteCaptureLease == lease and zw.status == "in_progress" and lease.base.capturedTime == T - 4000,
-        "a partial map ended a siege that had only just begun: " .. state(W) .. " " .. tostring(zw.status))
-    assert(not Overlord.CaptureLease:WaveCouldHaveFinished(zw), "fixture: ten seconds counted as a whole hold")
-    lease.openedHold = 100
-    assert(Overlord.CaptureLease:WaveCouldHaveFinished(zw), "the hold already made when first seen is not counted")
+    assert(state(W) == "Horde@" .. (T - 2) and zw.status == "captured" and not zw._remoteCaptureLease,
+        "a capture made on another layer during a siege just begun was left out: " .. state(W) .. " " .. tostring(zw.status))
     pages = news("Horde", T - 20)
     lease = followed("k3")
     deliver(pages)

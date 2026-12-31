@@ -336,8 +336,16 @@ do
     expect(Lease:ShouldRejectFinal(zone, "Bob", "wreplaced", "Alliance", wallBase + 300),
         "a closed wave's final for the side holding the zone was accepted at the same date (a repeat)")
     zone.status = "in_progress"
+    -- (2.12.1: over a followed assault, judged on the owner beneath it; never over a wave without one.)
     expect(Lease:ShouldRejectFinal(zone, "Bob", "wreplaced", "Horde", wallBase + 420),
-        "a closed wave's final was accepted over another assault in progress")
+        "a closed wave's final was accepted over an assault nobody is known to run")
+    local lease = zone._remoteCaptureLease
+    zone._remoteCaptureLease = { base = { owner = "Alliance", status = "captured", capturedTime = wallBase + 300 }, owner = "Horde" }
+    expect(not Lease:ShouldRejectFinal(zone, "Bob", "wreplaced", "Horde", wallBase + 420),
+        "a closed wave's later capture was refused under another assault we follow")
+    expect(Lease:ShouldRejectFinal(zone, "Bob", "wreplaced", "Horde", wallBase + 300),
+        "a closed wave's final not later than the owner under the assault was accepted")
+    zone._remoteCaptureLease = lease
     zone.owner, zone.status, zone.capturedTime = owner, status, at
 end
 -- The wave whose own final completed the capture is not one of those: it cannot
@@ -1441,5 +1449,58 @@ expect(Lease:AdoptRemote(zone, "Alliance", "Bob",
       observerDisplayAt = wallBase + 7200 }), "tick refused")
 expect(zone._remoteCaptureLease.tickHold == 25, "a tick's inflated display hold moved the clock: "
     .. tostring(zone._remoteCaptureLease.tickHold))
+
+-- 2.12.1: a capture finished on another layer while we run our own on the same point.
+do
+    local GRP = { ["Mate"] = true }
+    local realGroup, realRelayed = Lease.IsGroupMember, Overlord.Sync.IsUnauthenticatedRelayOrigin
+    Lease.IsGroupMember = function(_, name) return GRP[name] == true end
+    local relayed = false
+    Overlord.Sync.IsUnauthenticatedRelayOrigin = function() return relayed end
+    local function ours()
+        resetZone()
+        mono = 9000
+        zone.status, zone.owner, zone.previousOwner = "captured", "Horde", nil
+        zone._localCaptureBase = { status = "captured", owner = "Horde", capturedTime = wallBase - 50 }
+        zone.status, zone.owner, zone.previousOwner = "in_progress", "Alliance", "Horde"
+        zone.holdAuthorityLocal, zone._localCaptureWaveId, zone._localCaptureOpenedAt = true, "wours", 8950
+        zone.isHolding = true
+    end
+    local dated = wallBase + 8990
+    -- A member of our group, first-hand, dated since ours opened: his capture ends ours.
+    ours()
+    expect(not Lease:ShouldRejectFinal(zone, "Mate", "wmate", "Alliance", dated), "a group mate's capture was refused")
+    expect(Lease:ShouldRejectFinal(zone, "Mate", "wmate", "Horde", dated), "the other side's capture ended ours")
+    expect(Lease:ShouldRejectFinal(zone, "Mate", "wmate", "Alliance", wallBase + 8900), "a capture from before ours ended it")
+    expect(Lease:ShouldRejectFinal(zone, "Somebody", "wsome", "Alliance", dated), "a stranger's capture ended ours")
+    relayed = true
+    expect(Lease:ShouldRejectFinal(zone, "Mate", "wmate", "Alliance", dated), "a relayed copy, that anybody can write, ended ours")
+    relayed = false
+    -- Anybody else's: ours goes on, on the new owner and date.
+    expect(Lease:MoveLocalBase(zone, "Alliance", dated), "the owner under our capture did not move")
+    expect(zone.status == "in_progress" and zone.holdAuthorityLocal and zone._localCaptureWaveId == "wours", "our capture stopped")
+    expect(zone._localCaptureBase.owner == "Alliance" and zone._localCaptureBase.capturedTime == dated
+        and zone.previousOwner == "Alliance" and zone.capturedTime == dated, "the point would go back to the former owner")
+    expect(not Lease:MoveLocalBase(zone, "Horde", dated), "an entry not newer moved it")
+    expect(not Lease:MoveLocalBase(zone, "Horde", nil) and not Lease:MoveLocalBase(zone, nil, dated + 5), "no owner or no date moved it")
+    zone.holdAuthorityLocal = nil
+    expect(not Lease:MoveLocalBase(zone, "Horde", dated + 5), "a point we are not capturing moved")
+    -- The same under an assault of the other side we follow: the point keeps its owner, on the later date.
+    resetZone()
+    mono = 9000
+    zone.status, zone.owner, zone.previousOwner, zone.capturedTime = "in_progress", "Alliance", "Horde", wallBase + 8900
+    zone._remoteCaptureLease = { owner = "Alliance", originKey = "al", waveId = "wal", lastSeen = mono, openedAt = mono - 5,
+        base = { status = "captured", owner = "Horde", capturedTime = wallBase + 8900 } }
+    expect(not Lease:FinalSatisfiesLocalRequirement(zone, "Horde", "Wade", "wwade", 120), "it ended the assault we follow")
+    expect(not Lease:MoveFollowedBase(zone, "Wade", "Alliance", dated), "the assailant's own side moved the base")
+    expect(not Lease:MoveFollowedBase(zone, "Al", "Horde", dated), "the followed player named for the other side")
+    expect(not Lease:MoveFollowedBase(zone, "Wade", "Horde", wallBase + 8900), "a date not newer")
+    expect(Lease:MoveFollowedBase(zone, "Wade", "Horde", dated), "the later capture of the holder's side was dropped")
+    expect(zone.status == "in_progress" and zone.owner == "Alliance" and zone._remoteCaptureLease.waveId == "wal", "the assault stopped")
+    expect(zone._remoteCaptureLease.base.capturedTime == dated and zone.capturedTime == dated
+        and Lease:GetPersistableView(zone).capturedTime == dated, "the map keeps the former date")
+    Lease.IsGroupMember, Overlord.Sync.IsUnauthenticatedRelayOrigin = realGroup, realRelayed
+    resetZone()
+end
 
 print("zone_capture_lease: ok")

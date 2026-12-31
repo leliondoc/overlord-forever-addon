@@ -705,14 +705,35 @@ function Overlord.Sync:SetFactionCallSharedCooldown(at)
     end
 end
 
+-- Our map and our position on it in whole percents; 0 for what the game does not say.
+local function CallerSpot()
+    local mapID, x, y = 0, 0, 0
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
+        if ok and type(best) == "number" then
+            mapID = best
+            local okPos, pos = pcall(C_Map.GetPlayerMapPosition, best, "player")
+            if okPos and pos and pos.GetXY then
+                local px, py = pos:GetXY()
+                if px and py then
+                    x, y = math.floor(px * 100 + 0.5), math.floor(py * 100 + 0.5)
+                end
+            end
+        end
+    end
+    return mapID, x, y
+end
+
 function Overlord.Sync:BuildFactionCallPayload()
     local fac = (Overlord.PlayerFaction == "Horde") and "H" or "A"
     local zone = Overlord.Zones and Overlord.Zones:GetCurrentPlayerZone()
     local zoneId = (zone and zone.id) or ""
     local frontId = (Overlord.Fronts and Overlord.Fronts.activeFrontId) or ""
-    local epoch = math.floor(GetTime())
+    -- (2.12.1: where he stands, "<map>.<x>.<y>": between two points his call named no place.)
+    local mapID, x, y = CallerSpot()
+    local spot = x > 0 and y > 0 and mapID .. "." .. x .. "." .. y or tostring(math.floor(GetTime()))
     -- (2.9.0: ":j", this caller answers "On my way" and "Join": CallAnswer.lua.)
-    return fac .. ":" .. zoneId .. ":" .. frontId .. ":" .. epoch .. ":j"
+    return fac .. ":" .. zoneId .. ":" .. frontId .. ":" .. spot .. ":j"
 end
 
 -- Canal Overlord de la faction (tous les joueurs Overlord du royaume) + relais (amis
@@ -723,6 +744,9 @@ function Overlord.Sync:BroadcastFactionCall(payload)
     if not Overlord.InActiveFront then return 0 end
     if self:GetFactionCallCooldownRemaining() > 0 then return 0 end
     if not Overlord.PlayerFaction then return 0 end
+    -- (Nobody can hear it: the faction's four hours do not start.)
+    local help = Overlord.HelpCall
+    if help and help.Road and not help:Road(1) then return 0 end
     local sent = BroadcastViaBeta("FC", payload)
     if self:SendToChannel("FC", payload) then sent = sent + 1 end
     if (IsInRaid() or IsInGroup()) and self:SendToGroup("FC", payload) then sent = sent + 1 end
@@ -744,7 +768,7 @@ function Overlord.Sync:ResolveFactionCallPlace(zoneId, frontId)
             z = Overlord.Fronts:GetZone(zoneId)
         end
         zoneName = (z and z.name) or (L.ZONE_NAMES and L.ZONE_NAMES[zoneId]) or ""
-        if zoneName == "" then
+        if zoneName == "" and zoneId:match("^[%w_%-]+$") then
             local words = {}
             local raw = zoneId:gsub("^[^_]+_", "", 1)
             for word in raw:gmatch("[^_]+") do
@@ -780,6 +804,7 @@ function Overlord.Sync:NoteEnemyCaptureFinal(faction, kind, outcome)
     end
     local key = kind .. " " .. outcome
     stats[key] = (stats[key] or 0) + 1
+    self._enemyFinalAt = GetTime() -- (a link to the other side, whatever became of it: Relay NoLinkToOtherFaction)
 end
 
 -- Captures ennemies vues en cours puis terminees sans finale chez nous : expirees
@@ -1287,9 +1312,19 @@ function Overlord.Sync:FormatTotalVictoryMessage(factionName, frontId)
     return string.format(L.TOTAL_VICTORY_MSG, factionName)
 end
 
-function Overlord.Sync:OnReceiveFactionCall(payload, sender)
+-- The place of a call sounded between two points; nil when it names a point or says no position.
+local function CallSpot(zoneId, spot)
+    if zoneId and zoneId ~= "" then return nil end
+    local map, x, y = tostring(spot or ""):match("^(%d%d?%d?%d?%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)$")
+    map, x, y = tonumber(map), tonumber(x), tonumber(y)
+    if not map or x < 1 or y < 1 or x > 100 or y > 100 or not (C_Map and C_Map.GetMapInfo) then return nil end
+    local ok, info = pcall(C_Map.GetMapInfo, map)
+    return ok and info and { mapID = map, x = x, y = y } or nil
+end
+
+function Overlord.Sync:OnReceiveFactionCall(payload, sender, channel)
     if not payload or payload == "" or not sender then return end
-    local facCode, zoneId, frontId, _, answers = strsplit(":", payload, 5)
+    local facCode, zoneId, frontId, spot, answers = strsplit(":", payload, 5)
     local senderFaction = nil
     if facCode == "A" then senderFaction = "Alliance"
     elseif facCode == "H" then senderFaction = "Horde" end
@@ -1328,7 +1363,8 @@ function Overlord.Sync:OnReceiveFactionCall(payload, sender)
     -- Alerte de raid au centre de l'ecran (comme le commandant), sans fenetre. Les liens ne sont
     -- que dans la ligne de chat, et seulement si l'appelant sait y repondre.
     local links = answers == "j" and Overlord.CallAnswer and Overlord.CallAnswer:HornLinks("f", sender,
-        { zoneId = zoneId, frontId = frontId ~= "" and frontId or nil }) or ""
+        CallSpot(zoneId, spot) or { zoneId = zoneId, frontId = frontId ~= "" and frontId or nil },
+        channel and self.WordSaidAt and GetTime() - self:WordSaidAt(channel) or 0) or ""
     Overlord:PrintNotification("|cFFFFD100[Overlord]|r |cFFFF4444" .. msg .. "|r" .. links)
     Overlord:PrintRaidWarning(msg)
 end
@@ -1383,20 +1419,7 @@ end
 -- <carte>:<point Overlord>:<x>:<y> ; la carte est un uiMapID, nomme par chaque client dans sa
 -- langue, la position en pourcents entiers.
 function Overlord.Sync:BuildGuildCallPayload()
-    local mapID, x, y = 0, 0, 0
-    if C_Map and C_Map.GetBestMapForUnit then
-        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
-        if ok and type(best) == "number" then
-            mapID = best
-            local okPos, pos = pcall(C_Map.GetPlayerMapPosition, best, "player")
-            if okPos and pos and pos.GetXY then
-                local px, py = pos:GetXY()
-                if px and py then
-                    x, y = math.floor(px * 100 + 0.5), math.floor(py * 100 + 0.5)
-                end
-            end
-        end
-    end
+    local mapID, x, y = CallerSpot()
     local zone = Overlord.Zones and Overlord.Zones.GetCurrentPlayerZone and Overlord.Zones:GetCurrentPlayerZone()
     local zoneId = (zone and type(zone.id) == "string") and zone.id or ""
     return mapID .. ":" .. zoneId .. ":" .. x .. ":" .. y .. ":j"
@@ -2580,6 +2603,8 @@ end
 -- multi-canaux sans bloquer un co-capteur legitime de la meme zone dans la meme seconde.
 function Overlord.Sync:ShouldSkipDuplicateLbCaptureBatch(zoneId, eventTs, contributor)
     if not zoneId or not eventTs or eventTs <= 0 then return false end
+    local lb = Overlord.Leaderboard
+    if lb and lb.IsTakeCounted and lb:IsTakeCounted(zoneId, eventTs, contributor) then return true end
     local bucket = lastLbCaptureBatchTsByZoneId[zoneId]
     if not bucket then return false end
     local contributorKey = contributor and self:GetCaptureContributorDedupKey(contributor) or "*"

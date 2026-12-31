@@ -97,6 +97,7 @@ do
         { place = "z.stromgarde", label = "Stromgarde", name = "Bad Guy", faction = "Horde", enemy = true, mark = 482142 },
         { place = "o.menethil", label = "Menethil", name = "Good Guy", faction = "Alliance", enemy = false, ours = true } }
     Overlord.LayerGate = { List = function() return rows end }
+    Overlord.UI = Overlord.UI or { IsMouseOnJoin = function() return false end, RefreshJoinButtons = function() end }
     local before = window.height
     LJ:RefreshUI()
     local one, two = window.rows[1], window.rows[2]

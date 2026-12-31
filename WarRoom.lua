@@ -282,6 +282,16 @@ local function ZonePct(zone)
     return Progress(zone, elapsed, req, zone._restoredInProgress or lease ~= nil and lease.rising == false)
 end
 
+-- Seconds since the last word of an assault seen from afar. While it lasts, one comes every two
+-- minutes; its end reaches few players when the channel is closed. SILENT_SEC: no time told any more
+-- (it ran down to a capture nobody was making). GONE_SEC: no longer a threat.
+local SITE_SILENT_SEC, SITE_GONE_SEC = 180, 300
+local function SiteSilence(st)
+    local at = tonumber(st.updatedAt) or 0
+    if at <= 0 or st.holdAuthorityLocal then return 0 end
+    return (Overlord.ServerNow and Overlord.ServerNow() or time()) - at
+end
+
 local function SitePct(op, st, site)
     local req = tonumber(st.holdTimeRequired) or 0
     if req <= 0 and op and op.GetDefaultHoldTimeRequired then
@@ -291,7 +301,7 @@ local function SitePct(op, st, site)
     -- (The progress the map shows: an observer's view advances between two updates.)
     local elapsed = op and op.GetObserverHoldTimeElapsed and op:GetObserverHoldTimeElapsed(st, site)
         or tonumber(st.holdTimeElapsed) or 0
-    return Progress(st, elapsed, req)
+    return Progress(st, elapsed, req, SiteSilence(st) > SITE_SILENT_SEC)
 end
 
 -- Front activity (the last 5 minutes), by front. (Read once per refresh: both blocks use it.)
@@ -329,7 +339,8 @@ function WR:BuildNow(threatsOnly)
     for key, site in pairs(Overlord.OutpostSites or {}) do
         local st = op and op.GetState and op:GetState(key)
         if type(st) == "table" then
-            local live = op.IsOutpostCaptureLive and op:IsOutpostCaptureLive(st, site) or false
+            local live = op.IsOutpostCaptureLive and op:IsOutpostCaptureLive(st, site)
+                and SiteSilence(st) <= SITE_GONE_SEC or false
             if live then
                 local row = {
                     kind = "site", siteKey = key, site = site, frontId = site.frontId,
@@ -355,7 +366,7 @@ function WR:BuildNow(threatsOnly)
                 end
             elseif site.frontId and not threatsOnly then
                 local _, faction = SiteTenant(op, st, key)
-                if faction ~= pf and not (frontsMod.IsFrontClosed and frontsMod:IsFrontClosed(site.frontId)) then openSites[site.frontId] = (openSites[site.frontId] or 0) + 1 end
+                if faction ~= pf then openSites[site.frontId] = (openSites[site.frontId] or 0) + 1 end
             end
         end
     end
@@ -748,10 +759,13 @@ end
 -- ============================================================
 
 -- The world map cannot open in combat (Blizzard blocks it and says so): nothing then.
+-- Through the client (event WORLD_MAP_OPEN): Blizzard's own code sets the map. The global
+-- OpenWorldMap would write WorldMapFrame.mapID from here, and every later opening in combat
+-- would be blocked in our name (PerformEmote) until a /reload.
 local function OpenMapOutsideCombat(mapID)
-    if not mapID or not OpenWorldMap then return false end
+    if not mapID or not C_Map or not C_Map.OpenWorldMap then return false end
     if InCombatLockdown and InCombatLockdown() then return false end
-    return pcall(OpenWorldMap, mapID)
+    return pcall(C_Map.OpenWorldMap, mapID)
 end
 
 function WR:FocusFront(frontId)
@@ -780,6 +794,10 @@ function WR:OpenActivity(key, mouseBtn)
     local mapID = tonumber(key:match("^#(%d+)$"))
     if not mapID then
         self:ActivateNowRow({ kind = "front", frontId = key }, mouseBtn)
+        -- (The panel moved to that front; the map could not follow.)
+        if mouseBtn ~= "RightButton" and InCombatLockdown and InCombatLockdown() then
+            Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (Overlord.L.MAP_IN_COMBAT or ""))
+        end
     elseif mouseBtn ~= "RightButton" then
         if InCombatLockdown and InCombatLockdown() then
             Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (Overlord.L.MAP_IN_COMBAT or ""))

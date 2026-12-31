@@ -524,5 +524,64 @@ do
     Overlord.Leaderboard.AddPlayerCapture = realAdd
     Overlord.GuildLane = nil
 end
+
+-- (12) 2.12.1: one map for everybody, whatever happens on the other layers.
+do
+    local L, Z = Overlord.CaptureLease, Overlord.Zones
+    local function waveAt(at, n) return string.format("w%x_%x_1", at, n) end
+    local function holder(point) return (select(2, Z:GetPointHolder(point))) end
+    -- A failed assault gives the point back, signed by the player who failed: he took nothing.
+    advance(400)
+    local at = wall
+    set("newstead", "Horde", at)
+    Z:SetPointHolder("newstead", "Horde", at, nil, "Horde Zulu")
+    local point = zoneOf("newstead")
+    assert(holder(point) == "Horde Zulu", "fixture: the capturer is not kept")
+    advance(100)
+    finalZS("newstead", "H", "Ally Alpha", waveAt(wall, 1), "Player-1-0000F101", at)
+    assert(point.owner == "Horde" and point.capturedTime == at and holder(point) == "Horde Zulu",
+        "a failed assault renamed the capturer: " .. tostring(holder(point)))
+    OverlordDB.pointHolders.newstead = nil
+    finalZS("newstead", "H", "Ally Alpha", waveAt(wall, 2), "Player-1-0000F101", at)
+    assert(holder(point) == nil, "a failed assault named its player as the capturer: " .. tostring(holder(point)))
+
+    -- A capture made on another layer while we capture: our own goes on, over it. Given up, the point
+    -- is that player's, as for everybody else. By C, by ZS, and after a /reload of ours.
+    for i, final in ipairs({ finalC, finalZS, finalC }) do
+        advance(400)
+        set("newstead", "Horde", wall - 5000)
+        point = zoneOf("newstead")
+        L:BeginLocal(point)
+        point.previousOwner, point.owner, point.status, point.holdAuthorityLocal = "Horde", "Alliance", "in_progress", true
+        if i == 3 then
+            point._localCaptureBase = nil
+            L:RestoreLocalWave(point, point._localCaptureWaveId)
+        end
+        local mine = point._localCaptureWaveId
+        advance(30)
+        local taken = wall
+        final("newstead", i == 2 and "A" or "Alliance", "Ally Bravo", waveAt(wall - 120, 10 + i), "Player-1-0000F102")
+        local base = point._localCaptureBase
+        assert(point.status == "in_progress" and point._localCaptureWaveId == mine, i .. ": our capture was stopped by a stranger's")
+        assert(base and base.owner == "Alliance" and base.capturedTime == taken,
+            i .. ": the owner under our capture did not move: " .. tostring(base and base.owner))
+        -- An older final said again late does not take it back, a mate's ends nothing with it.
+        assert(not L:MoveLocalBase(point, "Horde", taken - 10), i .. ": an older capture moved the base")
+        local realMember = L.IsGroupMember
+        L.IsGroupMember = function() return true end
+        assert(L:GroupFinalEndsLocalWave(point, "Ally Bravo", "Alliance", taken + 5), i .. ": fixture: a mate's final ends nothing")
+        assert(not L:GroupFinalEndsLocalWave(point, "Ally Bravo", "Alliance", taken - 5), i .. ": a mate's older final ended our capture")
+        L.IsGroupMember = realMember
+        -- Given up: our release says it all; this state would sign his capture with our name.
+        local sent, realGroup, realChannel = 0, sync.SendToGroup, sync.SendToChannel
+        sync.SendToGroup, sync.SendToChannel = function() sent = sent + 1 end, function() sent = sent + 1 end
+        point.owner, point.status, point.capturedTime, point.holdAuthorityLocal = "Alliance", "captured", taken, nil
+        sync:BroadcastZoneState(point, true)
+        assert(sent == 0, i .. ": the capture of another player was told with our name")
+        sync.SendToGroup, sync.SendToChannel = realGroup, realChannel
+        L:ClearLocal(point)
+    end
+end
+
 print("Forever group capture: a point finished by another player than the one followed is taken (C and ZS, "
     .. "own front and others, either faction); retries and older finals change nothing")

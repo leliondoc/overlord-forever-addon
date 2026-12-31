@@ -57,6 +57,23 @@ end
 -- Closing
 -- ============================================================
 
+-- The points taken so far, kept with the battle: the map only remembers the last take of each, and
+-- none of them once the front is won. (Read at most every TAKES_SEC: a capture lasts minutes.)
+local TAKES_SEC, TAKES_MAX = 20, 20
+local function KeepTakes(b)
+    local FA = Overlord.FrontActivity
+    if not (FA and FA.CapturesBetween) or b.last - (tonumber(b.takesAt) or 0) < TAKES_SEC then return end
+    b.takesAt = b.last
+    b.takes = type(b.takes) == "table" and b.takes or {}
+    for _, c in ipairs(FA:CapturesBetween(b.key, b.start, b.last)) do
+        local known = c.all
+        for _, t in ipairs(b.takes) do known = known or t.zone == c.zone and t.at == c.at end
+        if not known and #b.takes < TAKES_MAX then
+            b.takes[#b.takes + 1] = { zone = c.zone, faction = c.faction, at = c.at }
+        end
+    end
+end
+
 -- The points and sites of this place taken during the battle, latest first.
 local function Taken(b)
     local list, FA, OP = {}, Overlord.FrontActivity, Overlord.Outpost
@@ -65,6 +82,13 @@ local function Taken(b)
         for _, c in ipairs(FA:CapturesBetween(b.key, b.start, to)) do
             list[#list + 1] = { zone = not c.all and c.zone or nil, all = c.all, faction = c.faction, at = c.at }
         end
+    end
+    local onMap = #list
+    for _, t in ipairs(type(b.takes) == "table" and b.takes or {}) do
+        local known = false
+        -- (Several points in one second are one entry of the map, without a name.)
+        for i = 1, onMap do known = known or list[i].at == t.at and (list[i].all or list[i].zone == t.zone) end
+        if not known then list[#list + 1] = { zone = t.zone, faction = t.faction, at = t.at } end
     end
     local map = tonumber(b.key:match("^#(%d+)$"))
     for siteKey, site in pairs(OP and Overlord.OutpostSites or {}) do
@@ -196,6 +220,7 @@ function BR:Touch()
         data.open = b
     end
     b.last = at
+    KeepTakes(b)
     Arm(self.IDLE_SEC + 1)
     return b, spot
 end

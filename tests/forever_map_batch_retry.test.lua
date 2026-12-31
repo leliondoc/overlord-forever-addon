@@ -1,6 +1,7 @@
 -- 2.2.2: a whole map is taken atomically (14 to 17 pages, two whispers each): one lost whisper
 -- voids it. An answer still incomplete 30 s after its first page is asked again, once, of the
 -- same sender; bounded in a row and per window; a complete answer arms nothing.
+function IsInGroup() return false end
 assert(loadfile("tests/forever_leaderboard.test.lua"))()
 local sync = Overlord.Sync
 local function upvalue(fn, wanted)
@@ -89,20 +90,29 @@ assert(#whispers == 1 and whispers[1][2]:match("%.11,12,"), "a stuck batch was n
 
 for key in pairs(priv.pendingZaSnapshotPages) do priv.pendingZaSnapshotPages[key] = nil end
 advance(120)
--- 4. At most MAP_RETRY_CHAIN in a row; a complete map starts the count again.
+-- 4. At most MAP_RETRY_CHAIN per snapshot; a complete map starts the count again.
 whispers = {}
 sync._mapRetryChain, sync._mapRetryWindow = 0, nil
 for i = 1, 4 do
-    watch("c" .. i, batch(12))
+    watch("c1", batch(12))
     advance(60)
 end
-assert(#whispers == sync.MAP_RETRY_CHAIN, "retries in a row were not bounded: " .. #whispers)
+assert(#whispers == sync.MAP_RETRY_CHAIN, "retries of one snapshot were not bounded: " .. #whispers)
 sync._mapRetryChain = 0
 sync:NoteFullMapReceived("Peer Ally")
 assert(sync._mapRetryChain == 0)
-watch("c5", batch(12))
+watch("c1", batch(12))
 advance(60)
 assert(#whispers == sync.MAP_RETRY_CHAIN + 1, "a complete map did not allow a new retry")
+
+for key in pairs(priv.pendingZaSnapshotPages) do priv.pendingZaSnapshotPages[key] = nil end
+advance(120)
+-- 4b. 2.12.1: another answer is repaired whatever the answers before it cost, without a whole map since.
+whispers = {}
+sync._mapRetryChain, sync._mapRetryWindow = sync.MAP_RETRY_CHAIN, nil
+watch("c6", batch(12))
+advance(60)
+assert(#whispers == 1, "two lost answers ended the repairs for the session")
 
 for key in pairs(priv.pendingZaSnapshotPages) do priv.pendingZaSnapshotPages[key] = nil end
 advance(120)

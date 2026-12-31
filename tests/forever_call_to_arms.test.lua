@@ -48,6 +48,18 @@ assert(relay == 1, "The call did not also go through the relay")
 local remaining = sync:GetFactionCallCooldownRemaining()
 assert(remaining > 4 * 3600 - 5 and remaining <= 4 * 3600, "Faction cooldown is not 4 hours: " .. remaining)
 
+-- 2b. 2.12.1: nobody can hear it: nothing leaves, and the four hours do not start.
+do
+    local shared, road = OverlordDB.factionCallSharedAt, false
+    OverlordDB.factionCallSharedAt = {}
+    Overlord.HelpCall = { Road = function() return road end }
+    assert(sync:BroadcastFactionCall("A:elwynn_goldshire:elwynn:1") == 0 and #channel == 1 and relay == 1, "a call left for nobody")
+    assert(sync:GetFactionCallCooldownRemaining() == 0, "a call nobody heard costs four hours")
+    road = true
+    assert(sync:BroadcastFactionCall("A:elwynn_goldshire:elwynn:1") > 0 and #channel == 2)
+    Overlord.HelpCall, OverlordDB.factionCallSharedAt = nil, shared
+end
+
 -- 3. Still on cooldown 3 h 59 later; free again after 4 h.
 server = server + 4 * 3600 - 60
 assert(sync:BroadcastFactionCall("A:elwynn_goldshire:elwynn:2") == 0, "A second call passed within 4 hours")
@@ -77,6 +89,31 @@ do
     assert(#warnings == 2 and not warnings[2]:find("LINKS", 1, true), "the raid warning carries links")
     assert(line:find("LINKS$") and place == "f:elwynn_goldshire:elwynn", "the chat line lost its links")
     table.remove(warnings)
+    -- 2.12.1: sounded between two points, the call says where its caller stands; a late copy, how late.
+    local oldMap, oldWord, at, late = C_Map, sync.WordSaidAt, nil, nil
+    C_Map = { GetBestMapForUnit = function() return 1429 end, GetMapInfo = function(m) return m == 1429 and { name = "Elwynn" } or nil end,
+        GetPlayerMapPosition = function() return { GetXY = function() return 0.412, 0.533 end } end }
+    sync.WordSaidAt = function(_, channel) return GetTime() - (channel == "BETA" and 70 or 0) end
+    local oldZone = Overlord.Zones.GetCurrentPlayerZone
+    Overlord.Zones.GetCurrentPlayerZone = function() return nil end
+    local wire = sync:BuildFactionCallPayload()
+    assert(wire:find("^A::[%w_]*:1429%.41%.53:j$"), "the call between two points: " .. wire)
+    Overlord.CallAnswer = { HornLinks = function(_, _, _, where, age) at, late = where, age return "" end }
+    local function heard(payload, name, channel)
+        OverlordDB.factionCallSharedAt = {}
+        sync:OnReceiveFactionCall(payload, name, channel)
+        table.remove(warnings)
+    end
+    heard("A::elwynn:1429.41.53:j", "Fourth Herald-Realm", "BETA")
+    assert(at.mapID == 1429 and at.x == 41 and at.y == 53 and late == 70, "the caller's place is lost")
+    -- (A point named wins; a map or a place that is none: the front alone, as before.)
+    heard("A:elwynn_goldshire:elwynn:1429.41.53:j", "Fifth Herald-Realm")
+    assert(at.zoneId == "elwynn_goldshire" and not at.mapID and late == 0)
+    for i, bad in ipairs({ "77.41.53", "1429.0.53", "1429.41.101", "1429.41", "12345" }) do
+        heard("A::elwynn:" .. bad .. ":j", ("Herald %s-Realm"):format(string.char(96 + i):rep(4)))
+        assert(not at.mapID and at.frontId == "elwynn", "taken for a place: " .. bad)
+    end
+    C_Map, sync.WordSaidAt, Overlord.Zones.GetCurrentPlayerZone = oldMap, oldWord, oldZone
     Overlord.CallAnswer, Overlord.PrintNotification = nil, print0
 end
 
