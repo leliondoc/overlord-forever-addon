@@ -122,7 +122,7 @@ local d = client("Dwarf Tester", "two")
 local us = client("Other Tester", "us", "us")
 b.friends, c.friends = { c, us }, { b }
 local kinds = {}
-for kind in ("SR K EK C ZS ZR ZA CB NR NC NA FA LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC GE GP GX GD GM"):gmatch("%S+") do
+for kind in ("SR K EK C ZS ZR ZA CB NR NC NA FA LK LR LC LO LOC TV MN MS OP OC SH HR HB HA CR CA GR GY GI FC GE GP GX GD GM"):gmatch("%S+") do
     -- K is never re-forwarded: a relayed kill is never credited (anti-forgery).
     -- EK (death notice, front activity only) is never re-forwarded either: it flooded
     -- the whole relay on every PvP death.
@@ -178,8 +178,12 @@ assert(#d.received == #kinds, "Duplicate routes produced duplicate delivery")
 assert(#us.received == #kinds, "Global Forever data did not reach the former NA route")
 assert(#a.received == 0, "Original sender received its own forwarded event")
 a.refuseChannel = true
-assert(a.Relay:Broadcast("VB", "front-one", {
-    { type = "VB", payload = "front-two" }, { type = "VB", payload = "bonus" },
+-- 3.0.0: the victory journal and the truce end are gone from the relay.
+for _, kind in ipairs({ "VB", "VT", "VF", "FR" }) do
+    assert(not a.Relay:Send(kind, "removed"), "A removed kind is still sent: " .. kind)
+end
+assert(a.Relay:Broadcast("MS", "front-one", {
+    { type = "MS", payload = "front-two" }, { type = "MS", payload = "bonus" },
     { type = "MS", payload = "stock" },
 }) == 1)
 drain()
@@ -255,8 +259,8 @@ end
 -- /ov network: relay cost per kind (bytes sent, packets, drops), heaviest first.
 do
     local lines = table.concat(a.Relay:GetKindDiagnostics(12), " ")
-    assert(lines:find("Relay by type", 1, true) and a.Relay.kindStats.VB
-        and a.Relay.kindStats.VB.queued > 0 and a.Relay.kindStats.VB.bytes > 0,
+    assert(lines:find("Relay by type", 1, true) and a.Relay.kindStats.MS
+        and a.Relay.kindStats.MS.queued > 0 and a.Relay.kindStats.MS.bytes > 0,
         "Relay per-kind diagnostics missing: " .. lines)
 end
 -- 1.2.4: presence is never relayed. Over ten minutes of beats from a, its direct
@@ -557,20 +561,30 @@ do
     assert(#funWatch.received == 11 and funWatch.received[11].kind == "AC"
         and funWatch.received[11].payload == "arena-first",
         "the arena capture left before kills queued after it")
-    -- 2.9.0: among themselves the arena first, then the city leaders, then the boards' catch-up, which
-    -- holds two places at most and gives one up.
+    -- 2.9.0: among themselves the arena first, then the boards' catch-up, which holds two places at most
+    -- and gives one up.
     local side = client("Side Tester", "side")
     local sideWatch = client("Sidewatch Tester", "side")
     assert(side.Relay:Send("SL", "side-1") and side.Relay:Send("SQ", "side-2"))
     assert(not side.Relay:Send("SL", "side-3"), "the boards' catch-up took more than two places")
-    assert(side.Relay:Send("BC", "leader-1") and side.Relay:Send("AC", "arena-1"))
-    assert(side.Relay:Send("AC", "arena-2"), "an arena capture was refused for a board's page")
-    assert(side.Relay:Send("BC", "leader-2"), "a city leader was refused for a board's page")
-    assert(not side.Relay:Send("AC", "arena-3") and side.Relay.stats.arenaDropped == 2)
+    for i = 1, 4 do assert(side.Relay:Send("AC", "arena-" .. i), "an arena capture was refused for a board's page") end
+    assert(not side.Relay:Send("AC", "arena-5") and side.Relay.stats.arenaDropped == 2)
     drain()
     local order = {}
     for i, m in ipairs(sideWatch.received) do order[i] = m.payload end
-    assert(table.concat(order, " ") == "arena-1 arena-2 leader-1 leader-2", table.concat(order, " "))
+    assert(table.concat(order, " ") == "arena-1 arena-2 arena-3 arena-4", table.concat(order, " "))
+    -- 3.0.0: the guilds that slew a city's leader (BC) in turn with the kills: none refused behind a busy
+    -- queue, none ahead of a kill queued before it.
+    local city = client("City Tester", "city")
+    local cityWatch = client("Citywatch Tester", "city")
+    for i = 1, 12 do assert(city.Relay:Send("K", "city-kill-" .. i)) end
+    for i = 1, 4 do assert(city.Relay:Send("BC", "leader-" .. i), "a guild list was refused behind a busy queue") end
+    drain()
+    local kills, leaders = 0, 0
+    for i, m in ipairs(cityWatch.received) do
+        if m.kind == "K" then kills = kills + 1 assert(i == kills, "a kill waited behind a guild list") else leaders = leaders + 1 end
+    end
+    assert(kills == 12 and leaders == 4, kills .. " kills, " .. leaders .. " guild lists")
     -- Six ordinary packets and two pages of the boards waiting: a capture still comes in.
     local door = client("Door Tester", "door")
     local doorWatch = client("Doorwatch Tester", "door")

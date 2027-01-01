@@ -500,4 +500,24 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "deDE", "ruRU", "ptBR", "zhCN" })
         assert(LL.ALERT_SCOPE_TOOLTIP ~= english, loc .. " shows the English tooltip")
     end
 end
+-- 3.0.0: the last gate before a city is told everywhere, away from it once per ten minutes; asked by
+-- the alert of an enemy capture only.
+do
+    local zoneDefault, hadCampaign, hadGetZone = OverlordDB.config.alertScope, Overlord.Campaign, Overlord.Fronts.GetZone
+    OverlordDB.config.alertScope = "zone"
+    playerMap = KALIMDOR
+    local gate, other = { id = "gate" }, { id = "other" }
+    Overlord.Fronts.GetZone = function(_, id) return gate, { id = "elwynn", preferredMapID = 1429 } end
+    Overlord.Campaign = { IsLastGate = function(_, front, zone) return front == "elwynn" and zone == "gate" end }
+    assert(not Overlord:ShouldShowZoneAlert(gate), "an ordinary alert leaves its scope")
+    assert(not Overlord:ShouldShowZoneAlert(other, true), "another point is told everywhere")
+    assert(Overlord:ShouldShowZoneAlert(gate, true), "the last gate falls in silence")
+    now = now + 120
+    assert(not Overlord:ShouldShowZoneAlert(gate, true), "told again two minutes later")
+    playerMap = EK
+    assert(Overlord:ShouldShowZoneAlert(gate, true), "not told to those who stand there")
+    playerMap, now = KALIMDOR, now + 600
+    assert(Overlord:ShouldShowZoneAlert(gate, true), "not told ten minutes later")
+    OverlordDB.config.alertScope, Overlord.Campaign, Overlord.Fronts.GetZone = zoneDefault, hadCampaign, hadGetZone
+end
 print("Alert scope: zone by default (caves, Retail ids, outposts, mines), continent and world settings; own guild and unknown places shown; hidden alerts leave no dedup state")

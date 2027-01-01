@@ -2030,7 +2030,7 @@ end
 function Lease:ExpireRemote(zone, reason)
     local remote = zone and zone._remoteCaptureLease
     if not remote or zone.holdAuthorityLocal then return false end
-    if reason == "timeout" or reason == "relayedRelease" or reason == "dayClosed" then
+    if reason == "timeout" or reason == "relayedRelease" or reason == "frontClosed" then
         -- Arret faute de nouvelles (ou relache relayee, non authentifiee) : le
         -- capteur peut continuer, ses ticks plus recents et sa finale restent acceptes.
         PutSoftTombstone(zone.id, remote.originKey, remote.waveId, remote.lastRemoteTs)

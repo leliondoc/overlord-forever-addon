@@ -545,7 +545,7 @@ local relay, sync, aux, core = read("SyncRelay.lua"), read("Sync.lua"), read("Sy
 assert(relay:find("FC CH GW", 1, true) and relay:find('or p.kind == "CH" or net.IsMapNews(p)', 1, true), "CH may reach the other faction, or is not relayed")
 assert(relay:find("sync:GroupCarries(p.kind, p.payload, #p.path == 1)", 1, true) and sync:find('if kind == "CH" then return isOrigin == true end', 1, true))
 assert(aux:find("CH = true }", 1, true) and aux:find("CH = 4 }", 1, true), "not capped per sender")
-local _, cuts = core:gsub('{ "SideBoards", "CityBosses", "HelpCall" }', "")
+local _, cuts = core:gsub('{ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }', "")
 assert(cuts == 3, "not cut in instances: " .. cuts)
 -- 2.12.1: a ghost who reloads still calls from the place of his fall.
 reset()

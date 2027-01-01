@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "2.12.1"
+Overlord.Version = "3.0.0"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -15,9 +15,6 @@ function Overlord.ServerNow()
     if type(serverNow) == "number" and serverNow > 0 then return math.floor(serverNow) end
     return time()
 end
--- Garde-fou technique des champs numeriques VB (totalAtApply) : evite une valeur
--- corrompue/infinie recue du reseau.
-Overlord.DOMINATION_SANITY_CAP = 2147483647
 
 -- Palette tooltips unifiee (accent = ligne « pas assez d'or », Ressources / mines / shard / export)
 Overlord.UI_TT = {
@@ -129,7 +126,7 @@ function Overlord:RefreshCaptureSyncGameplayAvailability()
         elseif Overlord.Zones.UpdateAvailableZones then
             Overlord.Zones:UpdateAvailableZones(true)
         end
-        -- 2.12.1: the fronts we are not in too (the front of the day after a login elsewhere): their
+        -- 2.12.1: the fronts we are not in too (an open front after a login elsewhere): their
         -- opening points stayed closed on the map until something was taken there.
         if Overlord.Zones.RefreshInactiveFrontAvailability and Overlord.Fronts then
             for _, frontId in ipairs(Overlord.Fronts.Order or {}) do
@@ -394,13 +391,22 @@ function Overlord:CanStartLocalCapture(zone, notify)
         if notify then self:NotifyCaptureSyncPending(zone) end
         return false
     end
-    -- One front per day: the last net before any start, whatever called it.
+    -- The moving front: the last net before any start, whatever called it.
     local fronts = self.Fronts
     if zone and fronts and fronts.IsFrontClosed and fronts.GetZone then
         local front = select(2, fronts:GetZone(zone.id))
         if front and fronts:IsFrontClosed(front.id) then
             if notify and L.UI_CAPTURE_CLOSED then
-                self:PrintNotification("|cFFFFD100[Overlord]|r " .. L.UI_CAPTURE_CLOSED)
+                self:PrintNotification("|cFFFFD100[Overlord]|r " .. self:GetClosedFrontText(front.id))
+            end
+            return false
+        end
+        -- (An assault under way goes on: only its start waits.)
+        local from = zone.status ~= "in_progress" and self.Zones and self.Zones.GetAssaultWait
+            and self.Zones:GetAssaultWait(zone.id, self.PlayerFaction)
+        if from then
+            if notify and L.CAMPAIGN_ASSAULT_AT then
+                self:PrintNotification("|cFFFFD100[Overlord]|r " .. string.format(L.CAMPAIGN_ASSAULT_AT, date("%H:%M", from)))
             end
             return false
         end
@@ -559,7 +565,7 @@ end
 
 function Overlord:IsShardHelperActive()
     if self.InstanceSuspended then return false end
-    -- (A front closed today too: people still fight there, and answer a call for help.)
+    -- (A closed front too: people still fight there, and answer a call for help.)
     if self.InActiveFront or self.ClosedFrontHere then return true end
     local onOutpost, site
     if self.Outpost and self.Outpost.IsPlayerOnOutpostMap then
@@ -2297,7 +2303,7 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.Arena and Overlord.Arena.OnInstanceResume then
         pcall(Overlord.Arena.OnInstanceResume, Overlord.Arena)
     end
-    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall" }) do
+    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
         local module = Overlord[name]
         if module and module.OnInstanceResume then pcall(module.OnInstanceResume, module) end
     end
@@ -2315,6 +2321,8 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.GuildHall and Overlord.GuildHall.OnInstanceResume then
         pcall(Overlord.GuildHall.OnInstanceResume, Overlord.GuildHall)
     end
+    -- (3.0.0: the victims whose guild is still looked for.)
+    if Overlord.GuildKills then pcall(Overlord.GuildKills.OnInstanceResume, Overlord.GuildKills) end
     if Overlord.CaptorSpot and Overlord.CaptorSpot.OnInstanceResume then
         pcall(Overlord.CaptorSpot.OnInstanceResume, Overlord.CaptorSpot)
     end
@@ -2335,6 +2343,9 @@ local function CompleteResumeFromInstance(reason)
         if Overlord.Zones and Overlord.Zones.CalcMapAspect then Overlord.Zones:CalcMapAspect() end
         if Overlord.MapMarkers and Overlord.MapMarkers.Initialize then Overlord.MapMarkers:Initialize() end
     end
+    -- (The line may have moved by the clock while we were inside: its turn first.)
+    -- (pcall: an error there must not cut the way out short; the next tick takes it up again.)
+    pcall(Overlord.CheckCampaignTurn, Overlord)
     Overlord:CheckActiveFrontZone()
     if Overlord.MapMarkers and Overlord.MapMarkers.CheckOutpostMinimap then
         Overlord.MapMarkers:CheckOutpostMinimap()
@@ -2458,6 +2469,7 @@ function Overlord:SuspendForInstance()
         -- instance map before the replayed suspension hides them.
         if self.MapMarkers and self.MapMarkers.HideAllOverlays then
             pcall(self.MapMarkers.HideAllOverlays, self.MapMarkers)
+            if self.MapMarkers.HideCampaign then pcall(self.MapMarkers.HideCampaign, self.MapMarkers) end
         end
         -- 2.5.4: the chat filters leave at once (they send nothing and release nothing): the
         -- replayed suspension comes seconds later, and a filter still installed is called by the
@@ -2474,7 +2486,7 @@ function Overlord:SuspendForInstance()
         if self.Arena and self.Arena.OnInstanceSuspend then
             pcall(self.Arena.OnInstanceSuspend, self.Arena)
         end
-        for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall" }) do
+        for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
             local module = self[name]
             if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
         end
@@ -2504,7 +2516,7 @@ function Overlord:SuspendForInstance()
         pcall(self.WarRoom.OnInstanceSuspend, self.WarRoom)
     end
     -- 2.9.2: the guild window closes, its notes stop (sent and read).
-    for _, name in ipairs({ "GuildHall", "GuildHallUI", "BattleReport" }) do
+    for _, name in ipairs({ "GuildHall", "GuildHallUI", "BattleReport", "GuildKills" }) do
         local module = self[name]
         if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
@@ -2541,7 +2553,7 @@ function Overlord:SuspendForInstance()
     if self.Arena and self.Arena.OnInstanceSuspend then
         pcall(self.Arena.OnInstanceSuspend, self.Arena)
     end
-    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall" }) do
+    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
         local module = self[name]
         if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
@@ -2578,6 +2590,7 @@ function Overlord:SuspendForInstance()
         if self.MapMarkers.HideMinimapOutpostPin then self.MapMarkers:HideMinimapOutpostPin() end
         if self.MapMarkers.HideEKKeepPin then self.MapMarkers:HideEKKeepPin() end
         if self.MapMarkers.HideWorldEmblems then self.MapMarkers:HideWorldEmblems() end
+        if self.MapMarkers.HideCampaign then self.MapMarkers:HideCampaign() end
         if self.MapMarkers.RefreshMapModeButton then self.MapMarkers:RefreshMapModeButton() end
     end
     if self.ZoneIndicator then self.ZoneIndicator:Hide() end
@@ -3191,7 +3204,7 @@ function Overlord:GetLastResetTimestamp()
 end
 
 -- The region has no name and the game gives no reset: the week start above is only the beta's.
--- The front of the day then waits (Fronts.lua): opening the neighbours' wrong front is worse.
+-- The front line then waits (Campaign.lua): opening the neighbours' wrong front is worse.
 function Overlord:IsCampaignWeekGuessed()
     self:GetLastResetTimestamp()
     return cachedRegionalResetGuessed
@@ -3315,7 +3328,7 @@ function Overlord:CheckWeeklyReset()
                 self:ResetAll()
                 MarkWeeklyMapResetCompleted(pending)
                 self.Leaderboard:MarkWeeklyResetCoreSideEffectsApplied(pending)
-                self:PrintNotification("|cFFFFD100[Overlord]|r " .. L.WEEKLY_RESET)
+                self:PrintNotification("|cFFFFD100[Overlord]|r " .. L.WEEKLY_RESET .. (self.CampaignLog and self.CampaignLog:LastWeekText(" ") or ""))
             end
             self.Leaderboard:ResumePendingWeeklyArchive()
         end
@@ -3392,7 +3405,7 @@ function Overlord:CheckWeeklyReset()
                 self:ResetAll()
                 MarkWeeklyMapResetCompleted(lastReset)
                 self.Leaderboard:MarkWeeklyResetCoreSideEffectsApplied(lastReset)
-                self:PrintNotification("|cFFFFD100[Overlord]|r " .. L.WEEKLY_RESET)
+                self:PrintNotification("|cFFFFD100[Overlord]|r " .. L.WEEKLY_RESET .. (self.CampaignLog and self.CampaignLog:LastWeekText(" ") or ""))
             end
         end
     end
@@ -3625,15 +3638,9 @@ function Overlord:Initialize()
     OverlordDB.config.worldDefenseEnabled = nil
     -- 1.2.4 : l'invitation de groupe entre couches (fenetre, liens, chuchotements) est retiree.
     OverlordDB.shardPopupPos, OverlordDB.shardPopupUserPlaced, OverlordDB.shardPopupLocked = nil, nil, nil
-    -- Migration 10 : journal d'evenements victoire separe des buckets territoriaux.
-    if (tonumber(OverlordDB.dominationSyncVersion) or 0) < 10 then
-        OverlordDB.dominationVictoryEvents = { byPool = {} }
-    end
-    OverlordDB.dominationSyncVersion = math.max(11, tonumber(OverlordDB.dominationSyncVersion) or 0)
-    if type(OverlordDB.dominationVictoryEvents) ~= "table" then
-        OverlordDB.dominationVictoryEvents = { byPool = {} }
-    end
-    OverlordDB.dominationVictoryEvents.byPool = OverlordDB.dominationVictoryEvents.byPool or {}
+    -- 3.0.0: the week's victories are read from the front line (Campaign.lua): no journal any more.
+    OverlordDB.dominationVictoryEvents, OverlordDB.dominationSyncVersion = nil, nil
+    OverlordDB.victoryDominationBonusLastTs = nil
     OverlordDB.frontVictories = OverlordDB.frontVictories or {}
     -- 1.4.0: before any front/victory migration and before fronts, zones and
     -- outposts are restored, swap in this ruleset's own world (every login,
@@ -4324,6 +4331,8 @@ end
 -- 1.4.0: each ruleset is its own world, but OverlordDB is account-wide. These
 -- saved tables describe one world: front zones, front victories and truces,
 -- outposts and fortresses (states, tenants, capture counts).
+-- (Never the front line: campaignLine has a row per pool, and only ever rises. A row brought back
+-- under the wrong ruleset could not be taken back.)
 local RULESET_WORLD_KEYS = {
     "zones", "frontVictories", "frontTruceResetEpoch",
     "outposts", "outpostTenants", "outpostCaptureCounts",
@@ -4334,7 +4343,7 @@ local RULESET_WORLD_SCALARS = { "lastVictoryTimestamp", "lastVictoryFaction", "l
 
 -- 1.4.1: the 1.4.0 Normal/RP/Hardcore pools may hold PvP rows (a 1.3.x snapshot
 -- served between those clients). Drop everything saved under those tags once:
--- ladders, parked worlds, victory journals and a snapshot of that pool. If the
+-- ladders, parked worlds and a snapshot of that pool. If the
 -- live world itself was one of them (lastSessionPool), it restarts empty.
 function Overlord:DropRetiredRulesetPools(currentPool)
     local rp = self.RealmPools
@@ -4350,7 +4359,6 @@ function Overlord:DropRetiredRulesetPools(currentPool)
     drop(OverlordDB.leaderboardsByPool)
     drop(OverlordDB.worldsByPool)
     drop(OverlordDB.leaderboardPreviousCampaigns)
-    drop(type(OverlordDB.dominationVictoryEvents) == "table" and OverlordDB.dominationVictoryEvents.byPool)
     local snapshot = OverlordDB.leaderboardSnapshot
     if type(snapshot) == "table" and retired[tostring(snapshot.pool or "")] then
         OverlordDB.leaderboardSnapshot = nil
@@ -4698,7 +4706,7 @@ local function ApplySavedZoneState(zone, savedData, opts)
     opts = opts or {}
     ApplySavedBaseFields(zone, savedData)
     if zone.status == "in_progress" then
-        -- (One front per day: nor a capture on a front that closed meanwhile.)
+        -- (Nor a capture on a front that closed meanwhile.)
         if savedData.localCapture ~= true or not opts.restoreOfflineProgress
             or (Overlord.Sync and Overlord.Sync.IsPointClosedToday and Overlord.Sync:IsPointClosedToday(zone.id)) then
             -- Migration + regle durable : un in_progress sans preuve d'autorite locale
@@ -4747,7 +4755,7 @@ end
 -- as one of our capitals taken. Once per redraw; the map of the updated clients then fills it.
 -- Points that left a front (an id no front knows any more) go too. Each saved point says the
 -- redraw it was saved on (row.layout): an older version opened in between writes rows without it,
--- and those go as well, with the front's victory.
+-- and those go as well. 3.0.0: the rules of the front line are part of it (Campaign.lua).
 function Overlord:FrontLayoutOf(zoneId)
     local front = self.Fronts and self.Fronts.GetZone and select(2, self.Fronts:GetZone(zoneId))
     return type(front) == "table" and tonumber(front.layoutRev) or nil
@@ -4767,8 +4775,6 @@ function Overlord:ForgetRedrawnFronts()
         end
         if stale then
             known[frontId] = rev
-            -- (The victory journal keeps the former map's victories, for the domination bonus and the
-            -- six hours between two victories: one rule on every client, whenever each updated.)
             for _, zone in ipairs(front.zones or {}) do OverlordDB.zones[zone.id] = nil end
             for _, key in ipairs({ "frontVictories", "frontTruceResetEpoch" }) do
                 if type(OverlordDB[key]) == "table" then OverlordDB[key][frontId] = nil end
@@ -4783,7 +4789,8 @@ function Overlord:ForgetRedrawnFronts()
     end
 end
 
--- One front per day: what a saved or live point holds back to its state of the week start.
+-- The moving front: what a saved or live point holds back to its state of the week start. (Never
+-- the opening of the front: that second may still move a little.)
 local function ResetPointToBase(row, zoneId, weekStart)
     local fixedOwner = Overlord.Zones and Overlord.Zones:GetBaseZoneFixedOwner(zoneId)
     row.killsCurrent = 0
@@ -4806,30 +4813,9 @@ local function ResetPointToBase(row, zoneId, weekStart)
     end
 end
 
--- One front per day: a capture or a victory dated on a day its front was closed is dropped.
--- (Only on a plain "no": while the week is unknown nothing saved is touched.)
-local function ForgetClosedVictories()
-    local fronts = Overlord.Fronts
-    if not OverlordDB or not fronts or not fronts.IsFactDateOpen then return end
-    for frontId, victory in pairs(type(OverlordDB.frontVictories) == "table" and OverlordDB.frontVictories or {}) do
-        if type(victory) ~= "table" or fronts:IsFactDateOpen(frontId, victory.timestamp) == false then
-            OverlordDB.frontVictories[frontId] = nil
-            if OverlordDB.lastVictoryFrontId == frontId then
-                OverlordDB.lastVictoryTimestamp, OverlordDB.lastVictoryFaction, OverlordDB.lastVictoryFrontId = nil, nil, nil
-            end
-        end
-    end
-    for frontId, epoch in pairs(type(OverlordDB.frontTruceResetEpoch) == "table" and OverlordDB.frontTruceResetEpoch or {}) do
-        if (tonumber(epoch) or 0) > 0 and fronts:IsFactDateOpen(frontId, epoch) == false then
-            OverlordDB.frontTruceResetEpoch[frontId] = nil
-        end
-    end
-end
-
 -- Restaure l'état des zones depuis SavedVariables
 function Overlord:RestoreZoneState()
     self:ForgetRedrawnFronts()
-    ForgetClosedVictories()
     local loginSyncUnconfirmed = captureSyncGate.active and captureSyncGate.reason == "login"
     if OverlordDB and OverlordDB.zones then
         -- Migration : corrige les updatedAt gonfles par l'ancien bug de ResetAll()/ResetZone()
@@ -4858,7 +4844,8 @@ function Overlord:RestoreZoneState()
                     -- Epoch campagne : tout ce qui date d'avant le reset effectif est obsolete.
                     local staleCaptured = capturedTime > 0 and capturedTime < currentReset
                     local staleInProgress = savedData.status == "in_progress" and updatedAt > 0 and updatedAt < currentReset
-                    -- One front per day: same treatment for a capture dated on a closed day.
+                    -- Same treatment for a capture of a closed front, or from before its opening.
+                    -- (Only on a plain "no": while the week is unknown nothing saved is touched.)
                     local fronts = Overlord.Fronts
                     if capturedTime > 0 and savedData.status ~= "in_progress" and fronts and fronts.IsEntryOpen
                         and fronts:IsEntryOpen(zoneId, savedData.owner, capturedTime) == false then
@@ -5229,6 +5216,11 @@ function Overlord:IsPlayerInActiveFront()
     end
     if not front then return false end
     if Overlord.Fronts and front.id ~= Overlord.Fronts.activeFrontId then
+        -- (3.0.0: straight from one open front to the other continent's, by portal or summon: a
+        -- capture left behind is given up, as when leaving any front.)
+        if self.InActiveFront and self.ZoneControl and self.ZoneControl.ReleaseLocalCaptureState then
+            self.ZoneControl:ReleaseLocalCaptureState(false)
+        end
         Overlord.Fronts:Activate(front.id)
     end
     return true
@@ -5365,7 +5357,11 @@ function Overlord:ShouldShowPlaceAlert(mapID, always, aliases)
 end
 
 -- Zone alerts: the zone's front gives the place. (2.3.2: our own capital follows the same rule.)
-function Overlord:ShouldShowZoneAlert(zone)
+-- 3.0.0: an enemy assault on the last gate before a capital city is told everywhere (gate: asked by the
+-- alert of an enemy capture), away from it once per ten minutes: the whole side has its time to gather.
+local GATE_ALERT_SEC = 600
+local gateToldAt = {}
+function Overlord:ShouldShowZoneAlert(zone, gate)
     local fronts = self.Fronts
     if not zone or not zone.id or not fronts or not fronts.GetZone then return true end
     local _, front = fronts:GetZone(zone.id)
@@ -5378,7 +5374,12 @@ function Overlord:ShouldShowZoneAlert(zone)
         and fronts.GetMapID and front.id then
         mapID = fronts:GetMapID(front.id)
     end
-    return self:ShouldShowPlaceAlert(mapID, false, front.mapIDs)
+    if self:ShouldShowPlaceAlert(mapID, false, front.mapIDs) then return true end
+    if not gate or not self.Campaign or not self.Campaign:IsLastGate(front.id, zone.id) then return false end
+    local now, told = GetTime(), gateToldAt[zone.id]
+    if told and now - told < GATE_ALERT_SEC then return false end
+    gateToldAt[zone.id] = now
+    return true
 end
 
 -- Delai de verification avant activation (secondes)
@@ -5414,7 +5415,7 @@ function Overlord:CheckActiveFrontZone()
         self.InActiveFront = false
         local fronts = Overlord.Fronts
         self:OnLeaveFront(fronts and fronts.IsFrontClosed and fronts:IsFrontClosed(fronts.activeFrontId)
-            and "day" or nil)
+            and "closed" or nil)
     elseif not wasIn and nowIn then
         -- Delai avant activation : evite le faux positif pendant le chargement du BG Bassin Arathi (map fantome)
         -- Pendant le loading, IsInInstance=false et la map peut etre incoherente.
@@ -5467,14 +5468,14 @@ function Overlord:CheckActiveFrontZone()
     end
 end
 
--- reason "day": the front closed under the player (RunDayTurn). The release is the one of an
+-- reason "closed": the front closed under the player (the turn, below). The release is the one of an
 -- instance entry (no forced state dated after the turn), the windows stay as they are, and nobody
 -- asks for a map: every player of the front would do it in the same second.
 function Overlord:OnLeaveFront(reason)
-    local dayOver = reason == "day"
+    local closed = reason == "closed"
     -- Meme nettoyage qu'en instance : sinon capture locale figee + sync passive bloquee sur ce front.
     if self.ZoneControl and self.ZoneControl.ReleaseLocalCaptureState then
-        if dayOver then
+        if closed then
             self.ZoneControl:ReleaseLocalCaptureState(false)
         else
             self.ZoneControl:ReleaseLocalCaptureState()
@@ -5489,7 +5490,7 @@ function Overlord:OnLeaveFront(reason)
     if self.MapMarkers and self.MapMarkers.SetMinimapPinsVisible then
         self.MapMarkers:SetMinimapPinsVisible(false)
     end
-    if dayOver then
+    if closed then
         if self.UI and self.UI.IsVisible and self.UI:IsVisible() and self.UI.StartSpectatorMode then
             self.UI:StartSpectatorMode()
         end
@@ -5507,7 +5508,7 @@ function Overlord:OnLeaveFront(reason)
         -- Permet de continuer a partager la data meme a Silvermoon ou en donjon
         if self.Sync.StartPassiveSync then self.Sync:StartPassiveSync() end
         -- Rattrapage immediat : etat Loch/Arathi/Gilneas a jour dans le panneau spectateur
-        if self.Sync.SendSyncRequest and not dayOver then
+        if self.Sync.SendSyncRequest and not closed then
             self.Sync:SendSyncRequest()
         end
     end
@@ -5520,93 +5521,215 @@ function Overlord:OnLeaveFront(reason)
     end
 end
 
--- ==================== The turn of the day (one front per day) ====================
--- Every client of a region turns in the same second, so the turn sends no request, opens and
--- closes no window. It is watched by the 1 s strategic tick (one comparison): no timer to lose
--- in a sleep, a clock change or an instance, and the capture gates read the clock themselves.
+-- ==================== The turn of the front line (Campaign.lua) ====================
+-- The line moved: a step heard (Campaign:Hear), our own win (ZoneControl:CaptureZone), or the clock
+-- (an assault possible, the end of a siege, a new week), watched by the 1 s strategic tick against
+-- one number: no timer to lose in a sleep, a clock change or an instance. The turn sends nothing,
+-- opens and closes no window; the gates of a capture read the line themselves.
 
-local DAY_TURN_QUIET_SEC, DAY_FINAL_REPEAT_SEC = 60, 30
+local TURN_QUIET_SEC, FINAL_REPEAT_SEC = 60, 30
+-- The same front under an opening that moved by less: the same opening, told by another capturer.
+local OPENING_SLACK_SEC = 60
+local NEWS_RED_SEC, NEWS_CHAT_SEC = 600, 7200
 
--- Just after a turn, what asks the neighbours for a map waits for its next regular round.
+-- What the last turn saw of each continent: its key (false: nothing yet), its open front and since
+-- when. edge: the next second the clock alone changes something (0: not known, looked at again).
+local lineSeen = { edge = 0, EK = { key = false }, K = { key = false } }
+
+-- Just after an opening, what asks the neighbours for a map waits for its next regular round: the
+-- new front is blank for everybody.
 function Overlord:IsDayTurnQuiet()
-    return self._dayTurnAt ~= nil and GetTime() - self._dayTurnAt < DAY_TURN_QUIET_SEC
+    return self._turnQuietAt ~= nil and GetTime() - self._turnQuietAt < TURN_QUIET_SEC
 end
 
--- The repeats of a finished capture go on for a moment after its front closed: they carry its
--- own date, and the last capture of the evening is not said once only.
+-- The repeats of a finished capture go on for a moment after its front closed: they carry its own
+-- date, and the capture that won the front is not said once only.
 function Overlord:MayRepeatFinalCapture()
     return self.InActiveFront == true
-        or (self._dayTurnAt ~= nil and GetTime() - self._dayTurnAt < DAY_FINAL_REPEAT_SEC)
+        or (self._frontClosedAt ~= nil and GetTime() - self._frontClosedAt < FINAL_REPEAT_SEC)
 end
 
--- "This front is closed today. Open: <front>" (short: for the one line under the portraits)
-function Overlord:GetDayFrontClosedText(short)
-    local fronts = self.Fronts
-    local openId = fronts and fronts.GetDayFrontId and fronts:GetDayFrontId()
-    local name = openId and fronts:GetFeaturedFrontDisplayName(openId)
+local function FrontName(frontId)
+    return Overlord.Fronts:GetFeaturedFrontDisplayName(frontId) or frontId
+end
+
+-- Where the war of a continent is now: its open front, or its besieged city. nil: not known.
+function Overlord:GetWarPlaceName(continent)
+    local state = self.Campaign and self.Campaign:State(continent)
+    return state and (state.city and self.CityBosses:CityName(state.city) or FrontName(state.front)) or nil
+end
+
+-- "This front is closed. Open: <the front open on its continent>" (short: for the one line under the
+-- portraits). frontId: by default the closed front we stand on.
+function Overlord:GetDayFrontClosedText(short, frontId)
+    local C = self.Campaign
+    if not C then return nil end
+    local name = self:GetWarPlaceName(C:ContinentOf(frontId or self.ClosedFrontHere) or self:GetPlayerContinent() or "EK")
     local text = short and L.DAY_FRONT_CLOSED_SHORT or L.DAY_FRONT_CLOSED
     return name and text and string.format(text, name) or nil
 end
 
--- The week was not known at login (no region name, no answer yet): what RestoreZoneState leaves
--- alone in that case is sorted here, once, on the live points.
-local function DropClosedPoints()
-    local start = Overlord:GetCurrentCampaignStartTs()
-    for _, front in pairs(Overlord.Fronts.Registry or {}) do
-        for _, zone in ipairs(front.zones or {}) do
-            if zone.owner and zone.status ~= "in_progress"
-                and Overlord.Fronts:IsEntryOpen(zone.id, zone.owner, zone.capturedTime) == false then
-                ResetPointToBase(zone, zone.id, start)
+-- Why its points cannot be taken: not reached yet, or on no road this week.
+function Overlord:GetClosedFrontText(frontId)
+    return self.Campaign and not self.Campaign:ContinentOf(frontId) and L.UI_CAPTURE_OFF_ROAD or L.UI_CAPTURE_CLOSED
+end
+
+-- The only place that tells the news of the line: each once (Campaign:TakeNews), by its age. True
+-- when something was said. Steps of one continent are dated an hour apart at least: one told within ten
+-- minutes of another and dated less than that after it (a correction, or a made up one) moves the map
+-- without a word. A real win is always told, even to who just caught up with the one before.
+local lineToldAt, lineToldTs = {}, {}
+local function SayCampaignNews()
+    local C, told = Overlord.Campaign, false
+    local function say(key, icon, ...)
+        if not L[key] then return end
+        told = true
+        Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. icon .. string.format(L[key], ...))
+    end
+    for _, c in ipairs(C.CONTINENTS) do
+        local kind, age, frontId, winner, city = C:TakeNews(c)
+        while kind do
+            local place = Overlord:GetWarPlaceName(c)
+            if kind == "over" then
+                if age < NEWS_RED_SEC then say("CAMPAIGN_CITY_OVER", "", Overlord.CityBosses:CityName(city), place) end
+            elseif kind == "fallen" then
+                -- (At once and without any guild: their list follows a minute later, whole.)
+                local fell = string.format(L.CAMPAIGN_CITY_FALLEN, Overlord.CityBosses:CityName(city), Overlord.CityBosses:LeaderName(city))
+                if age < NEWS_RED_SEC then Overlord:PrintRaidWarning(fell, true) end
+                if age < NEWS_CHAT_SEC then say("CAMPAIGN_RESTARTS", Overlord:FactionChatIcon(winner) .. fell .. " ", place) end
+            elseif age < NEWS_CHAT_SEC and not (lineToldAt[c] and GetTime() - lineToldAt[c] < NEWS_RED_SEC
+                and C:Get(c).ts - lineToldTs[c] < C.ASSAULT_SEC) then
+                lineToldAt[c], lineToldTs[c] = GetTime(), C:Get(c).ts
+                if kind == "fixed" then
+                    say("CAMPAIGN_LINE_FIXED", "", place)
+                else
+                    local horde = winner == "Horde"
+                    if age < NEWS_RED_SEC and Overlord.UI and Overlord.UI.ShowVictoryScreen then
+                        Overlord.UI:ShowVictoryScreen(winner, frontId)
+                    end
+                    -- (place is where the war is now: true however late the win is heard.)
+                    say("CAMPAIGN_FRONT_MOVED", Overlord:FactionChatIcon(winner), horde and FACTION_HORDE or FACTION_ALLIANCE,
+                        FrontName(frontId), place)
+                end
+                local map, side, _, to = C:Siege(c)
+                if map then
+                    say(side == Overlord.PlayerFaction and "CAMPAIGN_CITY_SIEGE_DEFEND" or "CAMPAIGN_CITY_SIEGE", "", place, math.ceil((to - Overlord.ServerNow()) / 60),
+                        Overlord.CityBosses:LeaderName(map))
+                end
+            end
+            kind, age, frontId, winner, city = C:TakeNews(c)
+        end
+    end
+    return told
+end
+
+-- Returns true when the front closed under the player.
+local function RunCampaignTurn()
+    local C, fronts = Overlord.Campaign, Overlord.Fronts
+    -- A new week: the map is wiped before its first front opens.
+    pcall(Overlord.CheckWeeklyReset, Overlord)
+    -- emptied: the fronts that close, or open again. Their captures of the last minutes are kept for
+    -- Recent activity and the battle report before they go.
+    local emptied, now, seenNow = {}, Overlord.ServerNow(), {}
+    for _, c in ipairs(C.CONTINENTS) do
+        local was, state, key = lineSeen[c], C:State(c), C:Key(c)
+        seenNow[c] = was
+        if key ~= was.key then
+            local front, openedAt = state and state.front, state and state.openedAt
+            seenNow[c] = { key = key, front = front, openedAt = openedAt }
+            local same = front ~= nil and front == was.front and math.abs(openedAt - was.openedAt) <= OPENING_SLACK_SEC
+            -- (Not at the first look of a session: what the save gives back stands, and a map is asked.)
+            if was.key and state and not same then
+                if was.front then
+                    emptied[was.front] = true
+                    if Overlord.FrontActivity and Overlord.FrontActivity.KeepClosing then
+                        pcall(Overlord.FrontActivity.KeepClosing, Overlord.FrontActivity, was.front)
+                    end
+                end
+                if front then emptied[front] = true end
+                -- (Nor for an opening learnt late: a map is asked for as at any entry.)
+                if now - (openedAt or state.from) < TURN_QUIET_SEC then Overlord._turnQuietAt = GetTime() end
             end
         end
     end
-    ForgetClosedVictories()
-end
-
-function Overlord:RunDayTurn(previousId, weekJustKnown)
-    local fronts = self.Fronts
-    -- (Not when it is learned late, out of an instance or of a sleeping computer: the map of the
-    -- day has moved since, and is asked for as at any entry.)
-    local _, ends = fronts:GetDayTurn()
-    if ends and Overlord.ServerNow() - (ends - 86400) < DAY_TURN_QUIET_SEC then self._dayTurnAt = GetTime() end
-    -- Day 0 begins at the weekly reset: the map is wiped before the new front opens.
-    pcall(self.CheckWeeklyReset, self)
-    if weekJustKnown then DropClosedPoints() end
-    local closing = previousId and fronts:IsFrontClosed(previousId) and fronts:GetFront(previousId)
-    -- Followed assaults of the closing front end softly: a capture made in its last second and
-    -- heard later is still taken (its date is in the day).
-    for _, zone in ipairs(closing and closing.zones or {}) do
-        if zone._remoteCaptureLease and self.CaptureLease and self.CaptureLease.ExpireRemote then
-            self.CaptureLease:ExpireRemote(zone, "dayClosed")
+    -- Followed assaults end softly: a capture made before the turn and heard later is still credited.
+    for frontId, front in pairs(fronts.Registry) do
+        if emptied[frontId] or fronts:IsFrontClosed(frontId) then
+            for _, zone in ipairs(front.zones or {}) do
+                if zone._remoteCaptureLease and Overlord.CaptureLease and Overlord.CaptureLease.ExpireRemote then
+                    Overlord.CaptureLease:ExpireRemote(zone, "frontClosed")
+                end
+            end
         end
     end
-    local wasIn = self.InActiveFront
-    self:CheckActiveFrontZone()
-    -- (Its outpost stays open: its minimap icon is now the outpost's own, not the front's.)
-    if wasIn and not self.InActiveFront and self.MapMarkers and self.MapMarkers.CheckOutpostMinimap then
-        self.MapMarkers:CheckOutpostMinimap()
+    -- Our own capture is given up, on a front that closed as on one that opened again without us.
+    local wasIn = Overlord.InActiveFront
+    if wasIn and emptied[fronts.activeFrontId] and Overlord.ZoneControl and Overlord.ZoneControl.ReleaseLocalCaptureState then
+        Overlord.ZoneControl:ReleaseLocalCaptureState(false)
     end
-    if wasIn and not self.InActiveFront then
+    Overlord:CheckActiveFrontZone()
+    local left = wasIn and not Overlord.InActiveFront
+    if left then
+        Overlord._frontClosedAt = GetTime()
+        -- (Its outpost stays open: its minimap icon is now the outpost's own, not the front's.)
+        if Overlord.MapMarkers and Overlord.MapMarkers.CheckOutpostMinimap then Overlord.MapMarkers:CheckOutpostMinimap() end
+    end
+    -- What does not count any more goes back to the week's start.
+    local start = Overlord:GetCurrentCampaignStartTs()
+    for frontId, front in pairs(fronts.Registry) do
+        for _, zone in ipairs(front.zones or {}) do
+            -- (On any closed front: a hold given back by the save whose front closed during a /reload.)
+            if zone.status == "in_progress" and not zone.holdAuthorityLocal
+                and (emptied[frontId] or fronts:IsFrontClosed(frontId)) then
+                Overlord.Zones:RevertInterruptedCapture(zone, false)
+            end
+            if zone.status ~= "in_progress" then
+                if zone.owner and fronts:IsEntryOpen(zone.id, zone.owner, zone.capturedTime) == false
+                    or not zone.owner and emptied[frontId] then
+                    -- (At login the map of a neighbour still has to confirm it.)
+                    local unconfirmed = zone._loginSyncUnconfirmed
+                    Overlord.Zones:ClearCaptureFinalUnattestedState(zone)
+                    zone._loginSyncUnconfirmed = unconfirmed
+                    ResetPointToBase(zone, zone.id, start)
+                elseif emptied[frontId] then
+                    zone.killsCurrent, zone.allyKillsCurrent, zone.enemyKillsCurrent = 0, 0, 0
+                end
+            end
+        end
+    end
+    -- (Only now: an error half way is taken up again by the next tick.)
+    for _, c in ipairs(C.CONTINENTS) do lineSeen[c] = seenNow[c] end
+    if Overlord.Sync then Overlord.Sync._lastAcceptedZaPayload = nil end
+    if Overlord.Relay and Overlord.Relay.MapChanged then Overlord.Relay:MapChanged() end
+    Overlord:MarkDirty()
+    Overlord:RefreshCaptureSyncGameplayAvailability()
+    if Overlord.UI and Overlord.UI.RefreshDomination then Overlord.UI:RefreshDomination() end
+    if Overlord.Popups and Overlord.Popups.RefreshNextObjective then Overlord.Popups:RefreshNextObjective() end
+    return left
+end
+
+function Overlord:CheckCampaignTurn()
+    local C, fronts = self.Campaign, self.Fronts
+    if not C or not fronts or not fronts.CAMPAIGN or self.InstanceSuspended or not self._deferredModuleInitDone then return end
+    local edge, left, turned = lineSeen.edge, false, false
+    lineSeen.edge = 0
+    if C:Key("EK") ~= lineSeen.EK.key or C:Key("K") ~= lineSeen.K.key then
+        left, turned = RunCampaignTurn(), true
+    elseif edge > 0 and self.ServerNow() >= edge then
+        -- The assault of a capital is possible from now on (its own "now available" line tells it).
+        self.Zones:_DoUpdateAvailableZones()
+        self:RefreshCaptureSyncGameplayAvailability()
+        if self.Popups and self.Popups.RefreshNextObjective then self.Popups:RefreshNextObjective() end
+    end
+    lineSeen.edge = C:NextEdge()
+    if self.CampaignLog then pcall(self.CampaignLog.Settle, self.CampaignLog) end
+    -- (A front that closed under the player says so itself when the news is too old to be told.)
+    if not SayCampaignNews() and left then
         local text = self:GetDayFrontClosedText()
         if text then self:PrintNotification("|cFFFFD100[Overlord]|r " .. text) end
     end
-    if OverlordDB and OverlordDB.config then OverlordDB.config.uiPanelFrontId = nil end
-    if self.UI and self.UI.IsVisible and self.UI:IsVisible() and self.UI.RequestRefresh then self.UI:RequestRefresh() end
-    if self.MapMarkers and self.MapMarkers.RequestOverlayRefresh then self.MapMarkers:RequestOverlayRefresh(true) end
-    if self.Popups and self.Popups.RefreshNextObjective then self.Popups:RefreshNextObjective() end
-end
-
--- The front of the last day seen by this session, against today's.
-local daySeen = { known = false }
-function Overlord:CheckDayTurn()
-    local fronts = self.Fronts
-    if not fronts or not fronts.GetDayTurn or self.InstanceSuspended or not self._deferredModuleInitDone then return end
-    local serial = fronts:GetDayTurn()
-    if daySeen.known and serial == daySeen.serial then return end
-    local first, previousId, wasUnknown = not daySeen.known, daySeen.frontId, daySeen.serial == nil
-    daySeen.known, daySeen.serial, daySeen.frontId = true, serial, fronts:GetDayFrontId()
-    if first or not serial then return end
-    self:RunDayTurn(previousId, wasUnknown)
+    -- (A city's fall may have been heard before its siege.)
+    if turned and self.CityBosses then self.CityBosses:RecallDeaths() end
 end
 
 function Overlord:OnEnterFront()
@@ -5646,8 +5769,8 @@ function Overlord:OnEnterFront()
         end
         self.MapMarkers:ResumeWorldMapOverlays()
     end
-    -- (The turn of the day opens no window: he stood there already.)
-    if self.UI and self.UI.Show and not (self._dayTurnAt and GetTime() - self._dayTurnAt < 5)
+    -- (A front that opens under the player opens no window: he stood there already.)
+    if self.UI and self.UI.Show and not (self._turnQuietAt and GetTime() - self._turnQuietAt < 5)
         and OverlordDB and OverlordDB.config and OverlordDB.config.uiVisible then
         self.UI:Show({ skipRefresh = true })
         C_Timer.After(0, function()
@@ -5716,67 +5839,6 @@ function Overlord:GetDominationDisplayFractions()
     return alliancePct / 100, hordePct / 100
 end
 
-local function GetVictoryDominationBonus()
-    if Overlord.RessourcesConstants and Overlord.RessourcesConstants.VICTORY_DOMINATION_BONUS then
-        return Overlord.RessourcesConstants.VICTORY_DOMINATION_BONUS
-    end
-    return 0.02
-end
-
-local function BuildVictoryDominationEventId(frontId, victoryTs)
-    frontId = tostring(frontId or ""):gsub("[^%w_%-]", "")
-    if frontId == "" then frontId = "front" end
-    victoryTs = math.floor(tonumber(victoryTs) or 0)
-    return "front-victory-" .. frontId .. "-" .. victoryTs
-end
-
--- Enregistre une victoire de front dans le journal persistant (+1 point pour le vainqueur).
--- broadcastSync = true : emetteur local (la capitale ennemie vient d'etre prise ici) ; le VB
--- est ensuite diffuse pour les anciens clients. false : recepteur d'une TV deja validee
--- (preuve locale ou source verifiee) : la victoire est journalisee tout de suite au lieu
--- d'attendre un VB qui peut se perdre ; le VB tardif fusionne sur le meme identifiant.
--- totalAtApply n'entre plus dans le compte : il reste plausible pour les anciens recepteurs.
-function Overlord:TryGrantVictoryDominationBonus(frontId, faction, victoryTs, broadcastSync)
-    if not OverlordDB or not faction or not victoryTs or victoryTs <= 0 then return false end
-    if faction ~= "Alliance" and faction ~= "Horde" then return false end
-    frontId = frontId or ""
-    victoryTs = math.floor(victoryTs)
-    local localEmitter = broadcastSync == true
-
-    local totalAtApply = self.GetLegacyDominationTotalForVB and self:GetLegacyDominationTotalForVB() or 0
-    if totalAtApply <= 0 then return false end
-    local bonus = GetVictoryDominationBonus()
-    local bonusSeconds = math.floor(bonus * totalAtApply + 0.5)
-    if bonusSeconds > totalAtApply then bonusSeconds = totalAtApply end
-    if bonusSeconds <= 0 then return false end
-
-    local campaignEpoch = (self.GetCurrentCampaignStartTs and self:GetCurrentCampaignStartTs())
-        or tonumber(OverlordDB.lastResetTimestamp) or 0
-    if campaignEpoch <= 0 then return false end
-
-    local ok, reason = self:ApplyDominationVictoryBonusEvent({
-        eventId = BuildVictoryDominationEventId(frontId, victoryTs),
-        frontId = frontId,
-        faction = faction,
-        victoryTs = victoryTs,
-        bonusSeconds = bonusSeconds,
-        totalAtApply = totalAtApply,
-        campaignEpoch = campaignEpoch,
-        source = localEmitter and "local_emitter" or "tv_proof",
-    }, localEmitter and { localEmitter = true } or { transportEvidence = true })
-    if not ok then return false end
-    if reason == "pending" then return false end
-
-    if localEmitter and reason == "applied" and faction == self.PlayerFaction then
-        local L = self.L
-        if L and L.VICTORY_DOMINATION_BONUS then
-            -- Une victoire = +1 point de barre (1 %).
-            self:PrintNotification(string.format("|cFF00FF00[Overlord]|r " .. L.VICTORY_DOMINATION_BONUS, 1))
-        end
-    end
-    return ok
-end
-
 local REMOTE_OBSERVER_INTERVAL = 0.5
 
 -- Boucle de mise à jour principale (C_Timer = 1 tick/s, plus sain que OnUpdate a chaque frame)
@@ -5838,7 +5900,8 @@ local function RunStrategicSiteTick(deltaTime)
         Overlord._lastStrategicCampaignCheckAt = now
         Overlord:EnsureLeaderboardCampaignFresh()
     end
-    Overlord:CheckDayTurn()
+    if Overlord.ServerNow() >= lineSeen.edge then Overlord:CheckCampaignTurn() end
+    if Overlord.CampaignLog then pcall(Overlord.CampaignLog.Tick, Overlord.CampaignLog, Overlord.ServerNow()) end
     local onOutpost, curOutpostSite = false, nil
     if Overlord.Outpost and Overlord.Outpost.IsPlayerOnOutpostMap then
         onOutpost, curOutpostSite = Overlord.Outpost:IsPlayerOnOutpostMap()
@@ -6087,14 +6150,18 @@ function Overlord:ResetAll()
     -- Reset ressources (or, stocks des mines) et bonus actifs
     if Overlord.Ressources then Overlord.Ressources:ResetResources() end
     if Overlord.Outpost then Overlord.Outpost:ResetOutpostsForCampaign() end
-    OverlordDB.victoryDominationBonusLastTs = nil
-    OverlordDB.dominationVictoryEvents = OverlordDB.dominationVictoryEvents or { byPool = {} }
-    OverlordDB.dominationVictoryEvents.byPool =
-        OverlordDB.dominationVictoryEvents.byPool or {}
-    for _, oldPool in ipairs({ "fr", "eu", "de", "us", "na", "normal", "rp", "hardcore", "pve", "rpg", "rpv", "hc" }) do
-        OverlordDB.dominationVictoryEvents.byPool[oldPool] = nil
+    -- The front lines of another week, of every ruleset. (This week's stays: a reset run again in the
+    -- middle of a week would put this client alone back to the first front.)
+    local week = self.Campaign and self.Campaign:Week()
+    if week and type(OverlordDB.campaignLine) == "table" then
+        -- (What the week that ends gave, as this client saw it: a few numbers kept for the next one.)
+        pcall(self.Campaign.KeepLastWeek, self.Campaign)
+        for pool, row in pairs(OverlordDB.campaignLine) do
+            if type(row) ~= "table" or not self:CampaignEpochsMatch(row.week, week, SECONDS_PER_WEEK / 2) then
+                OverlordDB.campaignLine[pool] = nil
+            end
+        end
     end
-    OverlordDB.dominationVictoryEvents.byPool.global = nil
     OverlordDB.lastCampaignStats = nil
     if Overlord.Zones and Overlord.Zones.ClearFrontVictories then
         Overlord.Zones:ClearFrontVictories()
@@ -6426,4 +6493,4 @@ end)
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["Core.lua"] = function() return { CAPTURE_SYNC_GATE_TIMEOUT = CAPTURE_SYNC_GATE_TIMEOUT, CAPTURE_SYNC_SETTLE_SECONDS = CAPTURE_SYNC_SETTLE_SECONDS, CAPTURE_SYNC_REMOTE_ADOPT_RESET_SECONDS = CAPTURE_SYNC_REMOTE_ADOPT_RESET_SECONDS, staleSessionUpdatedAtZeroed = staleSessionUpdatedAtZeroed, captureSyncGate = captureSyncGate, SHARD_BROADCAST_INTERVAL = SHARD_BROADCAST_INTERVAL, SHARD_PEER_TTL = SHARD_PEER_TTL, SHARD_LAYER_ID_MAX = SHARD_LAYER_ID_MAX, StopShardScanMaintenance = StopShardScanMaintenance, ArmShardTick = ArmShardTick, MARK = MARK, MARK_BASE = MARK_BASE, shardTickTimer = shardTickTimer, localShardReferenceFullName = localShardReferenceFullName, localShardReferenceRealm = localShardReferenceRealm, SHARD_HELPER_MEMORY = SHARD_HELPER_MEMORY, SHARD_HELPER_MAX = SHARD_HELPER_MAX, shardPulseFrame = shardPulseFrame, lastShardPeerPurgeAt = lastShardPeerPurgeAt, shardPeerMaintenanceTimer = shardPeerMaintenanceTimer, pendingFrontEnter = pendingFrontEnter, catchUpNotified = catchUpNotified, postInstanceRecoveryTimers = postInstanceRecoveryTimers, resumeInstanceRetryTimers = resumeInstanceRetryTimers, RESUME_INSTANCE_RETRY_DELAYS = RESUME_INSTANCE_RETRY_DELAYS, POST_INSTANCE_RECHECK_DELAYS = POST_INSTANCE_RECHECK_DELAYS, ADDON_SOUNDS = ADDON_SOUNDS, FACTION_CALL_SOUND_KIT = FACTION_CALL_SOUND_KIT, WELCOME_POPUP_SOUND_KIT = WELCOME_POPUP_SOUND_KIT, GENERAL_CLAIM_SOUND = GENERAL_CLAIM_SOUND, GENERAL_RELEASE_SOUND = GENERAL_RELEASE_SOUND, GENERAL_DUEL_MUSIC_FILE = GENERAL_DUEL_MUSIC_FILE, GENERAL_DUEL_FADE_MS = GENERAL_DUEL_FADE_MS, generalDuelMusicActive = generalDuelMusicActive } end
-Overlord.MemoryParts["Core.lua#2"] = function() return { generalDuelSoundHandle = generalDuelSoundHandle, generalDuelFadeStopHandle = generalDuelFadeStopHandle, LOCALE_DISPLAY = LOCALE_DISPLAY, FormatLocaleTagUncached = FormatLocaleTagUncached, eventFrame = eventFrame, RESET_RULE_BY_REGION = RESET_RULE_BY_REGION, RESET_HOUR_UNNAMED = RESET_HOUR_UNNAMED, RESET_WDAY_UNNAMED = RESET_WDAY_UNNAMED, WEEKLY_RESET_SNAP_SEC = WEEKLY_RESET_SNAP_SEC, SECONDS_PER_DAY = SECONDS_PER_DAY, SECONDS_PER_WEEK = SECONDS_PER_WEEK, CAMPAIGN_EPOCH_TOLERANCE_SEC = CAMPAIGN_EPOCH_TOLERANCE_SEC, REGIONAL_RESET_CACHE_SEC = REGIONAL_RESET_CACHE_SEC, LEGACY_US_MIN_GAP_SEC = LEGACY_US_MIN_GAP_SEC, WEEKLY_RESET_REENTRY_GUARD_SEC = WEEKLY_RESET_REENTRY_GUARD_SEC, cachedRegionalResetTs = cachedRegionalResetTs, cachedRegionalResetWallAt = cachedRegionalResetWallAt, lastEnsureCampaignFreshAt = lastEnsureCampaignFreshAt, ENSURE_CAMPAIGN_FRESH_INTERVAL = ENSURE_CAMPAIGN_FRESH_INTERVAL, BETA_WEEK_PHASE = BETA_WEEK_PHASE, RULESET_WORLD_KEYS = RULESET_WORLD_KEYS, RULESET_WORLD_SCALARS = RULESET_WORLD_SCALARS, RULESET_CHECK_DELAYS = RULESET_CHECK_DELAYS, saveDirty = saveDirty, EXCLUDED_BG_MAP_IDS = EXCLUDED_BG_MAP_IDS, OPEN_WORLD_CONTINENT_INSTANCE_IDS = OPEN_WORLD_CONTINENT_INSTANCE_IDS, FRONT_ENTER_DELAY = FRONT_ENTER_DELAY, REMOTE_OBSERVER_INTERVAL = REMOTE_OBSERVER_INTERVAL, updateTicker = updateTicker, frontTickPhase = frontTickPhase, truceExpireTicker = truceExpireTicker, strategicSiteTicker = strategicSiteTicker, remoteObserverTicker = remoteObserverTicker, remoteObserverState = remoteObserverState, REMOTE_OBSERVER_LIST_REBUILD_SEC = REMOTE_OBSERVER_LIST_REBUILD_SEC, ticksSinceLadderSnapshot = ticksSinceLadderSnapshot, ladderSnapshotThisSession = ladderSnapshotThisSession, ghostHudSuppressed = ghostHudSuppressed } end
+Overlord.MemoryParts["Core.lua#2"] = function() return { generalDuelSoundHandle = generalDuelSoundHandle, generalDuelFadeStopHandle = generalDuelFadeStopHandle, LOCALE_DISPLAY = LOCALE_DISPLAY, FormatLocaleTagUncached = FormatLocaleTagUncached, eventFrame = eventFrame, RESET_RULE_BY_REGION = RESET_RULE_BY_REGION, RESET_HOUR_UNNAMED = RESET_HOUR_UNNAMED, RESET_WDAY_UNNAMED = RESET_WDAY_UNNAMED, WEEKLY_RESET_SNAP_SEC = WEEKLY_RESET_SNAP_SEC, SECONDS_PER_DAY = SECONDS_PER_DAY, SECONDS_PER_WEEK = SECONDS_PER_WEEK, CAMPAIGN_EPOCH_TOLERANCE_SEC = CAMPAIGN_EPOCH_TOLERANCE_SEC, REGIONAL_RESET_CACHE_SEC = REGIONAL_RESET_CACHE_SEC, LEGACY_US_MIN_GAP_SEC = LEGACY_US_MIN_GAP_SEC, WEEKLY_RESET_REENTRY_GUARD_SEC = WEEKLY_RESET_REENTRY_GUARD_SEC, cachedRegionalResetTs = cachedRegionalResetTs, cachedRegionalResetWallAt = cachedRegionalResetWallAt, lastEnsureCampaignFreshAt = lastEnsureCampaignFreshAt, ENSURE_CAMPAIGN_FRESH_INTERVAL = ENSURE_CAMPAIGN_FRESH_INTERVAL, BETA_WEEK_PHASE = BETA_WEEK_PHASE, RULESET_WORLD_KEYS = RULESET_WORLD_KEYS, RULESET_WORLD_SCALARS = RULESET_WORLD_SCALARS, RULESET_CHECK_DELAYS = RULESET_CHECK_DELAYS, saveDirty = saveDirty, EXCLUDED_BG_MAP_IDS = EXCLUDED_BG_MAP_IDS, OPEN_WORLD_CONTINENT_INSTANCE_IDS = OPEN_WORLD_CONTINENT_INSTANCE_IDS, FRONT_ENTER_DELAY = FRONT_ENTER_DELAY, REMOTE_OBSERVER_INTERVAL = REMOTE_OBSERVER_INTERVAL, updateTicker = updateTicker, frontTickPhase = frontTickPhase, truceExpireTicker = truceExpireTicker, strategicSiteTicker = strategicSiteTicker, remoteObserverTicker = remoteObserverTicker, remoteObserverState = remoteObserverState, REMOTE_OBSERVER_LIST_REBUILD_SEC = REMOTE_OBSERVER_LIST_REBUILD_SEC, ticksSinceLadderSnapshot = ticksSinceLadderSnapshot, ladderSnapshotThisSession = ladderSnapshotThisSession, ghostHudSuppressed = ghostHudSuppressed, lineSeen = lineSeen } end

@@ -1,6 +1,7 @@
 -- 2.12.1: a capture the map or the ledger knows of counts in the ranking, for those who did not
 -- follow the siege too, once whatever the paths it comes by. Real Fronts, Zones, Core, Sync,
--- SyncAux and Leaderboard code (same fixture as forever_front_day).
+-- SyncAux and Leaderboard code, every front open (front_day_prelude): the credits of a closed front
+-- are forever_campaign_credit's.
 assert(loadfile("tests/forever_world_kills.test.lua"))()
 Overlord.L.ZONE_NAMES = {}
 setmetatable(Overlord.L, { __index = function(_, key) return tostring(key) end })
@@ -132,34 +133,14 @@ do
     is(taker, 1, "a map that names an older taker again counted his capture twice")
 end
 
--- 5. A victory dates every held point again under the same names: nothing new was taken.
-hear(points[1], "Alliance", "Other Side", T + 400)
-is("Other Side", 1, "the point taken back")
-hear(points[1], "Horde", "Far Taker", T + 800)
-is("Far Taker", 2, "a real second capture")
+-- 5. Last week's takes are forgotten.
 do
-    local before = {}
-    for name, n in pairs(lb.captureCount) do before[name] = n end
-    zones:ForceSyncFrontToWinner("redridge", "Horde", T + 1500)
-    assert(points[1].capturedTime == T + 1500, "fixture: the victory did not date the points again")
-    lb:RaiseAllKnownCaptures()
-    for _, zone in ipairs(front.zones) do lb:NoteKnownTake(zone.id) end
-    for name, n in pairs(lb.captureCount) do assert(n == before[name], "a victory gave a capture to " .. name) end
-end
-
--- 6. A capture of a closed day is none; last week's takes are forgotten.
-do
-    local elwynn = fronts:GetFront("elwynn").zones[3]
-    zones:SetPointHolder(elwynn.id, "Horde", T + 5, nil, "Closed Taker", true)
-    assert(not lb:NoteKnownTake(elwynn.id, T + 5), "a capture of a closed front counts")
-    is("Closed Taker", 0, "a closed front")
-    local key = next(lb:GetPointTakes().n)
-    assert(key, "fixture")
+    assert(next(lb:GetPointTakes().n), "fixture")
     OverlordDB.pointTakes.week = START - 7 * DAY
     assert(next(lb:GetPointTakes().n) == nil, "last week's takes count this week")
 end
 
--- 7. A signed outpost: counted a moment later, never beside its own credit.
+-- 6. A signed outpost: counted a moment later, never beside its own credit.
 do
     Overlord.OutpostSites = Overlord.OutpostSites or {}
     local site

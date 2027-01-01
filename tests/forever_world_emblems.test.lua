@@ -66,6 +66,8 @@ e.C_Map = {
     end,
 }
 e.Overlord ={ IsInitialized = true, Fronts = fronts }
+-- 3.0.0: the holder of a front comes from the campaign's line (nil on the open one).
+e.Overlord.Campaign = { Holder = function(_, id) return fronts.Registry[id].owner end }
 function e.Overlord:GetMapContinent(mapID) return continentOf[mapID] end
 setfenv(assert(loadfile("MapWorldEmblems.lua")), e)()
 local mm = e.Overlord.MapMarkers

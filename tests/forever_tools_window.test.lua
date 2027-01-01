@@ -238,6 +238,16 @@ Overlord.WarRoom = Overlord.WarRoom or {}
 Overlord.WarRoom.Toggle = function(_, tabName) rooms = rooms + (tabName == "warroom" and 1 or 100) end
 click(f.warRoomBtn)
 assert(rooms == 1, "the War Room does not open")
+-- The campaign mode of the world map: off at first, one press each way, its state at the end of the row.
+local mapOn, MMold = false, Overlord.MapMarkers
+Overlord.MapMarkers = { IsCampaignMapOn = function() return mapOn end, SetCampaignMapOn = function(_, on) mapOn = on UI:Refresh() end }
+UI:Refresh()
+assert(f.mapBtn.status._text == L.TOOLS_OFF and not f.mapBtn.active)
+click(f.mapBtn)
+assert(mapOn and f.mapBtn.status._text == L.TOOLS_ON and f.mapBtn.active, "the campaign mode is not switched on")
+click(f.mapBtn)
+assert(not mapOn and f.mapBtn.status._text == L.TOOLS_OFF and not f.mapBtn.active)
+Overlord.MapMarkers = MMold
 
 -- 2c. The horn's row: who answered our call, invited by the right click; else the horns.
 local tip = {}
@@ -548,8 +558,8 @@ assert(shownTiles() == 0 and b4.picture._shown and b4.picture._tex == "home")
 C_Map, battles = realMap, kept
 BRUI:Refresh()
 -- Any height: picture, lines, card and buttons share it, and nothing runs into the next.
--- (2.12.0: eight tools and five choices need 507.)
-for _, high in ipairs({ 507, 511, 534, 572, 620, 900 }) do
+-- (3.0.0: ten tools and five choices need 519, a front of seven points.)
+for _, high in ipairs({ 519, 534, 545, 572, 620, 900 }) do
     main._h = high
     UI:OnPanelLayoutChanged()
     local L4 = BRUI.LAYOUT

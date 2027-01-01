@@ -122,12 +122,29 @@ do
     local capped = packet("C", capture("elwynn_waits", "Alliance", now))
     assert(dir:ChainTargets(capped, 1) == nil and #dir.waiting == 1, "a capped capture was dropped")
     assert(dir:ChainTargets(capped, 1) == nil and #dir.waiting == 1, "one capture waits twice")
-    assert(dir:ChainTargets(packet("ZS", siege("elwynn_waits2", "A", now, "w77")), 1) == nil and #dir.waiting == 1,
-        "a siege in progress waits too: it is told again anyway")
     advance(dir.WAIT_SEC + 1)
     assert(#queued == 1 and queued[1].chainOnly and queued[1].id == capped.id and dir.waiting == nil,
         "the capture that waited was not told: " .. #queued)
     dir.chain.tokens, dir.chain.at = tokens, at
+    clock = clock - dir.WAIT_SEC - 1
+    -- 3.0.0: so does a capture beginning or given up, HOLD_WAIT of each at most: the bridge that had no
+    -- token left alone knew it, and its whole side kept the point as being taken for two minutes.
+    dir.chain.tokens, dir.chain.at, dir.waiting = 100, clock, nil
+    assert(dir:ChainTargets(packet("ZS", siege("elwynn_eastvale", "A", now, "w78")), 1), "fixture: the start was not told")
+    dir.chain.tokens, dir.chain.at = 0, clock
+    local given = packet("ZR", "elwynn_eastvale:w78:Somebody")
+    assert(dir:ChainTargets(given, 1) == nil and dir.waiting and #dir.waiting == 1, "a release without a token was dropped")
+    assert(dir:ChainTargets(given, 1) == nil and #dir.waiting == 1, "one release waits twice")
+    for i = 1, dir.HOLD_WAIT + 2 do
+        assert(dir:ChainTargets(packet("ZS", siege("elwynn_hold" .. i, "A", now, "w8" .. i)), 1) == nil)
+    end
+    assert(#dir.waiting == 1 + dir.HOLD_WAIT, "starts waiting: " .. #dir.waiting)
+    queued = {}
+    advance(dir.WAIT_SEC + 1)
+    assert(queued[1] and queued[1].kind == "ZR" and queued[1].chainOnly, "the release that waited was not told")
+    dir.chain.tokens, dir.chain.at = 100, clock
+    local hands = dir:ChainTargets(queued[1], 1)
+    assert(hands and #hands > 0, "the release that waited finds no hand")
     clock = clock - dir.WAIT_SEC - 1
     -- Our news of a capture made minutes ago leave the tokens of our own captures and of our kills.
     dir.chain.tokens, dir.chain.at, dir.waiting = 20, clock, nil
@@ -565,6 +582,34 @@ do
     assert(dir:ChainTargets(packet("CH", "nonsense"), 1) == nil, "an unreadable call was passed on")
     advance(61)
     Overlord.HelpCall = savedHelp
+end
+-- 3.0.0: the guilds that slew a city's leader (CityBosses BC), ours or passed on, always leave our kill
+-- total its tokens, and wait for theirs (BC_WAIT of them); one that no client would read is not passed on.
+do
+    local savedBosses, savedQueue = Overlord.CityBosses, net.Queue
+    Overlord.CityBosses = { Valid = function(_, payload) return payload:find("^2:") ~= nil end, SideOf = function() return "Alliance" end }
+    local queued = {}
+    net.Queue = function(_, p) queued[#queued + 1] = p return true end
+    local function bc(i, path) return dir:ChainTargets(packet("BC", "2:pvp:4949:1790000000:0:Guild " .. i, path, path and "WHISPER"), 1) end
+    advance(61)
+    dir.waiting, dir.waitTimer, timers = nil, nil, {}
+    dir.chain.tokens, dir.chain.at = dir.SIGHT_RESERVE, clock
+    assert(bc(1) == nil and bc(2, { contacts[21], me }) == nil and #dir.waiting == 2, "a guild list spent the kills' reserve, or is lost")
+    for i = 3, 20 do bc(i, { contacts[21], me }) end
+    assert(#dir.waiting == dir.BC_WAIT, "guild lists waiting: " .. #dir.waiting)
+    for _, t in ipairs(timers) do t.fn() end
+    assert(#queued == dir.BC_WAIT and queued[1].kind == "BC", "what waited was not told: " .. #queued)
+    timers, queued = {}, {}
+    dir.chain.tokens, dir.chain.at, dir.waiting = dir.CHAIN_BURST, clock, nil
+    for i, path in ipairs({ false, { contacts[22], me } }) do
+        dir.chain.tokens = dir.CHAIN_BURST
+        assert(bc(30 + i, path or nil), "a guild list takes no chain")
+        assert(dir.chain.tokens >= dir.SIGHT_RESERVE, "a guild list spent the kills' reserve")
+    end
+    dir.chain.tokens = dir.CHAIN_BURST
+    assert(dir:ChainTargets(packet("BC", "nonsense"), 1) == nil, "an unreadable guild list was passed on")
+    dir.waiting, timers, net.Queue, Overlord.CityBosses = nil, {}, savedQueue, savedBosses
+    advance(61)
 end
 -- 2.8.2: Gurubashi Arena captures (AC) ride the chain (before, none did: without the channel a
 -- capture reached Battle.net friends only), last of all: only the bucket's spare (never a token the others could use), one

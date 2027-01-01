@@ -1,55 +1,44 @@
--- Two clients see the same victory events in different orders, with duplicates.
--- The v2 bar (50 +/- 1 per front victory; the wood system was removed in 1.2.0) is a function
--- of the victory SET (union), so both must show the same bar.
-assert(loadfile("tests/forever_beta_integration.test.lua"))()
+-- Two clients hear the same steps of the front line in different orders, with duplicates. The bar
+-- (50 +/- 1 per front won) is computed from the line (Campaign.lua), so both show the same one.
+-- (3.0.0: the journal of victories and its replay are gone; so is the wood, removed in 1.2.0.)
+local T = assert(loadfile("tests/campaign_prelude.lua"))()
 assert(loadfile("SyncDomination.lua"))()
-assert(loadfile("SyncVictoryBonus.lua"))()
+local C, sync = T.C, T.sync
+local START, HOUR = T.START, T.HOUR
 
-local sync = Overlord.Sync
-local campaign = OverlordDB.lastResetTimestamp
-local S = campaign + 400000
-time = function() return S end
-GetServerTime = function() return S end
-C_Timer.After = function(_, fn) fn() end
-Overlord.MarkDirty = function() end
-Overlord.Fronts.Registry = {}
-for _, id in ipairs({ "a", "b", "c" }) do
-    Overlord.Fronts.Registry[id] = { id = id, zones = { { id = id .. "1" } } }
+T.blank()
+assert(Overlord:GetDominationBarScore() == 50, "a fresh week is not 50/50")
+T.at(START + 6 * HOUR)
+local first = T.step("EK", nil, "Horde", START + HOUR)
+local second = T.step("EK", first, "Horde", START + 2 * HOUR)
+local third = T.step("EK", second, "Alliance", START + 3 * HOUR)
+local west = T.step("K", nil, "Horde", START + 4 * HOUR)
+local heard = { { "EK", C:Encode(first, true) }, { "EK", C:Encode(second, true) },
+    { "EK", C:Encode(third, true) }, { "K", C:Encode(west, true) } }
+local function client(order)
+    OverlordDB.campaignLine = nil
+    T.clock = T.clock + 100
+    for _, i in ipairs(order) do C:Hear(heard[i][1], heard[i][2]) end
+    local bar, _, alliance, horde = Overlord:GetDominationBarScore()
+    return bar, alliance, horde
 end
-local function client() return { lastResetTimestamp = campaign, frontVictories = {},
-    dominationVictoryEvents = { byPool = {} }, config = {} } end
-
-local victories = {
-    { frontId = "a", faction = "Alliance", victoryTs = S - 5000 },
-    { frontId = "b", faction = "Horde", victoryTs = S - 4000 },
-    { frontId = "c", faction = "Alliance", victoryTs = S - 3000 },
-}
-local function feed(db, victoryOrder, twice)
-    OverlordDB = db
-    for _ = 1, twice and 2 or 1 do
-        for _, index in ipairs(victoryOrder) do
-            local v = victories[index]
-            db.frontVictories[v.frontId] = { faction = v.faction, timestamp = v.victoryTs }
-            local ok = Overlord:ApplyDominationVictoryBonusEvent({ frontId = v.frontId, faction = v.faction,
-                victoryTs = v.victoryTs, rangeMaxTs = v.victoryTs, bonusSeconds = 50, totalAtApply = 2500,
-                campaignEpoch = campaign }, { transportEvidence = true })
-            assert(ok, "Victory " .. index .. " was refused")
-        end
-    end
-    return Overlord:GetDominationBarScore()
+for _, order in ipairs({ { 1, 2, 3, 4 }, { 4, 3, 2, 1 }, { 3, 3, 4, 1, 2, 1, 3 }, { 2, 4, 1, 4, 3 } }) do
+    local bar, alliance, horde = client(order)
+    assert(alliance == 1 and horde == 3 and bar == 48,
+        "order " .. table.concat(order, ",") .. ": " .. alliance .. "/" .. horde .. " = " .. bar)
 end
-local a1, h1, va1, vh1, extra1 = feed(client(), { 1, 2, 3 }, false)
-local a2, h2, va2, vh2 = feed(client(), { 3, 2, 1 }, true)
-assert(extra1 == nil, "The bar still returns wood counters")
-assert(va1 == 2 and vh1 == 1, "Client 1 sets are wrong")
-assert(va2 == va1 and vh2 == vh1, "Duplicate/reordered events changed the counts")
-assert(a1 == 50 + (2 - 1) and a1 == a2 and h1 == 100 - a1 and h2 == h1,
-    "Clients displayed different bars for the same event sets")
-OverlordDB = client()
-local fa, fh = Overlord:GetDominationDisplayFractions()
-assert(fa == 0.5 and fh == 0.5, "Empty sets are not 50/50")
 
-assert(Overlord.RecordDominationWoodEvent == nil and Overlord.GetDominationWoodCounts == nil,
-    "The wood domination API is still loaded")
+-- The journal, its bonus and the zone-time domination are gone: no receiver, no producer.
+for _, name in ipairs({ "OnReceiveVictoryBonus", "BuildVictoryBonusPayload", "AppendVictoryBonusToSrQueue",
+    "OnReceiveDomination", "BroadcastDomination", "BroadcastDominationBoost", "AppendWoodBoostToSrQueue" }) do
+    assert(sync[name] == nil, name .. " is still loaded")
+end
+assert(Overlord.ApplyDominationVictoryBonusEvent == nil and Overlord.GetDominationVictoryBonusTotals == nil)
 
-print("Forever domination: two clients, reversed order, duplicates and 50/50 identical OK")
+-- Previous weeks never count: after the reset the bar is 50, and last week's texts are refused.
+T.start = START + T.WEEK
+T.at(T.start + 60)
+assert(Overlord:GetDominationBarScore() == 50, "last week's wins are still counted")
+for _, h in ipairs(heard) do C:Hear(h[1], h[2]) end
+assert(Overlord:GetDominationBarScore() == 50, "a step of last week was taken")
+print("Domination bar: same line, same bar in any order; previous week not counted")

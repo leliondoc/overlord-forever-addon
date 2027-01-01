@@ -57,7 +57,7 @@ local lane = {
     -- 2.5.1: a relayed rampage has its own pace, one per RELAYED_GW_GAP said or heard, outside
     -- the share (a flood of them must not keep a siege out), and is remembered as long as a
     -- rampage is shown (GuildKillAlert NETWORK_MAX_AGE).
-    RELAYED_GW_GAP = 45, GW_COVER_SEC = 300,
+    RELAYED_GW_GAP = 45, GW_COVER_SEC = 300, FALL_COVER_SEC = 300,
     -- How long past its end a silent wave is still followed (its capture may be on its way), and
     -- how long without a tick makes a wave told in the guild silent (ticks come every 5 s).
     SIEGE_GRACE = 15, TICK_SEC = 8,
@@ -97,9 +97,10 @@ local TERMINAL, ALERT, ROUTINE = 3, 2, 1
 -- (2.4.0: ZD, defenders a capturer cannot see: said for the guild mates that carry it to the
 -- other faction, and on that side for the capturer.)
 -- (The Gurubashi Arena, AC, is not said here: it would take the captures' rank, slots and share.
--- It goes last on the relay's other paths and comes back by its own catch-up.)
+-- It goes last on the relay's other paths and comes back by its own catch-up. BC: a city leader slain
+-- and the guilds of the assault.)
 local FIXED_LEVEL = { C = TERMINAL, TV = TERMINAL, GE = TERMINAL, GX = TERMINAL,
-    GD = TERMINAL, FC = ALERT, ZD = ALERT }
+    GD = TERMINAL, FC = ALERT, ZD = ALERT, BC = ALERT }
 -- Our own only: nobody relays a presence or a keep claim.
 local OWN_LEVEL = { NH = ROUTINE, OC = TERMINAL, GW = ROUTINE, CH = ROUTINE }
 -- 2.5.1: a guild rampage relayed to us (a chain contact's whisper, a Battle.net friend's) is said
@@ -493,6 +494,11 @@ function lane:CoverKey(p)
         local gka = addon.GuildKillAlert
         local key = gka and gka.ChainCoverKey and gka:ChainCoverKey(payload)
         return key, key and self.GW_COVER_SEC or nil
+    elseif kind == "TV" then
+        -- A city's fall, told by each raid with its own second: one fact.
+        -- (y, z: the codes of a fall, Campaign.lua.)
+        local continent, ts = payload:match("^([EK])%w%w%w[yz](%w%w%w%w)")
+        if continent then return "FALL|" .. continent .. "|" .. math.floor(tonumber(ts, 36) / 900), self.FALL_COVER_SEC end
     elseif kind == "CH" then
         -- (A call for help does not say whose it is: two callers side by side are two calls.)
         return "CH|" .. tostring(p.path and p.path[1] or ""):lower() .. "|" .. payload, self.COVER_SEC
@@ -770,11 +776,22 @@ local function spendRelayedShare(self, at)
     self.relayedTokens, self.relayedJitter = math.max(0, relayedShare(self, at) - 1), math.random()
 end
 
+-- The capital whose fall is our last step (Campaign.lua): no map shows it taken, our register does.
+local function stepShowsCapture(zoneId, code)
+    local campaign = addon.Campaign
+    local front = campaign and select(2, addon.Fronts:GetZone(zoneId))
+    if not front or zoneId ~= (code == "H" and front.allianceCapitalId or front.hordeCapitalId) then return false end
+    local last = campaign:Get(campaign:ContinentOf(front.id))
+    return last ~= nil and campaign._CODES[math.floor(last.o / 2) + 1] == front.id
+        and (last.o % 2 == 1) == (code == "H") and addon.ServerNow() - last.ts <= lane.PROVEN_SEC
+end
+
 -- A capture our own map has just taken: nobody made that up, whatever else is pushed at us.
 -- It goes without the share and before the rest, or a flood would keep it out of the guild.
 local function mapShowsCapture(key)
     if not key then return false end
     local zoneId, code = key:match("^CAP|([^|]*)|([AH])$")
+    if zoneId and stepShowsCapture(zoneId, code) then return true end
     local zone = zoneId and sync:MapNewsZone(zoneId)
     if not zone or zone.status == "in_progress" or type(zone.owner) ~= "string"
         or zone.owner:sub(1, 1) ~= code then return false end
@@ -792,7 +809,7 @@ local function mayPost(self, entry, at)
     end
     if self:IsUnheard() and self.lastSendAt and at - self.lastSendAt < self.UNHEARD_GAP then return false end
     local said = self:HeardLastMinute(at)
-    if said >= self.HARD_PER_MIN or (entry.level == ROUTINE and said >= self.SOFT_PER_MIN) then
+    if said >= self.HARD_PER_MIN or ((entry.level == ROUTINE or entry.kind == "BC") and said >= self.SOFT_PER_MIN) then
         self.stats.capped = self.stats.capped + 1
         return false
     end
@@ -801,6 +818,14 @@ local function mayPost(self, entry, at)
         if self.relayedGWAt and at - self.relayedGWAt < self.RELAYED_GW_GAP then return false end
         if not takeTokens(self, #entry.fragments, at) then return false end
         self.relayedGWAt = at
+        return true
+    end
+    -- The guilds of a city leader's assault go last and at their own pace: never before a capture, never
+    -- in the share of the alerts.
+    if entry.kind == "BC" then
+        if self.relayedBCAt and at - self.relayedBCAt < 20 then return false end
+        if not takeTokens(self, #entry.fragments, at) then return false end
+        self.relayedBCAt = at
         return true
     end
     -- (2.3.0: a copy of the whisper chain pays the share even for a capture our map shows: many
@@ -812,8 +837,9 @@ local function mayPost(self, entry, at)
         -- again right after its release was the third relayed word of the minute; given up
         -- here, the point fell without a sign for the whole guild. The last of the share is
         -- still left to a capture.
-        -- (2.12.1: a faction horn too: no catch-up brings it back.)
-        local waits = (entry.kind == "ZS" or entry.kind == "FC") and entry.level == ALERT
+        -- (2.12.1: a faction horn too: no catch-up brings it back. 3.0.0: nor a city's fall, TV.)
+        -- (Nor the guilds that slew a city's leader, BC: a catch-up brings them minutes later only.)
+        local waits = entry.kind == "TV" or (entry.kind == "ZS" or entry.kind == "FC" or entry.kind == "BC") and entry.level == ALERT
         if not (waits and entry.capped) then self.stats.capped = self.stats.capped + 1 end
         entry.capped = true
         return false, not waits
@@ -1047,7 +1073,7 @@ function lane:Offer(p, fragments)
     local release = own and p.kind == "ZR"
     -- Ours first, then a capture our map shows, then anything else relayed to us: a flood of
     -- whispers takes the place of none of them.
-    local rank = release and TERMINAL + TERMINAL + 1 or own and level + TERMINAL
+    local rank = p.kind == "BC" and 0.5 or release and TERMINAL + TERMINAL + 1 or own and level + TERMINAL
         or (mapShowsCapture(key) and TERMINAL + 0.5) or (p.kind == "GW" and level - 0.5) or level
     if #outbox >= self.OUTBOX_MAX then
         -- A full box gives up what matters least, the oldest first.
@@ -1145,8 +1171,9 @@ function lane:NoteHeardPacket(p, relayed)
     if key then self:RememberCover(key, at) end
     -- 2.4.0: a release heard here: that point's next wave is a new start (ForgetSiege).
     if p.kind == "ZR" and type(p.payload) == "string" then self:ForgetSiege(p.payload:match("^([^:]*):([^:]*)")) end
+    if p.kind == "BC" then self.relayedBCAt = at end
     if relayed and news and self:Level(p) then
-        if p.kind == "GW" then self.relayedGWAt = at else spendRelayedShare(self, at) end
+        if p.kind == "GW" then self.relayedGWAt = at elseif p.kind ~= "BC" then spendRelayedShare(self, at) end
     end
     local date = captureDate(p)
     if key and date then

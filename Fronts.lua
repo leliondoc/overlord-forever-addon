@@ -5,9 +5,9 @@ Overlord.Fronts = Overlord.Fronts or {}
 
 local L = Overlord.L
 
--- Trial of 2026-12: one war front open per day, the same for everybody, the others closed.
--- No option and no end date: the next version decides. Off = another rule set (DAY_TOKEN).
-Overlord.Fronts.ONE_FRONT_PER_DAY = true
+-- The moving front (Campaign.lua): one front open on each continent, the same for everybody, the
+-- others closed. No option: false (every front open, no date refused) is for the tests only.
+Overlord.Fronts.CAMPAIGN = true
 
 -- Cache mapID -> front pour overlays (evite C_Map.GetMapInfo a 60 Hz).
 local overlayFrontByMapID = {}
@@ -313,7 +313,7 @@ Overlord.Fronts.Registry = {
             Zone("durotar_spirit_rock", { center = {44.63, 68.65}, prereqZones = {"durotar_southfury"} }),
             Zone("durotar_thunder_ridge", { center = {39.2, 25.4}, prereqZones = {"durotar_spirit_rock"} }),
             Zone("durotar_drygulch_ravine", { center = {49.1, 29.1}, prereqZones = {"durotar_thunder_ridge"} }),
-            Zone("durotar_dranosh_blockade", { center = {46.10, 13.77}, radius = 5, prereqZones = {"durotar_deadeye_shore", "durotar_drygulch_ravine"}, isCapital = true }),
+            Zone("durotar_dranosh_blockade", { center = {46.1, 16.0}, radius = 5, prereqZones = {"durotar_deadeye_shore", "durotar_drygulch_ravine"}, isCapital = true }),
         },
         prereqs = {
             Alliance = DUROTAR_ALLIANCE_PREREQS,
@@ -740,9 +740,407 @@ Overlord.Fronts.Registry = {
             },
         },
     },
+    dun_morogh = {
+        id = "dun_morogh",
+        preferredMapID = 1426,
+        mapName = L.FRONT_DUN_MOROGH_NAME or "Dun Morogh",
+        dropdownLabel = L.FRONT_DUN_MOROGH_DROPDOWN or "Dun Morogh",
+        mapIDs = { [27] = true, [1426] = true },
+        mapNameNeedles = { "dun morogh", "Дун Морог", "丹莫罗" },
+        allianceCapitalId = "dm_gates",
+        hordeCapitalId = "dm_helmsbed",
+        panelHeads = {
+            Alliance = "DWARF_FEMALE", Horde = "TROLL_MALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- The last front before Ironforge, placed on the client's own terrain (map 1426,
+        -- 4,925 x 3,283 yards). The Horde comes from Loch Modan: it holds Helm's Bed Lake, where
+        -- both passes come out. The Alliance holds the crossroads at the foot of Ironforge's ramp,
+        -- out of Kharanos. South: Iceflow Lake, the Grizzled Den, the Tundrid Hills, Gol'Bolar
+        -- Quarry, Ironband's Compound. North: Misty Pine Refuge, Amberstill Ranch, North Gate Pass.
+        -- No point in the gate outposts (walled basins) nor in Coldridge Valley (new characters).
+        zones = {
+            Zone("dm_gates", { center = {48.2, 44.6}, radius = 4, status = "captured", isCapital = true }),
+            Zone("dm_iceflow", { center = {33.4, 40.0}, radius = 3, prereqZones = {"dm_gates"} }),
+            Zone("dm_grizzled", { center = {42.5, 56.6}, radius = 3, prereqZones = {"dm_iceflow"} }),
+            Zone("dm_tundrid", { center = {58.0, 58.6}, radius = 3, prereqZones = {"dm_grizzled"} }),
+            Zone("dm_golbolar", { center = {69.4, 57.6}, radius = 3, prereqZones = {"dm_tundrid"} }),
+            Zone("dm_ironband", { center = {77.0, 60.8}, radius = 3, prereqZones = {"dm_golbolar"} }),
+            Zone("dm_misty", { center = {56.8, 45.2}, radius = 3, prereqZones = {"dm_gates"} }),
+            Zone("dm_amberstill", { center = {64.3, 50.8}, radius = 3, prereqZones = {"dm_misty"} }),
+            Zone("dm_north_pass", { center = {79.8, 45.2}, radius = 3, prereqZones = {"dm_amberstill"} }),
+            Zone("dm_helmsbed", { center = {77.1, 52.8}, radius = 4,
+                prereqZones = {"dm_ironband", "dm_north_pass"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                dm_gates = {},
+                dm_iceflow = {"dm_gates"},
+                dm_grizzled = {"dm_iceflow"},
+                dm_tundrid = {"dm_grizzled"},
+                dm_golbolar = {"dm_tundrid"},
+                dm_ironband = {"dm_golbolar"},
+                dm_misty = {"dm_gates"},
+                dm_amberstill = {"dm_misty"},
+                dm_north_pass = {"dm_amberstill"},
+                dm_helmsbed = {"dm_ironband", "dm_north_pass"},
+            },
+            Horde = {
+                dm_helmsbed = {},
+                dm_ironband = {"dm_helmsbed"},
+                dm_golbolar = {"dm_ironband"},
+                dm_tundrid = {"dm_golbolar"},
+                dm_grizzled = {"dm_tundrid"},
+                dm_iceflow = {"dm_grizzled"},
+                dm_north_pass = {"dm_helmsbed"},
+                dm_amberstill = {"dm_north_pass"},
+                dm_misty = {"dm_amberstill"},
+                dm_gates = {"dm_iceflow", "dm_misty"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "dm_gates",
+                "dm_iceflow", "dm_misty",
+                "dm_grizzled", "dm_amberstill",
+                "dm_tundrid", "dm_north_pass",
+                "dm_golbolar", "dm_ironband",
+                "dm_helmsbed",
+            },
+            Horde = {
+                "dm_helmsbed",
+                "dm_ironband", "dm_north_pass",
+                "dm_golbolar", "dm_amberstill",
+                "dm_tundrid", "dm_misty",
+                "dm_grizzled", "dm_iceflow",
+                "dm_gates",
+            },
+        },
+    },
+    darkshore = {
+        id = "darkshore",
+        preferredMapID = 1439,
+        mapName = L.FRONT_DARKSHORE_NAME or "Darkshore",
+        dropdownLabel = L.FRONT_DARKSHORE_DROPDOWN or "Darkshore",
+        mapIDs = { [62] = true, [1439] = true },
+        mapNameNeedles = {
+            "darkshore", "sombrivage", "dunkelküste", "costa oscura", "costa negra",
+            "темные берега", "Темные берега", "黑海岸",
+        },
+        allianceCapitalId = "dks_auberdine",
+        hordeCapitalId = "dks_glaive",
+        panelHeads = {
+            Alliance = "NIGHTELF_MALE", Horde = "TROLL_FEMALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- The last front before Darnassus, placed on the client's own terrain (map 1439,
+        -- 6,550 x 4,367 yards). The Alliance holds the road south of Auberdine, out of reach of
+        -- the town's guards and of Lesi's Bear Cave (always open); the Horde comes from Ashenvale
+        -- and holds the road below the Master's Glaive. Road side: Ameth'Aran, Twilight Vale, the
+        -- Grove of the Ancients (its west edge, away from the Ancients), Blackwood Den (the camp
+        -- before the cave). Shore side: the Long Wash (below the capital, clear of the sentinels),
+        -- Twilight Shore, Wildbend River (west bank), Remtravel's Excavation. Nothing north of Auberdine: the only
+        -- graveyard of the Horde is at the south end.
+        zones = {
+            Zone("dks_auberdine", { center = {41.0, 54.7}, radius = 3, status = "captured", isCapital = true }),
+            Zone("dks_amethara", { center = {43.4, 60.2}, radius = 2.4, prereqZones = {"dks_auberdine"} }),
+            Zone("dks_vale", { center = {41.7, 68.6}, radius = 2.4, prereqZones = {"dks_amethara"} }),
+            Zone("dks_grove", { center = {41.6, 79.4}, radius = 2.4, prereqZones = {"dks_vale"} }),
+            Zone("dks_blackwood", { center = {42.8, 85.7}, radius = 2.4, prereqZones = {"dks_grove"} }),
+            Zone("dks_wash", { center = {36.8, 54.0}, radius = 2.4, prereqZones = {"dks_auberdine"} }),
+            Zone("dks_shore", { center = {37.7, 61.6}, radius = 2.4, prereqZones = {"dks_wash"} }),
+            Zone("dks_wildbend", { center = {38.3, 75.7}, radius = 2.4, prereqZones = {"dks_shore"} }),
+            Zone("dks_remtravel", { center = {36.3, 81.8}, radius = 2.4, prereqZones = {"dks_wildbend"} }),
+            Zone("dks_glaive", { center = {40.0, 91.2}, radius = 3,
+                prereqZones = {"dks_blackwood", "dks_remtravel"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                dks_auberdine = {},
+                dks_amethara = {"dks_auberdine"},
+                dks_vale = {"dks_amethara"},
+                dks_grove = {"dks_vale"},
+                dks_blackwood = {"dks_grove"},
+                dks_wash = {"dks_auberdine"},
+                dks_shore = {"dks_wash"},
+                dks_wildbend = {"dks_shore"},
+                dks_remtravel = {"dks_wildbend"},
+                dks_glaive = {"dks_blackwood", "dks_remtravel"},
+            },
+            Horde = {
+                dks_glaive = {},
+                dks_blackwood = {"dks_glaive"},
+                dks_grove = {"dks_blackwood"},
+                dks_vale = {"dks_grove"},
+                dks_amethara = {"dks_vale"},
+                dks_remtravel = {"dks_glaive"},
+                dks_wildbend = {"dks_remtravel"},
+                dks_shore = {"dks_wildbend"},
+                dks_wash = {"dks_shore"},
+                dks_auberdine = {"dks_amethara", "dks_wash"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "dks_auberdine",
+                "dks_amethara", "dks_wash",
+                "dks_vale", "dks_shore",
+                "dks_grove", "dks_wildbend",
+                "dks_blackwood", "dks_remtravel",
+                "dks_glaive",
+            },
+            Horde = {
+                "dks_glaive",
+                "dks_blackwood", "dks_remtravel",
+                "dks_grove", "dks_wildbend",
+                "dks_vale", "dks_shore",
+                "dks_amethara", "dks_wash",
+                "dks_auberdine",
+            },
+        },
+    },
+    stonetalon = {
+        id = "stonetalon",
+        preferredMapID = 1442,
+        mapName = L.FRONT_STONETALON_NAME or "Stonetalon Mountains",
+        dropdownLabel = L.FRONT_STONETALON_DROPDOWN or "Stonetalon Mountains",
+        mapIDs = { [65] = true, [1442] = true },
+        mapNameNeedles = { "stonetalon", "serres-rocheuses", "sierra espol", "steinkrall",
+            "Когтистые горы", "torres de pedra", "石爪山" },
+        allianceCapitalId = "stm_talondeep",
+        hordeCapitalId = "stm_aparaje",
+        panelHeads = {
+            Alliance = "NIGHTELF_MALE", Horde = "TAUREN_MALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- The middle front of Kalimdor, placed on the client's own terrain (map 1442, 4,883 x
+        -- 3,256 yards). Each side holds the ground where its road comes in: the Alliance the
+        -- mouth of the Talondeep Path (from Ashenvale), the Horde Camp Aparaje on the Barrens
+        -- road. Both are the same run from the crossroads of Webwinder Path, in the middle.
+        -- West: Blackwolf River, Mirkfallon Lake, the Charred Vale, the crossroads below Sun
+        -- Rock Retreat (its keep is 222 yards away), Webwinder Path. East: the ground before
+        -- Windshear Mine, the south of Windshear Crag, Greatwood Vale. Valley floors and roads
+        -- only: nothing in Boulderslide Ravine, Sishir Canyon, the mine or Cragpool Lake.
+        zones = {
+            Zone("stm_talondeep", { center = {74.2, 45.8}, radius = 3, status = "captured", isCapital = true }),
+            Zone("stm_blackwolf", { center = {61.3, 52.2}, radius = 3, prereqZones = {"stm_talondeep"} }),
+            Zone("stm_mirkfallon", { center = {48.8, 45.9}, radius = 3, prereqZones = {"stm_blackwolf"} }),
+            Zone("stm_charred", { center = {35.0, 64.9}, radius = 3, prereqZones = {"stm_mirkfallon"} }),
+            Zone("stm_sun_rock_road", { center = {53.25, 61.5}, radius = 2.5, prereqZones = {"stm_charred"} }),
+            Zone("stm_webwinder", { center = {59.7, 71.9}, radius = 3, prereqZones = {"stm_sun_rock_road"} }),
+            Zone("stm_mine", { center = {75.6, 55.0}, radius = 3, prereqZones = {"stm_talondeep"} }),
+            Zone("stm_crag", { center = {61.8, 62.5}, radius = 3, prereqZones = {"stm_mine"} }),
+            Zone("stm_greatwood", { center = {82.3, 86.6}, radius = 3, prereqZones = {"stm_crag"} }),
+            Zone("stm_aparaje", { center = {76.75, 91.25}, radius = 3,
+                prereqZones = {"stm_webwinder", "stm_greatwood"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                stm_talondeep = {},
+                stm_blackwolf = {"stm_talondeep"},
+                stm_mirkfallon = {"stm_blackwolf"},
+                stm_charred = {"stm_mirkfallon"},
+                stm_sun_rock_road = {"stm_charred"},
+                stm_webwinder = {"stm_sun_rock_road"},
+                stm_mine = {"stm_talondeep"},
+                stm_crag = {"stm_mine"},
+                stm_greatwood = {"stm_crag"},
+                stm_aparaje = {"stm_webwinder", "stm_greatwood"},
+            },
+            Horde = {
+                stm_aparaje = {},
+                stm_webwinder = {"stm_aparaje"},
+                stm_sun_rock_road = {"stm_webwinder"},
+                stm_charred = {"stm_sun_rock_road"},
+                stm_mirkfallon = {"stm_charred"},
+                stm_blackwolf = {"stm_mirkfallon"},
+                stm_greatwood = {"stm_aparaje"},
+                stm_crag = {"stm_greatwood"},
+                stm_mine = {"stm_crag"},
+                stm_talondeep = {"stm_blackwolf", "stm_mine"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "stm_talondeep",
+                "stm_blackwolf", "stm_mine",
+                "stm_mirkfallon", "stm_crag",
+                "stm_charred", "stm_greatwood",
+                "stm_sun_rock_road", "stm_webwinder",
+                "stm_aparaje",
+            },
+            Horde = {
+                "stm_aparaje",
+                "stm_webwinder", "stm_greatwood",
+                "stm_sun_rock_road", "stm_crag",
+                "stm_charred", "stm_mine",
+                "stm_mirkfallon", "stm_blackwolf",
+                "stm_talondeep",
+            },
+        },
+    },
+    barrens = {
+        id = "barrens",
+        preferredMapID = 1413,
+        mapName = L.FRONT_BARRENS_NAME or "The Barrens",
+        dropdownLabel = L.FRONT_BARRENS_DROPDOWN or "The Barrens",
+        mapIDs = { [10] = true, [1413] = true },
+        mapNameNeedles = { "barrens", "tarides", "brachland", "baldíos", "baldios", "sertões", "贫瘠之地" },
+        allianceCapitalId = "bar_honors_stand",
+        hordeCapitalId = "bar_far_watch",
+        panelHeads = {
+            Alliance = "HUMAN_MALE", Horde = "TAUREN_FEMALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- Between Stonetalon and Durotar, placed on the client's own terrain (map 1413, 10,133 x
+        -- 6,756 yards: the widest front map, so radii 1.5 and 2 give the size of the other fronts,
+        -- 91 and 122 yards). Only the north of the zone is used, in a ring around the Crossroads.
+        -- Each side holds the ground where its road comes in: the Alliance Honor's Stand, where the
+        -- Stonetalon road comes out, the Horde the Durotar road short of Far Watch Post. North: the
+        -- Dry Hills (the plain at their east foot), the Gold Road, the Sludge Fen, Grol'dom Farm.
+        -- South: the Forgotten Pools, Lushwater Oasis, the Stagnant Oasis, Thorn Hill (its east
+        -- plain). Nothing at the Crossroads, Ratchet, Mor'shan or the Wailing Caverns; the guild
+        -- keep (54, 46) is 245 yards clear of the nearest circle.
+        zones = {
+            Zone("bar_honors_stand", { center = {37.0, 27.2}, radius = 2, status = "captured", isCapital = true }),
+            Zone("bar_forgotten_pools", { center = {46.0, 24.4}, radius = 1.5, prereqZones = {"bar_honors_stand"} }),
+            Zone("bar_lushwater", { center = {45.3, 41.6}, radius = 1.5, prereqZones = {"bar_forgotten_pools"} }),
+            Zone("bar_stagnant", { center = {55.9, 39.6}, radius = 1.5, prereqZones = {"bar_lushwater"} }),
+            Zone("bar_thorn_hill", { center = {60.2, 29.0}, radius = 1.5, prereqZones = {"bar_stagnant"} }),
+            Zone("bar_dry_hills", { center = {44.7, 14.6}, radius = 1.5, prereqZones = {"bar_honors_stand"} }),
+            Zone("bar_gold_road", { center = {49.6, 13.6}, radius = 1.5, prereqZones = {"bar_dry_hills"} }),
+            Zone("bar_sludge_fen", { center = {55.2, 9.0}, radius = 1.5, prereqZones = {"bar_gold_road"} }),
+            Zone("bar_groldom", { center = {55.5, 21.3}, radius = 1.5, prereqZones = {"bar_sludge_fen"} }),
+            Zone("bar_far_watch", { center = {59.9, 21.2}, radius = 2,
+                prereqZones = {"bar_thorn_hill", "bar_groldom"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                bar_honors_stand = {},
+                bar_forgotten_pools = {"bar_honors_stand"},
+                bar_lushwater = {"bar_forgotten_pools"},
+                bar_stagnant = {"bar_lushwater"},
+                bar_thorn_hill = {"bar_stagnant"},
+                bar_dry_hills = {"bar_honors_stand"},
+                bar_gold_road = {"bar_dry_hills"},
+                bar_sludge_fen = {"bar_gold_road"},
+                bar_groldom = {"bar_sludge_fen"},
+                bar_far_watch = {"bar_thorn_hill", "bar_groldom"},
+            },
+            Horde = {
+                bar_far_watch = {},
+                bar_thorn_hill = {"bar_far_watch"},
+                bar_stagnant = {"bar_thorn_hill"},
+                bar_lushwater = {"bar_stagnant"},
+                bar_forgotten_pools = {"bar_lushwater"},
+                bar_groldom = {"bar_far_watch"},
+                bar_sludge_fen = {"bar_groldom"},
+                bar_gold_road = {"bar_sludge_fen"},
+                bar_dry_hills = {"bar_gold_road"},
+                bar_honors_stand = {"bar_forgotten_pools", "bar_dry_hills"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "bar_honors_stand",
+                "bar_forgotten_pools", "bar_dry_hills",
+                "bar_lushwater", "bar_gold_road",
+                "bar_stagnant", "bar_sludge_fen",
+                "bar_thorn_hill", "bar_groldom",
+                "bar_far_watch",
+            },
+            Horde = {
+                "bar_far_watch",
+                "bar_thorn_hill", "bar_groldom",
+                "bar_stagnant", "bar_sludge_fen",
+                "bar_lushwater", "bar_gold_road",
+                "bar_forgotten_pools", "bar_dry_hills",
+                "bar_honors_stand",
+            },
+        },
+    },
+    tirisfal = {
+        id = "tirisfal",
+        preferredMapID = 1420,
+        mapName = L.FRONT_TIRISFAL_NAME or "Tirisfal Glades",
+        dropdownLabel = L.FRONT_TIRISFAL_DROPDOWN or "Tirisfal Glades",
+        mapIDs = { [18] = true, [1420] = true },
+        mapNameNeedles = { "tirisfal", "Тирисфаль", "提瑞斯法" },
+        allianceCapitalId = "tir_crusader",
+        hordeCapitalId = "tir_lordaeron",
+        panelHeads = {
+            Alliance = "HUMAN_FEMALE", Horde = "UNDEAD_FEMALE",
+            faceInward = true, hordeMirror = false,
+        },
+        -- The last front before Undercity, placed on the client's own terrain (map 1420,
+        -- 4,519 x 3,013 yards). The Alliance holds Crusader Outpost in the east, near its
+        -- graveyard (Faol's Rest) and the Bulwark road; the Horde holds the road before the
+        -- gate of the Ruins of Lordaeron, short of the courtyard and its dungeon door. Outer
+        -- route: the North Coast, Garren's Haunt, Agamand Mills, Solliden Farmstead, Nightmare
+        -- Vale (beside the Silverpine road). Inner route: Brightwater Lake, Brill (its west
+        -- entrance, away from the inn), Cold Hearth Manor. Nothing at Deathknell (new characters).
+        zones = {
+            Zone("tir_crusader", { center = {79.0, 57.8}, radius = 4.5,
+                status = "captured", isCapital = true }),
+            Zone("tir_north_coast", { center = {68.5, 29.0}, radius = 3.5, prereqZones = {"tir_crusader"} }),
+            Zone("tir_garren", { center = {59.1, 33.8}, radius = 3.5, prereqZones = {"tir_north_coast"} }),
+            Zone("tir_agamand", { center = {48.0, 34.0}, radius = 3.5, prereqZones = {"tir_garren"} }),
+            Zone("tir_solliden", { center = {37.7, 49.6}, radius = 3.5, prereqZones = {"tir_agamand"} }),
+            Zone("tir_nightmare", { center = {46.0, 65.0}, radius = 3.5, prereqZones = {"tir_solliden"} }),
+            Zone("tir_brightwater", { center = {69.5, 55.3}, radius = 3.5, prereqZones = {"tir_crusader"} }),
+            Zone("tir_brill", { center = {57.9, 51.6}, radius = 3.5, prereqZones = {"tir_brightwater"} }),
+            Zone("tir_cold_hearth", { center = {51.0, 57.1}, radius = 3.5, prereqZones = {"tir_brill"} }),
+            Zone("tir_lordaeron", { center = {61.9, 63.7}, radius = 4.5,
+                prereqZones = {"tir_nightmare", "tir_cold_hearth"}, isCapital = true }),
+        },
+        prereqs = {
+            Alliance = {
+                tir_crusader = {},
+                tir_north_coast = {"tir_crusader"},
+                tir_garren = {"tir_north_coast"},
+                tir_agamand = {"tir_garren"},
+                tir_solliden = {"tir_agamand"},
+                tir_nightmare = {"tir_solliden"},
+                tir_brightwater = {"tir_crusader"},
+                tir_brill = {"tir_brightwater"},
+                tir_cold_hearth = {"tir_brill"},
+                tir_lordaeron = {"tir_nightmare", "tir_cold_hearth"},
+            },
+            Horde = {
+                tir_lordaeron = {},
+                tir_nightmare = {"tir_lordaeron"},
+                tir_solliden = {"tir_nightmare"},
+                tir_agamand = {"tir_solliden"},
+                tir_garren = {"tir_agamand"},
+                tir_north_coast = {"tir_garren"},
+                tir_cold_hearth = {"tir_lordaeron"},
+                tir_brill = {"tir_cold_hearth"},
+                tir_brightwater = {"tir_brill"},
+                tir_crusader = {"tir_north_coast", "tir_brightwater"},
+            },
+        },
+        displayOrder = {
+            Alliance = {
+                "tir_crusader",
+                "tir_north_coast", "tir_brightwater",
+                "tir_garren", "tir_brill",
+                "tir_agamand", "tir_cold_hearth",
+                "tir_solliden", "tir_nightmare",
+                "tir_lordaeron",
+            },
+            Horde = {
+                "tir_lordaeron",
+                "tir_nightmare", "tir_cold_hearth",
+                "tir_solliden", "tir_brill",
+                "tir_agamand", "tir_brightwater",
+                "tir_garren", "tir_north_coast",
+                "tir_crusader",
+            },
+        },
+    },
 }
 
-Overlord.Fronts.Order = {"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades"}
+Overlord.Fronts.Order = {"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades", "dun_morogh", "tirisfal", "darkshore", "stonetalon", "barrens"}
 if not Overlord.Fronts.activeFrontId then
     Overlord.Fronts.activeFrontId = "arathi"
 end
@@ -986,7 +1384,8 @@ function Overlord.Fronts:Activate(frontId)
     local prevId = self.activeFrontId
     local changed = prevId ~= front.id or Overlord.ZoneDatabase ~= front.zones
     if prevId ~= front.id then
-        if OverlordDB and OverlordDB.config then
+        -- (Not at login, when the front of the save comes back: the front picked in the panel stays.)
+        if Overlord.IsInitialized and OverlordDB and OverlordDB.config then
             OverlordDB.config.uiPanelFrontId = nil
         end
         if Overlord.IsInitialized and Overlord.UI and Overlord.UI:IsVisible() then
@@ -1031,42 +1430,23 @@ function Overlord.Fronts:Activate(frontId)
     return front
 end
 
--- The rules of the day are part of each front's layout: captures, defence reports and maps no
--- longer cross with a version that opens every front, and the points saved by it are cleaned
--- once (ForgetRedrawnFronts). Raise the token with ANY change of the rotation or of the day
--- rule, the end of the trial included: never put it back to a value already released.
-Overlord.Fronts.DAY_TOKEN = Overlord.Fronts.ONE_FRONT_PER_DAY and 1 or 2
+-- The rules of the campaign are part of each front's layout: captures, defence reports and maps
+-- never cross with a version that has others, and the points saved by it are cleaned once
+-- (ForgetRedrawnFronts). Campaign.lua adds a hash of its lines and delays to the same number.
+-- Raise the token with any other change of these rules; never use a value again (1: one front
+-- per day, 2.12; 2: kept for its end, never released).
+Overlord.Fronts.DAY_TOKEN = 3
 for _, front in pairs(Overlord.Fronts.Registry) do
     front.layoutRev = (tonumber(front.layoutRev) or 0) + 10 * Overlord.Fronts.DAY_TOKEN
 end
 
 Overlord.Fronts:Activate(Overlord.Fronts.activeFrontId)
 
--- ==================== One front per day ====================
--- The front of the day is computed, never told: a pure function of the campaign week and day,
--- so every client of a region opens the same one with no message. The day turns at the hour of
--- the region's weekly reset. Nine days hold the nine fronts, in three groups of three always in
--- the same order; only the order inside a group is drawn. A front comes back after 7 to 11
--- days: never twice in the same week.
+-- ==================== The open fronts (Campaign.lua) ====================
 do
-    local ROTATION = { "arathi", "durotar", "redridge", "loch_modan", "ashenvale", "hillsbrad",
-        "elwynn", "tanaris", "riverglades" }
-    local TRIO_ORDERS = { 0,1,2, 0,2,1, 1,0,2, 1,2,0, 2,0,1, 2,1,0 }
-    -- (A prime under 2^26: the squares below stay exact in a double.)
-    local PRIME, SALT = 67108859, 1789
     local DAY, WEEK = 86400, 604800
     -- Tuesday 2020-01-07 08:00 UTC. The regions' weeks start 7, 20 and 39 h after it: same number.
     local WEEK_ZERO = 1578384000
-
-    local function FrontOfSerial(serial)
-        local block = math.floor(serial / 9)
-        local pos = serial - block * 9
-        local trio = math.floor(pos / 3)
-        local h = (block * 48271 + trio * 7919 + SALT) % PRIME
-        h = (h * h + 12345) % PRIME
-        h = (h * h + 12345) % PRIME
-        return ROTATION[trio * 3 + TRIO_ORDERS[(h % 6) * 3 + (pos - trio * 3) + 1] + 1]
-    end
 
     -- nil while the region's week is only a guess (Core GetLastResetTimestamp).
     local function WeekStart()
@@ -1075,87 +1455,91 @@ do
         return start
     end
 
-    local function SerialAt(ts, start)
-        return math.floor((start - WEEK_ZERO) / WEEK + 0.5) * 7 + math.floor((ts - start) / DAY)
-    end
-
     local today = { from = 0, to = 0 }
-    local function Today()
-        local now = Overlord.ServerNow and Overlord.ServerNow() or time()
-        if now >= today.from and now < today.to then return today end
-        local start = WeekStart()
-        if start then
-            local n = math.floor((now - start) / DAY)
-            today.from, today.to = start + n * DAY, start + (n + 1) * DAY
-            today.serial = SerialAt(now, start)
-            today.id = FrontOfSerial(today.serial)
-        else
-            today.from, today.to, today.serial, today.id = now, now + 5, nil, nil
-        end
-        return today
-    end
-
-    -- The front open now; nil with the trial off, or while the week is unknown.
-    function Overlord.Fronts:GetDayFrontId()
-        if not self.ONE_FRONT_PER_DAY then return nil end
-        return Today().id
-    end
-
-    -- Number of the day (nil: trial off or week unknown) and the second it ends.
+    -- The calendar day (kill bar, panels shown once a day): its number, nil while the week is unknown,
+    -- and the second it ends. It turns at the hour of the region's weekly reset.
     function Overlord.Fronts:GetDayTurn()
-        if not self.ONE_FRONT_PER_DAY then return nil end
-        local day = Today()
-        return day.serial, day.to
+        if not self.CAMPAIGN then return nil end
+        local now = Overlord.ServerNow and Overlord.ServerNow() or time()
+        if now < today.from or now >= today.to then
+            local start = WeekStart()
+            if start then
+                local n = math.floor((now - start) / DAY)
+                today.from, today.to = start + n * DAY, start + (n + 1) * DAY
+                today.serial = math.floor((start - WEEK_ZERO) / WEEK + 0.5) * 7 + n
+            else
+                today.from, today.to, today.serial = now, now + 5, nil
+            end
+        end
+        return today.serial, today.to
     end
 
+    -- When the front opened; false: closed; nil: not known (week or ruleset not sure yet).
+    local function OpenedAt(frontId)
+        local C = Overlord.Campaign
+        if not C then return nil end
+        for _, c in ipairs(C.CONTINENTS) do
+            local state = C:State(c)
+            if not state then return nil end
+            if state.front == frontId then return state.openedAt end
+        end
+        return false
+    end
+
+    -- The front open on a continent ("EK", "K"; by default the player's, else the Eastern Kingdoms);
+    -- nil during the siege of a city, or while not known.
+    function Overlord.Fronts:GetOpenFrontId(continent)
+        local C = Overlord.Campaign
+        if not self.CAMPAIGN or not C then return nil end
+        local state = C:State(continent or Overlord.GetPlayerContinent and Overlord:GetPlayerContinent() or "EK")
+        return state and state.front or nil
+    end
+
+    -- Closed, or not known to be open. For what starts here only: never to refuse what is heard.
     function Overlord.Fronts:IsFrontClosed(frontId)
-        return self.ONE_FRONT_PER_DAY == true and frontId ~= nil and Today().id ~= frontId
+        return self.CAMPAIGN == true and frontId ~= nil and not OpenedAt(frontId)
     end
 
-    -- Behind a front's name in a menu: "(closed)", or nothing.
+    -- Behind a front's name in a menu: "(held: Horde)", "(closed)" on no line this week, or nothing.
     function Overlord.Fronts:GetClosedTag(frontId)
-        if not self:IsFrontClosed(frontId) or not Today().id or not L or not L.FRONT_CLOSED_TAG then return "" end
-        return " |cFF999999" .. L.FRONT_CLOSED_TAG .. "|r"
+        if not self.CAMPAIGN or not L or not frontId or OpenedAt(frontId) ~= false then return "" end
+        local holder = Overlord.Campaign:Holder(frontId)
+        local side = holder and (holder == "Horde" and FACTION_HORDE or holder == "Alliance" and FACTION_ALLIANCE or holder)
+        local tag = side and L.FRONT_HELD_TAG and string.format(L.FRONT_HELD_TAG, side) or L.FRONT_CLOSED_TAG
+        return tag and (" |cFF999999" .. tag .. "|r") or ""
     end
 
-    -- A lasting fact (capture, victory, outpost claim) is judged by its own server time, never
-    -- by its arrival: the same answer on every client, whenever it is heard. true, false, or nil
-    -- while the week is unknown. The second after the turn counts: a victory at V dates the
-    -- fallen capital V + 1 (Zones KeepFrontConquestAtTruceEnd).
+    -- A capture counts on the map when its front is open and it is later than the opening: judged by
+    -- its own server time, never by its arrival. true, false, or nil while not known.
     function Overlord.Fronts:IsFactDateOpen(frontId, ts)
-        if not self.ONE_FRONT_PER_DAY then return true end
-        local start = WeekStart()
-        if not start then return nil end
-        ts = tonumber(ts)
-        if not ts or ts < start or ts > start + WEEK then return false end
-        if ts < start + WEEK and FrontOfSerial(SerialAt(ts, start)) == frontId then return true end
-        return ts > start and FrontOfSerial(SerialAt(ts - 1, start)) == frontId
+        if not self.CAMPAIGN then return true end
+        local openedAt = OpenedAt(frontId)
+        if openedAt == nil then return nil end
+        return openedAt and (tonumber(ts) or 0) > openedAt or false
     end
 
     -- A time off the network: NormalizeRemoteTimestamp may replace it by the reader's own clock,
-    -- so the time as written and the one kept must both be in the day.
+    -- so the time as written and the one kept must both count.
     function Overlord.Fronts:IsRemoteFactOpen(frontId, raw, normalized)
         return self:IsFactDateOpen(frontId, raw) == true and self:IsFactDateOpen(frontId, normalized) == true
     end
 
-    -- A map or saved entry. Neutral always passes, a capital in its own hands since the week
-    -- start too (an equality: CampaignEpochsMatch would take the whole first day).
+    -- A map or saved entry. Neutral always passes. A capital only in its own hands, dated the week's
+    -- start: taken, it moved the line, so no map ever shows it fallen.
     function Overlord.Fronts:IsEntryOpen(zoneId, owner, capturedAt)
-        if not self.ONE_FRONT_PER_DAY or not owner then return true end
+        if not self.CAMPAIGN or not owner then return true end
         local front = select(2, self:GetZone(zoneId))
         if not front then return true end
-        capturedAt = math.floor(tonumber(capturedAt) or 0)
-        if Overlord.GetCurrentCampaignStartTs and capturedAt == Overlord:GetCurrentCampaignStartTs()
-            and Overlord.Zones and Overlord.Zones:GetBaseZoneFixedOwner(zoneId) == owner then return true end
-        return self:IsFactDateOpen(front.id, capturedAt)
+        local home = zoneId == front.allianceCapitalId and "Alliance" or zoneId == front.hordeCapitalId and "Horde"
+        if not home then return self:IsFactDateOpen(front.id, capturedAt) end
+        if owner == home and Overlord.GetCurrentCampaignStartTs
+            and math.floor(tonumber(capturedAt) or 0) == Overlord:GetCurrentCampaignStartTs() then return true end
+        if OpenedAt(front.id) == nil then return nil end
+        return false
     end
 end
 
 -- ==================== Front mis en avant (images, noms) ====================
-
--- Hors rotation bonus : cartes de départ / futurs continents (pas Arathi-Gilneas-Loch-Barrens).
-local FEATURED_FRONT_EXCLUDED = {
-}
 
 local FEATURED_FRONT_ART = {
     arathi = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-ArathiHighlands.blp",
@@ -1166,8 +1550,13 @@ local FEATURED_FRONT_ART = {
     redridge = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-RedridgeMountains.blp",
     hillsbrad = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-HillsbradFoothills.blp",
     tanaris = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-Tanaris.blp",
+    darkshore = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-Darkshore.blp",
+    stonetalon = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-StonetalonMountains.blp",
+    barrens = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-NorthernBarrens.blp",
     -- (The client has no WarBoard picture of this Forever zone: Westfall's farmland.)
     riverglades = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-Westfall.blp",
+    dun_morogh = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-DunMorogh.blp",
+    tirisfal = "Interface\\QuestionFrame\\Answer-WarBoard-Classic-TirisfalGlades.blp",
 }
 
 -- Outside a war front: the player's homeland, same WarBoard art as the fronts.
@@ -1216,45 +1605,13 @@ local FEATURED_FRONT_NAME_KEYS = {
     redridge = "FRONT_REDRIDGE_NAME",
     hillsbrad = "FRONT_HILLSBRAD_NAME",
     tanaris = "FRONT_TANARIS_NAME",
+    darkshore = "FRONT_DARKSHORE_NAME",
+    stonetalon = "FRONT_STONETALON_NAME",
+    barrens = "FRONT_BARRENS_NAME",
     riverglades = "FRONT_RIVERGLADES_NAME",
+    dun_morogh = "FRONT_DUN_MOROGH_NAME",
+    tirisfal = "FRONT_TIRISFAL_NAME",
 }
-
-local featuredFrontCacheDayKey = nil
-local featuredFrontCacheId = nil
-
-local function GetFeaturedFrontRotationIds(fronts)
-    local ids = {}
-    for _, frontId in ipairs(fronts.Order or {}) do
-        if not FEATURED_FRONT_EXCLUDED[frontId] and fronts:GetFront(frontId) then
-            ids[#ids + 1] = frontId
-        end
-    end
-    return ids
-end
-
-local function ResolveFeaturedFrontIndex(dayKey, rotationCount)
-    local n = tonumber(dayKey)
-    if not n or n <= 0 or not rotationCount or rotationCount <= 0 then return nil end
-    return (n % rotationCount) + 1
-end
-
-function Overlord.Fronts:GetFeaturedFrontId()
-    if self.ONE_FRONT_PER_DAY then return self:GetDayFrontId() end
-    local dayKey = date("%Y%m%d", time())
-    if not dayKey or dayKey == "" then return nil end
-    if featuredFrontCacheDayKey == dayKey and featuredFrontCacheId then
-        return featuredFrontCacheId
-    end
-    local rotation = GetFeaturedFrontRotationIds(self)
-    if #rotation == 0 then return nil end
-    local idx = ResolveFeaturedFrontIndex(dayKey, #rotation)
-    if not idx then return nil end
-    local frontId = rotation[idx]
-    if not frontId or not self:GetFront(frontId) then return nil end
-    featuredFrontCacheDayKey = dayKey
-    featuredFrontCacheId = frontId
-    return frontId
-end
 
 function Overlord.Fronts:GetFeaturedFrontArtPath(frontId)
     if not frontId then return nil end
@@ -1282,14 +1639,12 @@ function Overlord.Fronts:GetFrontActivityIcon(frontId)
     }
 end
 
+-- The player fights on an open front (either one) or in the besieged city: kill bar, +1 platinum.
 function Overlord.Fronts:IsFeaturedFrontActive()
-    if not Overlord.InActiveFront then return false end
-    local featuredId = self:GetFeaturedFrontId()
-    if not featuredId then return false end
-    local activeId = self.activeFrontId
-    return activeId and activeId == featuredId
+    if Overlord.InActiveFront == true then return not self:IsFrontClosed(self.activeFrontId) end
+    return Overlord.CampaignLog ~= nil and Overlord.CampaignLog:Here() ~= nil
 end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Fronts.lua"] = function() return { overlayFrontByMapID = overlayFrontByMapID, CAPTURE_RADIUS_SCALE = CAPTURE_RADIUS_SCALE, ARATHI_ALLIANCE_PREREQS = ARATHI_ALLIANCE_PREREQS, ARATHI_HORDE_PREREQS = ARATHI_HORDE_PREREQS, LOCH_ALLIANCE_PREREQS = LOCH_ALLIANCE_PREREQS, LOCH_HORDE_PREREQS = LOCH_HORDE_PREREQS, DUROTAR_ALLIANCE_PREREQS = DUROTAR_ALLIANCE_PREREQS, DUROTAR_HORDE_PREREQS = DUROTAR_HORDE_PREREQS, ELWYNN_ALLIANCE_PREREQS = ELWYNN_ALLIANCE_PREREQS, ELWYNN_HORDE_PREREQS = ELWYNN_HORDE_PREREQS, ASHENVALE_ALLIANCE_PREREQS = ASHENVALE_ALLIANCE_PREREQS, ASHENVALE_HORDE_PREREQS = ASHENVALE_HORDE_PREREQS, frontByMapID = frontByMapID, FEATURED_FRONT_EXCLUDED = FEATURED_FRONT_EXCLUDED, FEATURED_FRONT_ART = FEATURED_FRONT_ART, HOME_ART_DIR = HOME_ART_DIR, HOME_ART_BY_RACE = HOME_ART_BY_RACE, HOME_ART_BY_FACTION = HOME_ART_BY_FACTION, FEATURED_FRONT_NAME_KEYS = FEATURED_FRONT_NAME_KEYS, featuredFrontCacheDayKey = featuredFrontCacheDayKey, featuredFrontCacheId = featuredFrontCacheId } end
+Overlord.MemoryParts["Fronts.lua"] = function() return { overlayFrontByMapID = overlayFrontByMapID, CAPTURE_RADIUS_SCALE = CAPTURE_RADIUS_SCALE, ARATHI_ALLIANCE_PREREQS = ARATHI_ALLIANCE_PREREQS, ARATHI_HORDE_PREREQS = ARATHI_HORDE_PREREQS, LOCH_ALLIANCE_PREREQS = LOCH_ALLIANCE_PREREQS, LOCH_HORDE_PREREQS = LOCH_HORDE_PREREQS, DUROTAR_ALLIANCE_PREREQS = DUROTAR_ALLIANCE_PREREQS, DUROTAR_HORDE_PREREQS = DUROTAR_HORDE_PREREQS, ELWYNN_ALLIANCE_PREREQS = ELWYNN_ALLIANCE_PREREQS, ELWYNN_HORDE_PREREQS = ELWYNN_HORDE_PREREQS, ASHENVALE_ALLIANCE_PREREQS = ASHENVALE_ALLIANCE_PREREQS, ASHENVALE_HORDE_PREREQS = ASHENVALE_HORDE_PREREQS, frontByMapID = frontByMapID, FEATURED_FRONT_ART = FEATURED_FRONT_ART, HOME_ART_DIR = HOME_ART_DIR, HOME_ART_BY_RACE = HOME_ART_BY_RACE, HOME_ART_BY_FACTION = HOME_ART_BY_FACTION, FEATURED_FRONT_NAME_KEYS = FEATURED_FRONT_NAME_KEYS } end

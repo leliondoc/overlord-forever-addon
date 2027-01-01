@@ -304,7 +304,7 @@ assert(combat:find("pcall(Overlord.BattleReport.NoteBlow, Overlord.BattleReport,
 assert(select(2, alert:gsub("pcall%(battle%.NoteHeard", "")) == 2)
 assert(core:find("pcall(Overlord.BattleReport.Resume, Overlord.BattleReport)", 1, true), "a battle is not taken up again")
 assert(core:find('"GuildHall", "GuildHallUI", "BattleReport"', 1, true))
-assert(toc:find("\nKillingBlows.lua\nBattleReport.lua\nCombatTracker.lua\n", 1, true) and toc:find("\nWarRoom.lua\nBattleReportUI.lua\n", 1, true))
+assert(toc:find("\nKillingBlows.lua\nBattleReport.lua\nCombatTracker.lua\n", 1, true) and toc:find("\nWarRoom.lua\nWarTable.lua\nMapStaff.lua\nBattleReportUI.lua\n", 1, true))
 assert(read("Commands.lua"):find("Overlord.BattleReportUI:Toggle()", 1, true))
 local texts = read("SideLocales.lua")
 for key in read("BattleReportUI.lua"):gmatch('T%("(BR_[%u_]+)"') do

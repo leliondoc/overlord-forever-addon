@@ -23,15 +23,10 @@ end
 local syncFrame = CreateFrame("Frame")
 local pendingSync = false
 local MAX_CLOCK_SKEW = 300           -- 5 min de tolerance pour le decalage d'horloge entre joueurs
-local POST_VICTORY_SYNC_GUARD = 60   -- Ignore les anciens C/ZS/ZA qui arrivent juste apres un TV
 
--- Flag anti-doublon victoire + garde post-TV (dans priv : limite 200 locals WoW)
+-- Etat du fichier dans une table (limite de 200 locals WoW).
 local priv = {
-    totalVictoryAnnounced = {},
-    totalVictoryDeliveredAt = {},
     postVictorySyncGuardUntil = {},
-    -- FR (d'un client d'avant la 2.0.2) recu avant sa preuve : un par front, rejoue.
-    pendingTruceRelease = {},
     captureDedup = {},
     captureDedupCount = 0,
     captureDedupMax = 128,
@@ -140,15 +135,6 @@ end
 -- Etat interne partage avec SyncAux.lua / SyncStrategicSites (pas d'export direct de la table).
 function Overlord.Sync:GetPriv()
     return priv
-end
-
-local function MarkPostVictorySyncGuard(frontId)
-    if not frontId or frontId == "" then return end
-    priv.postVictorySyncGuardUntil[frontId] = GetTime() + POST_VICTORY_SYNC_GUARD
-end
-
-function Overlord.Sync:MarkPostVictorySyncGuard(frontId)
-    MarkPostVictorySyncGuard(frontId)
 end
 
 -- Horodatage distant : nil au-dela de MAX_CLOCK_SKEW (paquet casse ou forge).
@@ -316,7 +302,10 @@ end
 
 local srEvidencePageNonce = 0
 
--- Payload SR : faction + version + victoire + page de preuves demandee.
+-- Payload SR : faction + version + page de preuves demandee + nos deux registres de la ligne de
+-- front (Campaign.lua, forme longue) + la marque des chefs de capitale tues depuis six heures
+-- (CityBosses RecentMark, vide sans mort) + mode. Le repondeur les ecoute et dit d'abord, en TV,
+-- le pas qui nous manque, puis les morts (BC) si sa marque differe.
 -- Modes :
 --   T = territorial leger (defaut, y compris pour les clients legacy sans mode)
 --   S = etats gameplay secondaires bornes, sans classement
@@ -324,12 +313,8 @@ local srEvidencePageNonce = 0
 -- Le nonce final est ignore par les anciennes versions, mais force tous les repondeurs
 -- d'une meme requete a choisir le meme bloc de lignes LOC au lieu de curseurs divergents.
 local function SRPayload(requestMode, noFrontMarks)
-    local vts = (OverlordDB and OverlordDB.lastVictoryTimestamp) or 0
-    local vf = OverlordDB and OverlordDB.lastVictoryFaction
-    local vfront = (OverlordDB and OverlordDB.lastVictoryFrontId) or ""
-    local vfCode = ""
-    if vf == "Alliance" then vfCode = "A"
-    elseif vf == "Horde" then vfCode = "H" end
+    local campaign = Overlord.Campaign
+    local steps = campaign and (campaign:Full("EK") .. ":" .. campaign:Full("K")) or ":"
     local persistedNonce = OverlordDB and tonumber(OverlordDB.syncEvidencePageNonce)
     if persistedNonce and persistedNonce >= 0 and persistedNonce <= 2147483646 then
         srEvidencePageNonce = math.floor(persistedNonce)
@@ -352,8 +337,8 @@ local function SRPayload(requestMode, noFrontMarks)
         and Overlord.Sync:BuildFrontMarks(srEvidencePageNonce) or nil
     if fronts then mode = "f~" .. fronts .. ":" .. mode end
     if marks then mode = "k" .. marks .. ":" .. mode end
-    return (Overlord.PlayerFaction or "") .. ":" .. versionField .. ":" .. vts
-        .. ":" .. vfCode .. ":" .. vfront .. ":" .. mode
+    local falls = Overlord.CityBosses and Overlord.CityBosses:RecentMark() or ""
+    return (Overlord.PlayerFaction or "") .. ":" .. versionField .. ":" .. steps .. ":" .. falls .. ":" .. mode
 end
 
 -- Accesseur public pour SRPayload (utilise par Commands.lua pour /ov sync <target>)
@@ -533,7 +518,8 @@ Overlord.Sync.TRUCELESS_VERSION = "2.0.2"
 -- 2.6.0: Tanaris, the eighth front (10 more zone ids in "~y").
 -- 2.9.0: Riverglades, the ninth front; Arathi (layoutRev 2) and Tanaris redrawn.
 -- 2.12.0: one front per day (Fronts DAY_TOKEN).
-Overlord.Sync.MAP_LAYOUT_VERSION = "2.12.0"
+-- 3.0.0: the moving front (Campaign.lua), two more fronts (Tirisfal, Dun Morogh).
+Overlord.Sync.MAP_LAYOUT_VERSION = "3.0.0"
 -- The oldest version whose keep and outpost history request (SR "H") is answered.
 Overlord.Sync.HISTORY_MIN_VERSION = "2.6.0"
 function Overlord.Sync:IsOutdatedMapPeer(name, version)
@@ -706,26 +692,6 @@ end
 
 function Overlord.Sync:Initialize()
     if Overlord.Relay then Overlord.Relay:Start() end
-    -- Restaure le flag de victoire depuis la DB (TV-2 : evite le re-fire apres /reload).
-    -- Si une victoire a eu lieu apres le dernier reset hebdo, la campagne est terminee.
-    if OverlordDB then
-        local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-        local frontVictory = front and OverlordDB.frontVictories and OverlordDB.frontVictories[front.id]
-        local lastVts   = (frontVictory and frontVictory.timestamp) or 0
-        local lastReset = OverlordDB.lastResetTimestamp   or 0
-        if front and lastVts > 0 and lastVts >= lastReset then
-            priv.totalVictoryAnnounced[front.id] = true
-        end
-        for frontId, victory in pairs(OverlordDB.frontVictories or {}) do
-            local victoryTs = math.floor(tonumber(victory and victory.timestamp) or 0)
-            if victoryTs > 0 and victoryTs >= lastReset then
-                -- Une victoire deja persistee avant ce chargement ne doit pas
-                -- refaire apparaitre l'ecran via le replay TV d'une future SR.
-                priv.totalVictoryDeliveredAt[frontId] = victoryTs
-            end
-        end
-    end
-
     C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
 
     -- Installer avant le burst login (+0,25 s). Attendre une seconde laissait toutes les
@@ -2444,7 +2410,7 @@ function Overlord.Sync:Send(msgType, data, groupOnly)
         local channelId = self:GetChannelId()
         if channelId then
             -- Meme filtre et meme budget que SendToChannel : sinon un solo envoyait
-            -- ZA/DX/ZS en rafale et les refus Blizzard tombaient sur les alertes.
+            -- ZA/ZS en rafale et les refus Blizzard tombaient sur les alertes.
             if msgType ~= "BF" and not self:ChannelCarries(msgType, data, true) then return true end
             -- (K as in SendToChannel: ChannelCarries has already spent its 30 s window.)
             if not self:TakeChannelToken(msgType == "K") then return false end
@@ -2573,7 +2539,7 @@ Overlord.Sync.CHANNEL_KILL_INTERVAL = 30
 -- 2.8.2: the Gurubashi Arena (AC, AQ, AL) neither: the channel's and the group's one message a
 -- second belongs to the kills (SyncRelay ARENA).
 Overlord.Sync.CHANNEL_OFF_KINDS = { GK = true, GC = true, GA = true, GH = true, G7 = true, LO = true, LOC = true, LK = true, LC = true, LR = true, ZA = true,
-    AC = true, AQ = true, AL = true, BC = true, SQ = true, SL = true }
+    AC = true, AQ = true, AL = true, SQ = true, SL = true }
 
 function Overlord.Sync:TakeChannelToken(critical)
     local now = GetTime()
@@ -2666,7 +2632,7 @@ end
 -- Copies automatiques du relais vers le groupe ou le raid. Blizzard ne laisse qu'environ
 -- un message addon par seconde et par prefixe au groupe, au raid et au canal reunis
 -- (chuchotements exclus) : le groupe suit donc la regle du canal. Le fond (pages de
--- carte, historiques, classement, journal de domination, avant-postes hors siege)
+-- carte, historiques, classement, avant-postes hors siege)
 -- passe deja par le relais ; les envois directs au groupe (General, captures, sieges,
 -- reponses de synchro) ne passent pas par ici.
 function Overlord.Sync:GroupCarries(kind, payload, isOrigin)
@@ -2676,7 +2642,7 @@ function Overlord.Sync:GroupCarries(kind, payload, isOrigin)
     -- showed its captures while his mates, without the channel, did not.
     if kind == "ZA" then return self:ChannelCarries(kind, payload, isOrigin) end
     -- FK (paliers de combat) : information de fond, deja portee par le relais.
-    if self.CHANNEL_OFF_KINDS[kind] or kind == "VB" or kind == "FK" or kind == "LW" then return false end
+    if self.CHANNEL_OFF_KINDS[kind] or kind == "FK" or kind == "LW" then return false end
     if kind == "OP" then
         local status = type(payload) == "string" and payload:match("^v%d+:[^:]*:([^:]*)") or nil
         return status == "in_progress"
@@ -3251,16 +3217,7 @@ function Overlord.Sync:DispatchBNetMessage(msgType, payload, sender, senderID, b
         end
 
     elseif msgType == "TV" then
-        self:OnReceiveTotalVictory(payload or "", sender, "BNET")
-    elseif msgType == "VT" then
-        self:OnReceiveVictoryTimestamp(payload or "")
-    elseif msgType == "VF" then
-        self:OnReceiveVictoryFaction(payload or "")
-    elseif msgType == "FR" then
-        local gameplaySender = ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender
-        self:OnReceiveFrontTruceEndReset(payload or "", gameplaySender, "BNET")
-    elseif msgType == "VB" then
-        self:OnReceiveVictoryBonus(payload or "", sender, "BNET")
+        self:OnReceiveTotalVictory(payload or "", ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender, "BNET")
     elseif msgType == "MN" then
         -- (2.2.2: the alert names the miner: the character, not the Battle.net leg.)
         self:OnReceiveMining(payload or "", ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender)
@@ -3274,6 +3231,8 @@ function Overlord.Sync:DispatchBNetMessage(msgType, payload, sender, senderID, b
         self:OnReceiveShard(payload or "", sender, "BNET")
     elseif msgType == "GW" and Overlord.GuildKillAlert then
         Overlord.GuildKillAlert:OnReceiveNetworkAlert(payload or "", sender, "BNET")
+    elseif msgType == "BC" and Overlord.CityBosses then
+        Overlord.CityBosses:OnReceive(msgType, payload or "", ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender, "BNET")
     elseif msgType == "FK" and Overlord.FrontActivity then
         Overlord.FrontActivity:OnReceiveKillBracket(payload or "", sender, "BNET")
     end
@@ -3410,14 +3369,6 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
 
     elseif msgType == "TV" then
         ok, err = pcall(self.OnReceiveTotalVictory, self, payload, sender, channel)
-    elseif msgType == "VT" then
-        self:OnReceiveVictoryTimestamp(payload or "")
-    elseif msgType == "VF" then
-        self:OnReceiveVictoryFaction(payload or "")
-    elseif msgType == "FR" then
-        self:OnReceiveFrontTruceEndReset(payload or "", sender, channel)
-    elseif msgType == "VB" then
-        ok, err = pcall(self.OnReceiveVictoryBonus, self, payload or "", sender, channel)
     elseif msgType == "MN" then
         self:OnReceiveMining(payload or "", sender)
     elseif msgType == "MS" then
@@ -5783,7 +5734,7 @@ local function TryPrintEnemyCapturingAlert(zone, capturerName, waveTs)
     end
     -- 2.3.2: a place outside the alert scope stays silent and marks nothing:
     -- the attack still alerts once the player reaches it.
-    if Overlord.ShouldShowZoneAlert and not Overlord:ShouldShowZoneAlert(zone) then return end
+    if Overlord.ShouldShowZoneAlert and not Overlord:ShouldShowZoneAlert(zone, true) then return end
     -- 2.4.0: an attacker held back by defenders he cannot see tries again every two minutes.
     if Overlord.ZoneDefense and Overlord.ZoneDefense:AlertMuted(zone, capturerName) then return end
     waveTs = tonumber(waveTs) or zone.updatedAt or 0
@@ -5957,11 +5908,13 @@ end
 -- Une zone a ete capturee (cross-faction : tout le monde voit les captures)
 function Overlord.Sync:OnReceiveCapture(payload, sender)
     if not payload then return end
-    -- 2.0.8: the sender's front mark goes last (SyncAux FrontMarkRefuses).
-    local frontMark
-    payload, frontMark = self:TakeFrontMark(payload)
+    -- 2.0.8: the sender's front mark goes last (SyncAux FrontMarkRefuses), with the last step of the
+    -- front line he knows: heard first, whatever becomes of the capture.
+    local frontMark, token
+    payload, frontMark, token = self:TakeFrontMark(payload)
     local zoneId, participantsStr, faction, ts, captureWaveId, captureOriginGuid,
         captureFinalRequirement, capturerGuild = strsplit(":", payload)
+    self:HearFrontToken(zoneId, frontMark, token, faction)
     local hadExplicitTs = ts and ts ~= ""
     -- Cle de dedup sur le champ brut : la borne du futur donne un ts different
     -- par receveur et par copie (groupe, canal, pont a quelques secondes).
@@ -6036,25 +5989,24 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         self:NoteEnemyCaptureFinal(faction, "C", frontMark and "otherFront" or "unmarked")
         return
     end
-    -- (Before any credit: a capture dated on a day its front was closed is none.)
-    if self:DayRefusesFact(zoneId, rawCaptureTsField, ts) then
-        self:NoteEnemyCaptureFinal(faction, "C", "closedDay")
-        return
-    end
     local newOwner = faction
     if not newOwner or newOwner == "" then return end
     -- Validation stricte : seules Alliance et Horde sont acceptees (anti-exploit/corruption)
     if newOwner ~= "Alliance" and newOwner ~= "Horde" then return end
-    if zone and not zone._captureFinalUnattested
+    -- The map is not for this capture: its front closed or opened again since, or it is the capital of
+    -- the other side, which moved the line (the token above). The player keeps it all the same: his
+    -- count and his name go by the week alone.
+    local closed = self:DayRefusesFact(zoneId, rawCaptureTsField, ts, newOwner)
+    if zone and not closed and not zone._captureFinalUnattested
         and zone.owner and zone.owner ~= newOwner
         and (tonumber(zone.capturedTime) or 0) == ts
         and self:DeterministicCaptureTieOwner(zoneId, ts) ~= newOwner then
         return
     end
-    if ShouldRejectPostVictoryZoneOwner(zoneId, newOwner, "captured", ts, "C") then return end
+    if not closed and ShouldRejectPostVictoryZoneOwner(zoneId, newOwner, "captured", ts, "C") then return end
     -- Rejette un vieux "C" arrive apres une capture plus recente, meme si le proprietaire
     -- change. Sinon un paquet retarde peut reflipper la carte chez certains clients.
-    if zone and not zone._captureFinalUnattested
+    if zone and not closed and not zone._captureFinalUnattested
         and zone.capturedTime and zone.capturedTime > 0 then
         local ef = Overlord.Zones and Overlord.Zones:GetEnemyFaction()
         -- C ennemi : exiger ts strictement > notre capturedTime (evite meme seconde / rejoue).
@@ -6092,7 +6044,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         self:NoteEnemyCaptureFinal(newOwner, "C", "notDirect")
         return
     end
-    if Overlord.CaptureLease
+    if Overlord.CaptureLease and not closed
         and Overlord.CaptureLease.ShouldRejectFinal
         and Overlord.CaptureLease:ShouldRejectFinal(
             finalRequirementZone, triggerName, captureWaveId, newOwner, ts) then
@@ -6120,7 +6072,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         end
         return
     end
-    if Overlord.CaptureLease
+    if Overlord.CaptureLease and not closed
         and Overlord.CaptureLease.FinalSatisfiesLocalRequirement
         and not Overlord.CaptureLease:FinalSatisfiesLocalRequirement(
             finalRequirementZone, newOwner, triggerName, captureWaveId,
@@ -6149,11 +6101,11 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         self:NoteEnemyCaptureFinal(newOwner, "C", "ledgerFull")
         return
     end
-    self:NoteEnemyCaptureFinal(newOwner, "C", "passed")
+    self:NoteEnemyCaptureFinal(newOwner, "C", closed and "closedFront" or "passed")
     if Overlord.Zones.SetPointHolder then
         Overlord.Zones:SetPointHolder(zoneId, newOwner, ts, capturerGuild, triggerName, true)
     end
-    self:NoteLiveZoneTraffic(zoneId, newOwner)
+    if not closed then self:NoteLiveZoneTraffic(zoneId, newOwner) end
     -- Le sender WoW est une identite de transport non choisie par le payload.
     -- Une claim moderne complete (faction, wave, GUID, requis, timestamp),
     -- apres les gardes du bail local ci-dessus, redevient canonique
@@ -6214,6 +6166,10 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
     end
     -- (After the credit above: who did not follow the siege counts the capture from here.)
     if Overlord.Leaderboard and Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
+    if closed then
+        RememberCaptureDelivery(captureDeliveryKey, now)
+        return
+    end
 
     -- La preuve d'etat est verifiee avant tout effet ; CanCreditDirectCapture ne
     -- sert plus qu'au point de classement du declencheur authentifie.
@@ -6244,7 +6200,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
             if not captureApplied and Overlord.CaptureLease and Overlord.CaptureLease.Complete then
                 Overlord.CaptureLease:Complete(inactiveZone)
             end
-            local upgradedVisualFinal = self:FinalizeAcceptedCaptureFinal(
+            self:FinalizeAcceptedCaptureFinal(
                 inactiveZone, zoneId, triggerName, captureWaveId,
                 ts, priv.captureDedup, captureDeliveryKey)
             -- ApplyInactiveFrontCapture persiste avant la finalisation ; repersister
@@ -6261,7 +6217,6 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
                 end
                 PrintCaptureChatOnce(inactiveZone, newOwner, triggerName, ts)
             end
-            if upgradedVisualFinal then self:CheckTotalVictoryFromSync() end
         end
         return
     end
@@ -6284,7 +6239,6 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         if newOwner ~= Overlord.PlayerFaction or priv.CaptureIsFresh(ts, 60) then
             PrintCaptureChatOnce(zone, newOwner, triggerName, zone.capturedTime)
         end
-        self:CheckTotalVictoryFromSync()
         return
     end
 
@@ -6306,7 +6260,7 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         if ownerChanged and newOwner ~= Overlord.PlayerFaction then
             self:ClearLbCaptureBatchDedup(zoneId)
         end
-        -- Ne pas remettre killsCurrent a 0 ici : l'ecran de victoire lit ce compteur par zone.
+        -- Ne pas remettre killsCurrent a 0 ici : le total du front (TV) lit ce compteur par zone.
         -- Un reset a la reception du C laissait 0 kills sur les zones capturees par un allie
         -- (status local in_progress) alors que ally/enemyKillsCurrent restaient non nuls.
 
@@ -6342,9 +6296,6 @@ function Overlord.Sync:OnReceiveCapture(payload, sender)
         if newOwner == Overlord.PlayerFaction then
             priv.enemyAlertLast[zone.id] = nil
         end
-        -- Victoire OU defaite totale : avant seul le cas "on capture la capitale ennemie" appelait ce check,
-        -- donc la prise de NOTRE capitale par l'ennemi (message C) ne declenchait ni ecran ni treve sans TV.
-        self:CheckTotalVictoryFromSync()
 
         local shouldPrintCapture = ownerChanged or oldStatus ~= "captured"
         if shouldPrintCapture then
@@ -6450,14 +6401,14 @@ function Overlord.Sync:BuildZoneAllSnapshotPart(zone, allowLoginBase)
         code = "H"
     elseif state.owner == nil then
         -- Le N explicite est indispensable : sans lui, un client qui a manque
-        -- FR/abandon conserve indefiniment les anciennes couleurs de la carte.
+        -- un abandon conserve indefiniment les anciennes couleurs de la carte.
         code = "N"
     else
         return nil
     end
 
     local ct = (code ~= "N") and (tonumber(state.capturedTime) or 0) or 0
-    -- One front per day: a capture dated on a closed day is never served (its receivers would
+    -- The moving front: a capture that does not count any more is never served (its receivers would
     -- leave it out and ask again), the point goes as it began the week.
     local fronts = Overlord.Fronts
     if code ~= "N" and fronts and fronts.IsEntryOpen
@@ -6496,8 +6447,49 @@ function Overlord.Sync:BuildZoneAllSnapshotPart(zone, allowLoginBase)
     return zone.id .. ":" .. code .. ":" .. math.floor(ts) .. ":" .. math.floor(ct)
 end
 
+-- 3.0.0: a front as it began the week (every closed front, and an open one nobody took a point of yet)
+-- is one entry of a whole map, "~<front>:<week start>", and its receiver writes the points back: fourteen
+-- fronts would not fit ZA_SNAPSHOT_MAX_PAGES otherwise, and most of a map said nothing.
+function Overlord.Sync:BaseParts(front, start)
+    local out = {}
+    for _, zone in ipairs(front.zones or {}) do
+        local owner = zone.id == front.allianceCapitalId and "A" or zone.id == front.hordeCapitalId and "H"
+        out[#out + 1] = zone.id .. ":" .. (owner or "N") .. ":" .. start .. ":" .. (owner and start or 0)
+    end
+    return out
+end
+-- parts: the entries of a whole map, from: the point of each. The same with the fronts folded.
+local function FoldFronts(sync, parts, from)
+    local registry = Overlord.Fronts and Overlord.Fronts.Registry
+    local start = math.floor(tonumber((GetCurrentSyncCampaignStartAndId())) or 0)
+    if not registry or start <= 0 then return parts, from end
+    local said, out, rest = {}, {}, {}
+    for i, zone in ipairs(from) do said[zone.id] = parts[i] end
+    for id, front in pairs(registry) do
+        local base = sync:BaseParts(front, start)
+        local all = #base > 0
+        for i, text in ipairs(base) do all = all and said[front.zones[i].id] == text end
+        if all then
+            out[#out + 1] = "~" .. id .. ":" .. start
+            for _, zone in ipairs(front.zones) do said[zone.id] = nil end
+        end
+    end
+    for _, zone in ipairs(from) do
+        local text = said[zone.id]
+        if text then out[#out + 1], rest[#out + 1] = text, zone end
+    end
+    return out, rest
+end
+function Overlord.Sync:UnfoldMap(text)
+    if not text:find("~", 1, true) then return text end
+    return (text:gsub("~([%w_]+):(%d+)", function(id, start)
+        local front = Overlord.Fronts and Overlord.Fronts.Registry[id]
+        return front and table.concat(self:BaseParts(front, start), ",") or nil
+    end))
+end
+
 function Overlord.Sync:BuildZoneAllSnapshotPages(zones, requestedScope)
-    local parts = {}
+    local parts, from = {}, {}
     local expectedCount = 0
     -- Une vue disque en quarantaine login n'est pas une verite canonique, mais
     -- elle doit pouvoir voter dans un G exact. Sinon trois joueurs qui /reload
@@ -6510,9 +6502,8 @@ function Overlord.Sync:BuildZoneAllSnapshotPages(zones, requestedScope)
             hasLoginBase = true
         end
         local part = self:BuildZoneAllSnapshotPart(zone, allowLoginBase)
-        if part then parts[#parts + 1] = self:WithPointHolder(zone, part) end
+        if part then parts[#parts + 1], from[#parts + 1] = part, zone end
     end
-    table.sort(parts)
 
     -- Un snapshot global qui omet une zone en cours/quarantaine reste utile pour
     -- le rattrapage, mais ne doit jamais pretendre avoir couvert toute la carte.
@@ -6521,12 +6512,11 @@ function Overlord.Sync:BuildZoneAllSnapshotPages(zones, requestedScope)
         if #parts ~= expectedCount then
             -- Un Q incomplet ne doit pas retomber en P avec des lignes login :
             -- reconstruire la partie strictement canonique avant emission.
-            parts = {}
+            parts, from = {}, {}
             for _, zone in ipairs(zones or {}) do
                 local canonicalPart = self:BuildZoneAllSnapshotPart(zone, false)
-                if canonicalPart then parts[#parts + 1] = self:WithPointHolder(zone, canonicalPart) end
+                if canonicalPart then parts[#parts + 1], from[#parts + 1] = canonicalPart, zone end
             end
-            table.sort(parts)
             scope = "P"
         elseif hasLoginBase then
             -- Q = carte globale exacte mais source elle-meme en quarantaine.
@@ -6539,6 +6529,15 @@ function Overlord.Sync:BuildZoneAllSnapshotPages(zones, requestedScope)
         scope = "P"
     end
     if #parts == 0 then return {}, 0 end
+    parts, from = FoldFronts(self, parts, from)
+    for i, zone in pairs(from) do parts[i] = self:WithPointHolder(zone, parts[i]) end
+    table.sort(parts)
+    -- The last step of both continents first ("=" comes before every point): heard before the map it
+    -- explains. Not in a map news (P).
+    local campaign = Overlord.Campaign
+    if campaign and scope ~= "P" then
+        table.insert(parts, 1, "=" .. campaign:Full("EK") .. "." .. campaign:Full("K"))
+    end
     local zaSnapshotId = self:NextZaSnapshotId(scope)
 
     local function paginate()
@@ -6840,34 +6839,32 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     -- Routed request: delayed replies return through SendWhisper's beta route.
     local viaBetaBroadcast, enemyMateAsksAll = false, false
     local requestSession = nil
-    local enemyFriendKey = nil
-    if channel ~= "BETA" and replyToOverride and self._enemyBNetRequesters then
-        local key = tostring(replyToOverride):lower()
-        local seenAt = self._enemyBNetRequesters[key]
-        if seenAt and GetTime() - seenAt <= 300 then
-            enemyFriendKey = key
-        elseif seenAt then
-            self._enemyBNetRequesters[key] = nil
-        end
+    if channel == "BETA" and not (Overlord.Relay and Overlord.Relay:IsDispatching(sender)) then return end
+    -- Format: "faction:version~page:<EK register>:<K register>:<city leaders>:mode" (see SRPayload)
+    local _, senderVersionField, saidEK, saidK, saidFalls, senderRequestMode, modeField7, modeField8 =
+        strsplit(":", payload or "", 8)
+    local senderVersion, senderEvidencePage = tostring(senderVersionField or ""):match("^(.-)~(%d+)$")
+    local hasEvidencePage = senderEvidencePage ~= nil
+    if not senderVersion then senderVersion = senderVersionField end
+    -- His steps first: most requests heard are not answered, each one teaches them.
+    if not self:IsOutdatedMapPeer(replyToOverride or sender, senderVersion) then
+        self:HearRegisters(sender, saidEK, saidK)
     end
     if channel == "BETA" then
-        if not Overlord.Relay or not Overlord.Relay:IsDispatching(sender) then return end
         -- Point-to-point catch-up (1.2.4): a request that crossed a relay is not
         -- answered; its reply would have to cross the same relays back.
         local context = Overlord.Relay.context
         if (tonumber(context and context.hops) or 0) > 0 then return end
         -- 1.3.6: an opposite-faction Battle.net friend asking first-hand (its faction
-        -- comes from Battle.net, not from the packet) also gets our victories.
+        -- comes from Battle.net, not from the packet) is answered before the others
+        -- (QueuePendingDirectSR).
         if context and context.transport == "BNET" and self.GetResolvedBNetPlayerFaction then
             local friendFaction = self:GetResolvedBNetPlayerFaction(sender)
             local mine = Overlord.PlayerFaction
             if (friendFaction == "Alliance" or friendFaction == "Horde")
                 and (mine == "Alliance" or mine == "Horde") and friendFaction ~= mine then
-                enemyFriendKey = tostring(sender):lower()
-                -- A request postponed by the response throttle comes back as a
-                -- whisper without this context: remember the friend for 5 min.
                 self._enemyBNetRequesters = self._enemyBNetRequesters or {}
-                self._enemyBNetRequesters[enemyFriendKey] = GetTime()
+                self._enemyBNetRequesters[tostring(sender):lower()] = GetTime()
             end
         end
         -- Always ~2 responders per broadcast, whatever the transport. Answering a
@@ -6880,10 +6877,6 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
         channel = viaBetaBroadcast and "CHANNEL" or "WHISPER"
         replyToOverride = sender
     end
-    -- Extraction de la version, victoryTs et victoryFaction du payload SR
-    -- Format: "faction:version:victoryTs:victoryFaction"
-    local _, senderVersionField, senderVTs, senderVF, senderVFront, senderRequestMode, modeField7, modeField8 =
-        strsplit(":", payload or "", 8)
     -- 2.0.2: "k<marks>:<mode>" (see SRPayload). The list is read only when an answer to
     -- the requester alone is built (most requests heard are dropped before that).
     -- 2.3.2: "[k<marks>:]f~<front marks>:<mode>" (SRPayload, BuildFrontMarks).
@@ -6902,9 +6895,6 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     local fullResponseRequested = senderRequestMode == "F" and directSR
     local stateResponseRequested = senderRequestMode == "S" and directSR
     local territorialResponseOnly = true
-    local senderVersion, senderEvidencePage = tostring(senderVersionField or ""):match("^(.-)~(%d+)$")
-    local hasEvidencePage = senderEvidencePage ~= nil
-    if not senderVersion then senderVersion = senderVersionField end
     senderEvidencePage = tonumber(senderEvidencePage)
     if not senderEvidencePage or senderEvidencePage ~= senderEvidencePage
         or senderEvidencePage < 0 or senderEvidencePage > 2147483646 then
@@ -6934,26 +6924,6 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
         end
         return
     end
-    -- Propage la treve : prend le max(local, distant) pour que tout le monde converge
-    -- IMPORTANT: on n'accepte que si la faction gagnante est fournie (evite les donnees corrompues)
-    local remoteVTs = tonumber(senderVTs) or 0
-    local remoteVictoryFaction = nil
-    if senderVF == "A" then remoteVictoryFaction = "Alliance"
-    elseif senderVF == "H" then remoteVictoryFaction = "Horde" end
-    
-    if remoteVTs > 0 and remoteVictoryFaction and OverlordDB
-        and remoteVTs <= ((Overlord.ServerNow and Overlord.ServerNow()) or time()) + MAX_CLOCK_SKEW
-        and not IsStaleCampaignTimestamp(remoteVTs) then
-        local frontVictory = senderVFront and senderVFront ~= "" and OverlordDB.frontVictories and OverlordDB.frontVictories[senderVFront]
-        local localVTs = (frontVictory and frontVictory.timestamp) or 0
-        if remoteVTs > localVTs and senderVFront and senderVFront ~= "" then
-            -- Memes preuves que VF (capitale a +/- 5 s, pas une capitale gardee, espacement
-            -- de 6 h, treve pas deja terminee) : en 1.7 la carte d'un front gagne reste au
-            -- vainqueur, la seule carte ne prouve plus une treve en cours.
-            self:OnReceiveVictoryFaction(math.floor(remoteVTs) .. ":" .. senderVF .. ":" .. senderVFront)
-        end
-    end
-
     -- 2.12.1: a group mate of the other faction asking everybody: a whole map addressed to him would
     -- fill the group's one message a second. He asks one of us for the fronts that differ (Relay AskEnemyMate).
     if enemyMateAsksAll then return end
@@ -7007,7 +6977,7 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     else
         respondChance = 0.95
     end
-    -- En event massif sur canal : reponse courte garantie (ZA + DM + treve) meme si la file complete est refusee.
+    -- En event massif sur canal : reponse courte garantie (ZA) meme si la file complete est refusee.
     -- Un SR diffuse par le relais beta atteint TOUT le reseau (pas un seul canal). A 95 %,
     -- chaque pair renvoyait un snapshot ZA complet au demandeur : pour un joueur de la
     -- faction adverse, ces reponses traversaient toutes le meme pont Battle.net, saturaient
@@ -7080,8 +7050,6 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     -- tous la garde et construisent/envoient des files concurrentes.
     syncResponseGeneration = syncResponseGeneration + 1
     local responseGeneration = syncResponseGeneration
-    self._srEnemyFriend = enemyFriendKey
-        and { generation = responseGeneration, key = enemyFriendKey } or nil
     local responseTickerStarted = false
     syncResponseInFlight = true
     -- Filet de deverrouillage : une erreur Lua imprÃ©vue dans le constructeur ne doit jamais
@@ -7118,6 +7086,9 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
             preparationDeadline = 0,
             finished = false,
         }
+        -- The steps the requester lacks go first: also when no map page goes, and while our own login
+        -- map is awaited (our registers come from the save, not from a map).
+        self:AppendVictoriesToSrQueue(queue, saidEK, saidK)
         local srZones = CollectSrResponseZones()
 
         -- Zones compactes (ZA) : snapshot atomique, toutes les pages portent le meme identifiant.
@@ -7126,10 +7097,9 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
         -- 2.0.3: an answer to the requester alone leaves the map pages out when its own
         -- last presence says it holds this very map (Relay:PeerHoldsOurMap): the blind
         -- periodic catch-up asked a whole map of a neighbour every 2.5-3 min, most of the
-        -- time an identical one. Everything else below (sieges, keeps and outposts, the
-        -- victory journal) still goes; those are not in the digest. Only for a targeted
-        -- request of the session that said that presence: a broadcast request is the
-        -- login, reload or instance-exit "anyone, a map" whose gate only a whole map
+        -- time an identical one. Everything else below (sieges, keeps and outposts) still goes;
+        -- those are not in the digest. Only for a targeted request of the session that said that
+        -- presence: a broadcast request is the login, reload or instance-exit "anyone, a map" whose gate only a whole map
         -- closes, and a request of another session comes after a /reload.
         local mapAlreadyHeld = not quarantinedMapOnly and not viaBetaBroadcast and requestSession
             and (whisperTarget or bnetTarget) and Overlord.Relay and Overlord.Relay.PeerHoldsOurMap
@@ -7161,60 +7131,16 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
                 table.insert(queue, { type = "ZA", data = zaPage })
             end
         end
+        -- The city leaders slain lately, when he does not hold the same deaths and guilds as we do.
+        local bosses = Overlord.CityBosses
+        if bosses and not quarantinedMapOnly and saidFalls ~= bosses:RecentMark() then bosses:Append(queue) end
 
         if not quarantinedMapOnly then
         -- La carte ZA est deja dans queue. Tout ce qui suit est du rattrapage
-        -- secondaire (TV, ZS, classement, ressources, domination...). Une erreur
+        -- secondaire (ZS, classement, ressources...). Une erreur
         -- dans un de ces modules ne doit JAMAIS annuler la reponse territoriale
         -- communautaire ni laisser syncResponseInFlight verrouille 120 secondes.
         pcall(function()
-        -- Rejouer la preuve terminale apres ZA tant que la treve court. Le receveur
-        -- valide donc d'abord la carte complete, puis TV peut restaurer la capitale,
-        -- la treve et l'annonce ratees pendant une instance. La dedup timestamp du
-        -- handler empeche tout re-pop lors des SR suivantes ou apres /reload.
-        -- 2.0.2: only while its truce runs by the clock. The record stays until this
-        -- client's next 30 s tick ends the truce: an answer built in between replayed a
-        -- victory whose truce was over, and a late client showed it as a new one.
-        -- A victory without truce (Zones.TRUCELESS_FROM) is replayed for the 15 min a
-        -- truce used to last: a client that missed the live announcement (a faction whose
-        -- Battle.net bridge was away, a battleground) believes it on its own map proof.
-        -- Its record is filed at the first 30 s tick, so it then comes from the filed
-        -- moment and the fallen capital's kept stamp (Zones GetFiledTrucelessVictory).
-        local function truceSecondsOf(victoryTs)
-            return Overlord.Zones and Overlord.Zones.GetVictoryCooldownSeconds
-                and tonumber(Overlord.Zones:GetVictoryCooldownSeconds(victoryTs)) or 900
-        end
-        local TRUCELESS_REPLAY_SECONDS = 900
-        local function replaySecondsOf(victoryTs)
-            local truce = truceSecondsOf(victoryTs)
-            return truce > 0 and truce or TRUCELESS_REPLAY_SECONDS
-        end
-        local replayNow = (Overlord.ServerNow and Overlord.ServerNow()) or time()
-        local replayedFronts = {}
-        if OverlordDB and OverlordDB.frontVictories then
-            for frontId, victory in pairs(OverlordDB.frontVictories) do
-                local replayTs = tonumber(victory.timestamp) or 0
-                local tvPayload = replayNow - replayTs < replaySecondsOf(replayTs)
-                    and self:BuildTotalVictoryReplayPayload(frontId, victory) or nil
-                if tvPayload then
-                    replayedFronts[frontId] = true
-                    table.insert(queue, { type = "TV", data = tvPayload })
-                end
-            end
-        end
-        if OverlordDB and type(OverlordDB.frontTruceResetEpoch) == "table"
-            and Overlord.Zones and Overlord.Zones.GetFiledTrucelessVictory then
-            for frontId in pairs(OverlordDB.frontTruceResetEpoch) do
-                local vts, winner = nil, nil
-                if not replayedFronts[frontId] then vts, winner = Overlord.Zones:GetFiledTrucelessVictory(frontId) end
-                if vts and replayNow >= vts and replayNow - vts < TRUCELESS_REPLAY_SECONDS then
-                    local tvPayload = self:BuildTotalVictoryReplayPayload(frontId, { faction = winner, timestamp = vts })
-                    if tvPayload then
-                        table.insert(queue, { type = "TV", data = tvPayload })
-                    end
-                end
-            end
-        end
         -- 2.3.0: a map answer to the requester alone (login, /reload, instance exit, a neighbour
         -- with another map; not one that holds ours) carries the fresh fight brackets too, never FA.
         -- They went only in full answers, which no automatic request asks: a reloaded client saw an
@@ -7324,39 +7250,6 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
                     end)
             if accepted ~= true then responseState.preparingLadder = false end
         end
-        -- Treve post-victoire par front : les late joiners doivent recevoir chaque front en jeu
-        if OverlordDB and OverlordDB.frontVictories then
-            for frontId, victory in pairs(OverlordDB.frontVictories) do
-                local vts = tonumber(victory.timestamp) or 0
-                local vf = victory.faction
-                local vfCode = (vf == "Alliance") and "A" or (vf == "Horde") and "H" or ""
-                if vts > 0 and vfCode ~= "" and not IsStaleCampaignTimestamp(vts)
-                    and replayNow - vts < truceSecondsOf(vts) then
-                    table.insert(queue, { type = "VT", data = tostring(vts) .. ":" .. frontId })
-                    table.insert(queue, { type = "VF", data = vts .. ":" .. vfCode .. ":" .. frontId })
-                end
-            end
-        end
-        -- 2.0.2: no truce-end row (FR) any more. An answer carried one per front that had
-        -- a truce since the weekly reset (all seven on a reset evening), sent with the
-        -- priority of a capture end. The map above already carries the conquest as the
-        -- truce end left it (every point at the epoch, the fallen capital one second
-        -- later): a late client reads it there, with or without the row.
-
-        -- Barre de domination v2 (plus de DX) : la barre = victoires de front.
-        -- Le journal VB est rejoue ici pour que les late joiners / reloads convergent.
-        if self.AppendVictoryBonusToSrQueue and not bnetTarget then
-            self:AppendVictoryBonusToSrQueue(
-                queue, minimalResponseOnly, directSR)
-        end
-        local enemyFriend = self._srEnemyFriend
-        if enemyFriend and enemyFriend.generation == responseGeneration
-            and self.AppendOwnFactionVictoriesForEnemyFriend then
-            -- A full direct response already replays the whole journal.
-            self:AppendOwnFactionVictoriesForEnemyFriend(queue, enemyFriend.key,
-                directSR and not minimalResponseOnly)
-        end
-
         -- Stocks de mines (MS) : utile aux late joiners qui voient 100/100 partout sinon.
         if not minimalResponseOnly then
         local res = Overlord.Ressources
@@ -8528,11 +8421,33 @@ local function StateTellsTake(waveId, ts)
     local began = lease and lease.WaveBeganAt and lease:WaveBeganAt(waveId)
     return began == nil or (tonumber(ts) or 0) >= began
 end
+
+-- A state the map is not for (see OnReceiveCapture, closed): nothing is shown, nothing changes hands.
+-- The hold of its capturer still proves his capture, which still counts.
+function Overlord.Sync:CreditClosedFrontState(status, zoneId, owner, ts, holdTime, capturerName, waveId,
+    originGuid, requirement, sender)
+    if status == "in_progress" then
+        if sender and not self:AntiSpoofCheck(sender, zoneId, capturerName) then
+            self:RecordCaptureCreditProgressEvidence(sender, capturerName, zoneId, owner, holdTime)
+        end
+        return
+    end
+    self:NoteEnemyCaptureFinal(owner, "ZS", "closedFront")
+    local claimKey = self:BuildCaptureFinalClaimKey(zoneId, owner == "Alliance" and "A" or "H", ts,
+        capturerName, waveId, originGuid, requirement)
+    if not claimKey or not self:CaptureContributorMatchesSender(capturerName, sender) then return end
+    self:CreditDirectCaptureFromFinalState(claimKey, capturerName, sender)
+    if not self:AdmitCaptureFinalRate(capturerName, zoneId, ts, sender) or not StateTellsTake(waveId, ts) then return end
+    Overlord.Zones:SetPointHolder(zoneId, owner, ts, nil, capturerName, nil, true)
+    Overlord.Leaderboard:NoteKnownTake(zoneId, ts)
+end
+
 function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
     if not payload then return end
-    -- 2.0.8: the sender's front mark goes last, after any optional field below.
-    local frontMark
-    payload, frontMark = self:TakeFrontMark(payload)
+    -- 2.0.8: the sender's front mark goes last, after any optional field below, with the last step of
+    -- the front line he knows (heard first: see OnReceiveCapture).
+    local frontMark, token
+    payload, frontMark, token = self:TakeFrontMark(payload)
     local syncGateWasPending = Overlord.IsCaptureSyncPending and Overlord:IsCaptureSyncPending()
 
     -- (The four statuses are tested below without a table: none is built for every ZS received.)
@@ -8550,6 +8465,7 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
         zsCapturerName, zsCapturerShardStr, zsWaveId, zsOriginGuid,
         zsFinalRequirement, zsNetworkWitness, zsNetworkRouteId,
         zsRelayedDisplayHold, zsRelayedDisplayAt = strsplit(":", payload)
+    self:HearFrontToken(zoneId, frontMark, token, ownerCode == "A" and "Alliance" or ownerCode == "H" and "Horde" or nil)
     -- Un W honnete est toujours un addon whisper cible. Ignorer le marqueur sur
     -- PARTY/RAID/CHANNEL/BNet empeche un diffuseur de designer tous les receveurs
     -- et garantit la borne stricte de trois temoins engages.
@@ -8595,7 +8511,8 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
     if status == "captured" or status == "in_progress" then
         if self:DayRefusesFact(zoneId, rawStateTs, ts, status == "captured" and owner or nil)
             or (status == "in_progress" and self:IsPointClosedToday(zoneId)) then
-            if status == "captured" then self:NoteEnemyCaptureFinal(owner, "ZS", "closedDay") end
+            self:CreditClosedFrontState(status, zoneId, owner, ts, holdTime, zsCapturerName, zsWaveId,
+                zsOriginGuid, zsFinalRequirement, sender)
             return
         end
     end
@@ -8735,7 +8652,7 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
         if not captureFinalClaimKey and not directRevertVerified then
             -- Un available sans owner est destructeur. Il ne converge directement
             -- que comme fin a zero, fraiche, du bail ouvert par ce meme sender ;
-            -- les resets et snapshots neutres passent par FR/ZA avec tombstone.
+            -- les resets et snapshots neutres passent par ZA avec tombstone.
             return
         end
         if terminalVerified and captureFinalClaimKey and originDirect
@@ -8801,9 +8718,6 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
             Overlord.Zones:SetPointHolder(zoneId, owner, ts, nil, zsCapturerName, nil, true)
             if Overlord.Leaderboard.NoteKnownTake then Overlord.Leaderboard:NoteKnownTake(zoneId, ts) end
         end
-        -- Une fin ZS canonique peut etre la derniere zone de n'importe quel camp.
-        -- Le check est idempotent et ne doit pas dependre d'un ancien overlay visuel.
-        self:CheckTotalVictoryFromSync()
         return true
     end
 
@@ -9073,7 +8987,6 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
         priv.enemyAlertLast[zone.id] = nil
         priv.enemyAlertSkipUntil[zone.id] = nil
         priv.enemyAlertEmitted[zone.id] = nil
-        self:CheckTotalVictoryFromSync()
         ClearZsRelayAfterZsApply(zone, zone.status, zone.owner)
         return
     end
@@ -9127,7 +9040,6 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
                 priv.enemyAlertLast[zone.id] = nil
                 priv.enemyAlertSkipUntil[zone.id] = nil
                 priv.enemyAlertEmitted[zone.id] = nil
-                self:CheckTotalVictoryFromSync()
             elseif owner == enemyFaction
                 and ShouldAlertEnemyZoneCapture(oldStatusForLate, oldOwnerForLate, oldPreviousOwnerForLate, owner, zone) then
                 PrintCaptureChatOnce(zone, owner, EffectiveCapturerNameForAlert(zone, zsCapturerName), ts)
@@ -9363,10 +9275,6 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
             zone.holdStartTime = nil
             zone._syncGateRemoteProgress = nil
             zone._syncGateRemoteProgressUntil = nil
-            -- Check victoire totale (la derniere zone capturee par notre faction via ZS)
-            if owner == Overlord.PlayerFaction then
-                self:CheckTotalVictoryFromSync()
-            end
         elseif status == "in_progress" then
             local syncGateRemoteProgress = owner == Overlord.PlayerFaction
                 and (syncGateWasPending
@@ -9565,7 +9473,6 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
                 priv.enemyAlertLast[zone.id] = nil
                 priv.enemyAlertSkipUntil[zone.id] = nil
                 priv.enemyAlertEmitted[zone.id] = nil
-                self:CheckTotalVictoryFromSync()
             elseif owner == enemyFaction
                 and ShouldAlertEnemyZoneCapture(oldStatus, oldOwner, oldPreviousOwner, owner, zone) then
                 PrintCaptureChatOnce(zone, owner, EffectiveCapturerNameForAlert(zone, zsCapturerName), ts)
@@ -9904,6 +9811,12 @@ function Overlord.Sync:OnReceiveZoneAll(
             self:NoteMapBatch(sender, "complete")
         end
         payload = table.concat(assembledZaSnapshot, ",")
+        -- The sender's steps, heard before the map they explain is judged.
+        local saidEK, saidK, points = payload:match("^=(%w+)%.(%w+),?(.*)$")
+        if saidEK then
+            self:HearRegisters(sender, saidEK, saidK)
+            payload = points
+        end
         if payload == "" then return end
         -- Tous les lots v2 (G/F/P/Q) sont atomiques jusqu'a validation. Q est une
         -- vue globale exacte emise par un client encore en quarantaine login.
@@ -9941,7 +9854,7 @@ function Overlord.Sync:OnReceiveZoneAll(
     local changed = false
     local syncUseful = false
     local touchedInactiveFronts = {}
-    local entries = self:OrderZoneAllEntries({ strsplit(",", payload) })
+    local entries = self:OrderZoneAllEntries({ strsplit(",", self:UnfoldMap(payload)) })
 
     local function ParseZoneAllEntry(entry)
         local zoneId, ownerCode, ts, ct = strsplit(":", entry)
@@ -10021,8 +9934,8 @@ function Overlord.Sync:OnReceiveZoneAll(
             and not CanNeutralZaReplaceCanonicalCapture(zoneId, stateZoneForVote, ts) then
             staleSkipMask[entryIndex] = true
         end
-        -- One front per day: a point held since a day its front was closed is left out, the rest
-        -- of the map is taken.
+        -- The moving front: a capture that does not count any more (or not yet, here) is left out, the
+        -- rest of the map is taken.
         local fronts = Overlord.Fronts
         local closedEntry = validEntry and owner and fronts and fronts.IsEntryOpen
             and not (fronts:IsEntryOpen(zoneId, owner, writtenCt) and fronts:IsEntryOpen(zoneId, owner, ct))
@@ -10881,12 +10794,6 @@ function Overlord.Sync:OnReceiveZoneAll(
             end
         end)
     end
-    -- Un ZA de rattrapage peut etre le premier paquet qui aligne toute la carte
-    -- apres la perte d'un C / ZS captured / TV. Dans ce cas, il doit aussi poser la treve.
-    if (changed or syncUseful)
-        and not loginPairRepairMode and not runtimeGlobalRepairMode then
-        self:CheckTotalVictoryFromSync()
-    end
     return snapshotComplete and snapshotConsensusComplete
         and (changed or syncUseful)
 end
@@ -11154,8 +11061,8 @@ function Overlord.Sync:OnReceiveLeaderboardCaptures(payload, sender, channel)
             and self:IsExpectedPagedLeaderboardDelivery("LC", playerName, sender, channel)) == true
         or self:HasExpectedFullLeaderboardResponse(sender, channel)
     if not lcSolicited then return end
-    -- One front per day: the total of a version that opens every front counts captures ours do
-    -- not. Consumed, never stored (that version is not asked for it either, see the pages).
+    -- The total of a version with other rules for the fronts counts captures ours do not.
+    -- Consumed, never stored (that version is not asked for it either, see the pages).
     local relayOfTotals = Overlord.Relay
     if relayOfTotals and relayOfTotals.PeerLayoutDiffers and relayOfTotals:PeerLayoutDiffers(sender) then return true end
     if not self:AuthorizeLeaderboardSubject("LC", playerName, sender, channel) then return end
@@ -11619,7 +11526,7 @@ function Overlord.Sync:BroadcastCaptureBarrier(
     return true
 end
 
-Overlord.Sync.CAPTURE_GUILD_BYTES = 130
+Overlord.Sync.CAPTURE_GUILD_BYTES = 139
 function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     -- Capture locale terminee : message final critique, ne jamais le dropper via WaitingForSync.
     -- CanStartLocalCapture bloque deja le demarrage pendant la gate initiale.
@@ -11654,6 +11561,18 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     local tail = ":" .. faction .. ":" .. ts
         .. ":" .. tostring(waveId or "") .. ":" .. tostring(originGuid or "")
         .. ":" .. tostring(finalRequirement)
+    -- The enemy capital: this capture is the last step of the line (Campaign Win, just before), and the
+    -- front empties right after. Its repeats then follow the register, not the point: the same text,
+    -- as long as the step is still that one.
+    local front = select(2, Overlord.Fronts:GetZone(zoneId))
+    local campaign = Overlord.Campaign
+    local continent = campaign and zone and zone.isCapital and front and campaign:ContinentOf(front.id)
+    local step = continent and campaign:Get(continent)
+    local stepKey = step and step.ts == ts and campaign._CODES[math.floor(step.o / 2) + 1] == front.id
+        and self:CampaignStepKey(continent) or nil
+    local function stepStands()
+        return not Overlord.InstanceSuspended and Overlord.Sync:CampaignStepKey(continent) == stepKey
+    end
     -- 2.0.8: always with our front mark (an unmarked C is ignored everywhere).
     -- Secours ultra-rare : noms tres longs + royaume, sans la classe.
     -- 2.12.0: then the capturer's guild (Zones SetPointHolder), the first to go when it is too long:
@@ -11698,7 +11617,9 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     local function retryCaptureToRelay()
         -- Reprise legere : une seconde diffusion relais (dedupliquee 10 s chez les
         -- receveurs) couvre une copie perdue sans refaire le fan-out direct.
-        if not Overlord:MayRepeatFinalCapture() then return end
+        if stepKey then
+            if not stepStands() then return end
+        elseif not Overlord:MayRepeatFinalCapture() then return end
         self:BroadcastToRelay("C", payload)
     end
 
@@ -11709,6 +11630,12 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     end
 
     local function retryFinalCaptureState()
+        if stepKey then
+            if not stepStands() then return end
+            self:SendToGroup("C", payload)
+            self:SendToChannel("C", payload, true)
+            return
+        end
         local z = Overlord.Zones and Overlord.Zones:GetZone(zoneId)
         if not z or z.owner ~= faction then return end
         if not Overlord.Zones:IsNetworkConfirmedCapture(z) then return end
@@ -11750,6 +11677,10 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
         -- deja l'ecartent sans bruit. Sautee si on a deja enchaine une autre capture :
         -- sur un relais sature, ce terminal pourrait evincer notre ZS de debut de siege.
         C_Timer.After(20, function()
+            if stepKey then
+                if stepStands() then self:BroadcastToRelay("C", payload) end
+                return
+            end
             if Overlord.InstanceSuspended or not Overlord.Sync or not Overlord:MayRepeatFinalCapture() then return end
             local z = Overlord.Zones and Overlord.Zones:GetZone(zoneId)
             if not z or z.owner ~= faction or z.status == "in_progress" then return end
@@ -11763,7 +11694,7 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
             -- globale, chaque client voit les memes inondations).
             if not z.isCapital then
                 -- File relais "chaude" = urgent + bulk : les files de rattrapage et d'etat
-                -- (pages SR, VB) gonflent le total sans que le relais sature.
+                -- (pages SR) gonflent le total sans que le relais sature.
                 local net = Overlord.Relay
                 local queue = net and net.GetQueueSummary and net:GetQueueSummary()
                 if not queue then return end
@@ -11783,664 +11714,167 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     end
 end
 
--- priv.totalVictoryAnnounced : table priv (debut de fichier)
+-- ==================== Victories (TV) ====================
+-- The front line (Campaign.lua) is the only result of a front; a TV carries it to who lacks it, with
+-- the mark of the front it won (WithFrontMark): another version drops it. Nobody has to prove it by
+-- his map: taken, a capital moved the line, and no map shows it fallen.
+--   <E|K><full register>:<Alliance kills>:<Horde kills>   the last step of a continent
+-- The leader of a besieged city slain is such a step, with the mark of the front at its gates (by which
+-- guilds: CityBosses). The news is told by the turn (Core SayCampaignNews), never from here.
 
--- Check de victoire totale apres reception d'une capture/ZS par sync.
--- Appele depuis OnReceiveCapture et OnReceiveZoneState quand une zone passe en "captured".
--- Condition requise : la capitale ennemie doit etre capturee par notre faction (ou la notre
--- par l'ennemi pour la victoire adverse). GetCapturedCount() >= total seul est insuffisant :
--- les SavedVariables d'une session precedente peuvent corrompre le comptage.
-function Overlord.Sync:CheckTotalVictoryFromSync()
-    -- TV-1 : ne jamais afficher l'ecran hors front (sync passive en ville, donjon, etc.)
-    if not Overlord.InActiveFront then return end
+-- Our last step of a continent as text, whatever we know of its story; nil: none.
+function Overlord.Sync:CampaignStepKey(c)
+    local campaign = Overlord.Campaign
+    local step = campaign and c and campaign:Get(c)
+    return step and campaign:Encode(step):sub(1, 8) or nil
+end
 
-    local pf = Overlord.PlayerFaction
-    local ef = Overlord.Zones:GetEnemyFaction()
-    local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-    local frontId = front and front.id
-    if not frontId or priv.totalVictoryAnnounced[frontId] then return end
-    -- Conquete persistante (1.7) : la carte d'un front gagne reste au vainqueur, capitale
-    -- tombee comprise. Une victoire deja terminee (ou purgee) ne se re-annonce jamais, une
-    -- capitale gardee (re-horodatee a la fin de treve) n'est jamais une prise fraiche, et
-    -- une autre victoire sur ce front ne compte que 6 h apres la precedente (regle b).
-    -- (Lu seulement quand la carte montre une victoire : appel par paquet C/ZS.)
-    local releasedEpoch = OverlordDB and OverlordDB.frontTruceResetEpoch
-        and tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0
+function Overlord.Sync:BuildVictoryPayload(c)
+    local campaign = Overlord.Campaign
+    local step = campaign and campaign:Get(c)
+    if not step then return nil end
+    local frontId, winner = campaign:Told(c, step)
+    local stats = OverlordDB.lastCampaignStats
+    local known = type(stats) == "table" and stats.frontId == frontId and stats.victoryTs == step.ts
+    local front = Overlord.Fronts:GetFront(frontId)
+    local text = c:sub(1, 1) .. campaign:Full(c) .. ":" .. (known and stats.allyKills or 0) .. ":" .. (known and stats.enemyKills or 0)
+    -- Who took the capital, when we know: that front empties at once, so no map tells it any more.
+    local capitalId = winner == "Horde" and front.allianceCapitalId or front.hordeCapitalId
+    local holders = OverlordDB.pointHolders
+    local row = type(holders) == "table" and holders[capitalId]
+    return type(row) == "table" and row.name and row.at == step.ts and row.owner == winner
+        and self:WithFrontMark(capitalId, text .. ":" .. row.name) or self:WithFrontMark(capitalId, text)
+end
 
-    -- Protection : ne pas ecraser une treve active (evite que la reprise de base par le perdant
-    -- annule la treve de 15 min en cours). On ne met a jour que si pas de treve OU si c'est une
-    -- nouvelle victoire de la meme faction (refresh du timer).
-    local currentTruce, _, currentWinner = Overlord.Zones:IsOnVictoryCooldown(frontId)
-    local function GetVictoryCaptureTimestamp(winningFaction)
-        local capId = Overlord.Fronts and Overlord.Fronts:GetEnemyCapitalId(winningFaction, frontId)
-        local cap = capId and Overlord.Zones:GetZone(capId)
-        local ts = tonumber(cap and cap.capturedTime) or 0
-        return (ts > 0) and ts or (Overlord.ServerNow and Overlord.ServerNow() or time()), cap
-    end
-    local function VictoryCounts(victoryTs, capital, faction)
-        if Overlord.Zones.IsKeptCapitalAfterTruce and Overlord.Zones:IsKeptCapitalAfterTruce(frontId, capital) then
-            return false
-        end
-        if Overlord.Zones.IsFrontVictoryAllowed
-            and not select(1, Overlord.Zones:IsFrontVictoryAllowed(frontId, victoryTs)) then
-            return false
-        end
-        -- La carte seule ne prouve pas une victoire : une reprise trop tot (moins de 6 h
-        -- apres la precedente, que ce client peut ignorer) a la meme carte. Il faut l'annonce
-        -- du capteur (TV en attente de cette preuve, meme heure et meme camp) ou le journal.
-        -- Une TV perdue revient par les reponses SR pendant la treve (TV, VT/VF rejoues).
-        local pending = priv.pendingTotalVictory and priv.pendingTotalVictory[frontId]
-        if pending and math.abs((tonumber(pending.ts) or 0) - victoryTs) <= 5
-            and tostring(pending.payload or ""):match("^([^:]+)") == faction then
-            return true
-        end
-        return Overlord.GetDominationVictoryEventNear
-            and Overlord:GetDominationVictoryEventNear(frontId, faction, victoryTs) ~= nil or false
-    end
-
-    -- 2.0.2: the moment of the victory its capturer announced for this faction, if that
-    -- announcement still waits for its proof here and names the moment the capital
-    -- fell on our map (see CountZonesNotOwnedByOnFront).
-    local function AnnouncedAt(faction)
-        local pending = priv.pendingTotalVictory and priv.pendingTotalVictory[frontId]
-        local at = pending and tostring(pending.payload or ""):match("^([^:]+)") == faction
-            and tonumber(pending.ts) or nil
-        if not at then return nil end
-        local capitalId = Overlord.Fronts:GetEnemyCapitalId(faction, frontId)
-        local capital = capitalId and select(1, Overlord.Fronts:GetZone(capitalId, frontId))
-        local stamp = math.floor(tonumber(capital and capital.capturedTime) or 0)
-        if stamp <= 0 or math.abs(at - stamp) > 5 then return nil end
-        return at
-    end
-
-    -- 2.0.2 victory news: the waiting announcement the map now proves came from a friend
-    -- of the other faction (see SayVictoryNews).
-    -- 2.0.2, no truce: the fallen capital carries the victory's kept stamp (V + 1, see
-    -- ForceSyncFrontToWinner); a waiting announcement gives the victory's own moment, the
-    -- one the TV path files. Otherwise each late learner would repaint one second later.
-    local function TrucelessMoment(faction, victoryTs)
-        local announced = AnnouncedAt(faction)
-        if announced and Overlord.Zones.GetVictoryCooldownSeconds
-            and Overlord.Zones:GetVictoryCooldownSeconds(announced) == 0 then return announced end
-        -- 2.3.0: no announcement waits and the journal proves the victory (VictoryCounts):
-        -- its moment, when the capital carries the kept stamp (at most 5 s later). The stamp
-        -- itself made each such late learner repaint the front one second later, and every
-        -- map answer then carried those dates on (a full map pull for each neighbour).
-        local ev = Overlord.GetDominationVictoryEventNear
-            and Overlord:GetDominationVictoryEventNear(frontId, faction, victoryTs)
-        local at = type(ev) == "table" and ev.faction == faction and math.floor(tonumber(ev.victoryTs) or 0) or 0
-        if at > 0 and at <= victoryTs and victoryTs - at <= 5 and Overlord.Zones.GetVictoryCooldownSeconds
-            and Overlord.Zones:GetVictoryCooldownSeconds(at) == 0 then return at end
-        return victoryTs
-    end
-
-    local function SayWaitingNews(faction, victoryTs)
-        local waiting = priv.pendingTotalVictory and priv.pendingTotalVictory[frontId]
-        if not (waiting and waiting.news) or math.abs((tonumber(waiting.ts) or 0) - victoryTs) > 5 then return end
-        local who, _, allyK, enemyK = strsplit(":", tostring(waiting.payload or ""))
-        if who == faction then self:SayVictoryNews(frontId, faction, victoryTs, allyK, enemyK) end
-    end
-
-    -- Victoire de notre faction : capitale ennemie capturee (owner + capturedTime via LocalStateSupportsVictoryTruce).
-    if Overlord.Zones and Overlord.Zones.LocalStateSupportsVictoryTruce
-        and Overlord.Zones:LocalStateSupportsVictoryTruce(frontId, pf, AnnouncedAt(pf)) then
-        -- Capitale seule en sync sans TV : ne pas figer le front si le reste de la carte est encore mixte.
-        if Overlord.Zones and Overlord.Zones.CountZonesNotOwnedByOnFront
-            and Overlord.Zones:CountZonesNotOwnedByOnFront(frontId, pf, AnnouncedAt(pf)) > 0 then
-            return
-        end
-        local victoryTs, capital = GetVictoryCaptureTimestamp(pf)
-        victoryTs = TrucelessMoment(pf, victoryTs)
-        if releasedEpoch > 0 and victoryTs <= releasedEpoch + 5 then return end
-        if not VictoryCounts(victoryTs, capital, pf) then return end
-        SayWaitingNews(pf, victoryTs)
-        if OverlordDB and (not currentTruce or currentWinner == pf) then
-            Overlord.Zones:SetVictoryCooldown(frontId, pf, victoryTs)
-            if Overlord.TryGrantVictoryDominationBonus then
-                Overlord:TryGrantVictoryDominationBonus(frontId, pf, victoryTs, false)
-            end
-            MarkPostVictorySyncGuard(frontId)
-        end
-        if Overlord.InstanceSuspended then return end
-        local factionUpper = (pf == "Horde") and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-        if Overlord.ZoneControl and Overlord.ZoneControl.WriteLastCampaignStatsFromCurrentZones then
-            Overlord.ZoneControl:WriteLastCampaignStatsFromCurrentZones(factionUpper)
-        end
-        if Overlord.Zones and Overlord.Zones.ForceSyncFrontToWinner then
-            Overlord.Zones:ForceSyncFrontToWinner(frontId, pf, victoryTs, true)
-        end
-        if Overlord.UI then
-            Overlord.UI:ShowVictoryScreen(factionUpper)
-        end
-        priv.totalVictoryAnnounced[frontId] = true
-        priv.totalVictoryDeliveredAt[frontId] = victoryTs
-        return
-    end
-
-    -- Victoire ennemie : notre capitale est capturee par l'ennemi
-    -- (cas ou le TV broadcast n'est pas arrive mais les ZS ont converge)
-    if Overlord.Zones and Overlord.Zones.LocalStateSupportsVictoryTruce
-        and Overlord.Zones:LocalStateSupportsVictoryTruce(frontId, ef, AnnouncedAt(ef)) then
-        if Overlord.Zones and Overlord.Zones.CountZonesNotOwnedByOnFront
-            and Overlord.Zones:CountZonesNotOwnedByOnFront(frontId, ef, AnnouncedAt(ef)) > 0 then
-            return
-        end
-        local victoryTs, capital = GetVictoryCaptureTimestamp(ef)
-        victoryTs = TrucelessMoment(ef, victoryTs)
-        if releasedEpoch > 0 and victoryTs <= releasedEpoch + 5 then return end
-        if not VictoryCounts(victoryTs, capital, ef) then return end
-        SayWaitingNews(ef, victoryTs)
-        if OverlordDB and (not currentTruce or currentWinner == ef) then
-            Overlord.Zones:SetVictoryCooldown(frontId, ef, victoryTs)
-            if Overlord.TryGrantVictoryDominationBonus then
-                Overlord:TryGrantVictoryDominationBonus(frontId, ef, victoryTs, false)
-            end
-            MarkPostVictorySyncGuard(frontId)
-        end
-        if not Overlord.InstanceSuspended then
-            local factionName = (ef == "Horde") and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-            -- Meme ecran de fin que le broadcast TV.
-            if Overlord.ZoneControl and Overlord.ZoneControl.WriteLastCampaignStatsFromCurrentZones then
-                Overlord.ZoneControl:WriteLastCampaignStatsFromCurrentZones(factionName)
-            end
-            if Overlord.Zones and Overlord.Zones.ForceSyncFrontToWinner then
-                Overlord.Zones:ForceSyncFrontToWinner(frontId, ef, victoryTs, true)
-            end
-            Overlord:PrintNotification("|cFFFF4444[Overlord]|r "
-                .. Overlord.Sync:FormatTotalVictoryMessage(factionName, frontId))
-            if Overlord.UI then
-                Overlord.UI:ShowVictoryScreen(factionName)
-            end
-            priv.totalVictoryAnnounced[frontId] = true
-            priv.totalVictoryDeliveredAt[frontId] = victoryTs
-        end
+-- To the requester, before anything else: the steps he lacks, by what his request said.
+function Overlord.Sync:AppendVictoriesToSrQueue(queue, saidEK, saidK)
+    local campaign = Overlord.Campaign
+    if not campaign then return end
+    local news = { EK = campaign:HasNewsFor("EK", saidEK), K = campaign:HasNewsFor("K", saidK) }
+    for _, c in ipairs(campaign.CONTINENTS) do
+        local payload = news[c] and self:BuildVictoryPayload(c)
+        if payload then queue[#queue + 1] = { type = "TV", data = payload } end
     end
 end
 
--- One front per day: a victory dated on a day its front was closed.
-function Overlord.Sync:DayRefusesVictory(frontId, rawTs, ts)
-    local fronts = Overlord.Fronts
-    return fronts ~= nil and fronts.IsRemoteFactOpen ~= nil and not fronts:IsRemoteFactOpen(frontId, rawTs, ts)
+local function SendVictory(payload)
+    local sync = Overlord.Sync
+    sync:SendToGroup("TV", payload)
+    sync:SendToChannel("TV", payload, true)
+    sync:SendToBNetFriends("TV", payload)
+    sync:BroadcastToRelay("TV", payload)
 end
 
--- Reception du timestamp de treve via sync regulier (pas le broadcast TV initial).
--- Propage la treve aux joueurs qui n'etaient pas en ligne au moment de la victoire.
-function Overlord.Sync:OnReceiveVictoryTimestamp(payload)
-    local tsStr, frontId = strsplit(":", payload or "", 2)
-    local ts = NormalizeRemoteTimestamp(tsStr) or 0
-    if ts <= 0 or not OverlordDB or IsStaleCampaignTimestamp(ts) then return end
-
-    if frontId and frontId ~= "" then
-        if self:DayRefusesVictory(frontId, tsStr, ts) then return end
-        OverlordDB.frontVictories = OverlordDB.frontVictories or {}
-        local fv = OverlordDB.frontVictories[frontId]
-        local frontTs = (fv and tonumber(fv.timestamp)) or 0
-        -- La meme victoire (a 5 s pres) garde son heure : un VT ne la pousse pas en avant
-        -- (sinon la treve s'allonge et la fenetre des tampons de treve glisse).
-        if ts > frontTs + 5 then
-            local fac = fv and fv.faction
-            if fac and Overlord.Zones and Overlord.Zones.SetVictoryCooldown
-                and self:RemoteVictoryProven(frontId, fac, ts) then
-                Overlord.Zones:SetVictoryCooldown(frontId, fac, ts)
-            end
-        end
-        return
-    end
-
-    -- Legacy sans front : impossible a attribuer de facon sure avec plusieurs fronts.
-    return
+-- Our own win, right after the capture (ZoneControl OnTotalVictory).
+function Overlord.Sync:BroadcastTotalVictory(frontId, step)
+    local campaign, stats = Overlord.Campaign, OverlordDB.lastCampaignStats
+    local c = campaign and step and campaign:ContinentOf(frontId)
+    if not c then return end
+    if type(stats) == "table" and stats.frontId == frontId and campaign:Get(c) == step then stats.victoryTs = step.ts end
+    self:BroadcastStep(c, step)
 end
 
--- Preuve locale d'une victoire annoncee par un pair (VF, VT, en-tete SR) : la carte montre
--- tout le front au vainqueur et la capitale prise a +/- 5 s, ce n'est pas une capitale
--- gardee apres une fin de treve, la treve de cette victoire n'est pas deja terminee ici
--- et la regle des 6 h l'autorise.
-function Overlord.Sync:RemoteVictoryProven(frontId, faction, ts)
-    if not frontId or not faction or not ts or ts <= 0 or not OverlordDB then return false end
-    local zones = Overlord.Zones
-    if not zones or not zones.LocalStateSupportsVictoryTruce or not Overlord.Fronts then return false end
-    local endedEpoch = OverlordDB.frontTruceResetEpoch
-        and math.floor(tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0) or 0
-    local cooldownSec = zones.GetVictoryCooldownSeconds
-        and math.floor(tonumber(zones:GetVictoryCooldownSeconds(ts)) or 0) or 900
-    if endedEpoch > 0 and ts + cooldownSec <= endedEpoch then return false end
-    if zones.IsFrontVictoryAllowed and not select(1, zones:IsFrontVictoryAllowed(frontId, ts)) then
-        return false
-    end
-    -- Strict here (no point set aside, unlike the announcement's own proof): this path
-    -- records the victory without repainting the front.
-    if not zones:LocalStateSupportsVictoryTruce(frontId, faction) then return false end
-    local capitalId = Overlord.Fronts:GetEnemyCapitalId(faction, frontId)
-    local capital = capitalId and select(1, Overlord.Fronts:GetZone(capitalId, frontId))
-    local proofTs = math.floor(tonumber(capital and capital.capturedTime) or 0)
-    if proofTs <= 0 or math.abs(ts - proofTs) > 5 then return false end
-    if zones.IsKeptCapitalAfterTruce and zones:IsKeptCapitalAfterTruce(frontId, capital) then return false end
-    return true
+-- A step made here, while it is still ours, then once more by the relay: the copies of the first
+-- seconds are lost together when a bridge is full.
+function Overlord.Sync:BroadcastStep(c, step)
+    if not step or Overlord.Campaign:Get(c) ~= step then return end
+    local payload, key = self:BuildVictoryPayload(c), self:CampaignStepKey(c)
+    if not payload then return end
+    SendVictory(payload)
+    C_Timer.After(20, function()
+        if Overlord.InstanceSuspended or Overlord.Sync:CampaignStepKey(c) ~= key then return end
+        Overlord.Sync:BroadcastToRelay("TV", payload)
+    end)
 end
 
--- Propage la faction gagnante avec le timestamp (message VF, apres VT dans la file SR).
--- Les clients sans handler VF ignorent le message ; VT reste numerique pur pour eux.
-function Overlord.Sync:OnReceiveVictoryFaction(payload)
-    if not payload or payload == "" or not OverlordDB then return end
-    local tsStr, code, frontId = strsplit(":", payload, 3)
-    local ts = NormalizeRemoteTimestamp(tsStr) or 0
-    if ts <= 0 or IsStaleCampaignTimestamp(ts) then return end
-    local fac = nil
-    if code == "A" then fac = "Alliance"
-    elseif code == "H" then fac = "Horde" end
-    if not fac then return end
-
-    if not frontId or frontId == "" then
-        local order = Overlord.Fronts and Overlord.Fronts.Order
-        if order and #order == 1 then
-            frontId = order[1]
-        else
-            return
-        end
-    end
-    if self:DayRefusesVictory(frontId, tsStr, ts) then return end
-
-    OverlordDB.frontVictories = OverlordDB.frontVictories or {}
-    local fv = OverlordDB.frontVictories[frontId]
-    local frontTs = (fv and tonumber(fv.timestamp)) or 0
-    if ts < frontTs - 30 then return end
-    -- La meme victoire deja connue (a 5 s pres) garde son heure (voir VT).
-    if frontTs > 0 and math.abs(ts - frontTs) <= 5 then return end
-    if Overlord.Zones and Overlord.Zones.SetVictoryCooldown
-        and self:RemoteVictoryProven(frontId, fac, ts) then
-        local appliedTs = (frontTs > ts) and frontTs or ts
-        Overlord.Zones:SetVictoryCooldown(frontId, fac, appliedTs)
-    end
+-- Did anybody tell us the step we hold?
+function Overlord.Sync:WasStepHeard(c)
+    return priv.stepHeard ~= nil and priv.stepHeard[c] ~= nil and priv.stepHeard[c] == self:CampaignStepKey(c)
 end
 
--- Broadcast de victoire totale a TOUS les joueurs addon (meme hors front)
--- Le payload inclut les totaux ally/enemy kills du snapshot pour que les clients
--- distants puissent afficher les vraies stats de campagne sans avoir de snapshot local.
-function Overlord.Sync:BroadcastTotalVictory(victoryTs, victoryBonusPayload)
-    local faction = Overlord.PlayerFaction or ""
-    local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-    local frontId = front and front.id
-    if frontId then priv.totalVictoryAnnounced[frontId] = true end
-    MarkPostVictorySyncGuard(frontId)
-    local snap = OverlordDB and OverlordDB.lastCampaignStats
-    local allyK  = (snap and snap.allyKills)  or 0
-    local enemyK = (snap and snap.enemyKills) or 0
-    victoryTs = math.floor(tonumber(victoryTs) or (Overlord.ServerNow and Overlord.ServerNow() or time()))
-    if frontId then
-        -- WoW ne reboucle pas notre propre TV. Marquer aussi la livraison locale
-        -- empeche qu'un replay SR du meme timestamp recree popup + annonce.
-        priv.totalVictoryDeliveredAt[frontId] = math.max(
-            tonumber(priv.totalVictoryDeliveredAt[frontId]) or 0, victoryTs)
-    end
-    local payload = faction .. ":" .. victoryTs .. ":" .. allyK .. ":" .. enemyK .. ":" .. self:VictoryFrontField(frontId)
-    self:SendToGroup("TV", payload)
-    self:SendToChannel("TV", payload, true)
-    if victoryBonusPayload and victoryBonusPayload ~= "" then
-        self:SendToGroup("VB", victoryBonusPayload)
-        self:SendToChannel("VB", victoryBonusPayload, true)
-    end
-    self:SendToBNetFriends("TV", payload)
-    do
-        local victoryExtras
-        if victoryBonusPayload and victoryBonusPayload ~= "" then
-            victoryExtras = { { type = "VB", payload = victoryBonusPayload } }
-        end
-        -- Ordre garanti TV puis VB sur le relais : la preuve de victoire existe
-        -- avant l'application du bonus, y compris chez l'autre faction.
-        self:BroadcastToRelay("TV", payload, nil, nil, nil, victoryExtras)
-        if OverlordDB and OverlordDB.frontVictories then
-            for fid, victory in pairs(OverlordDB.frontVictories) do
-                local vts = tonumber(victory.timestamp) or 0
-                local vf = victory.faction
-                local vfCode = (vf == "Alliance") and "A" or (vf == "Horde") and "H" or ""
-                if vts > 0 and vfCode ~= "" and not IsStaleCampaignTimestamp(vts) then
-                    self:BroadcastToRelay("VT", tostring(vts) .. ":" .. fid)
-                    self:BroadcastToRelay("VF", vts .. ":" .. vfCode .. ":" .. fid)
-                end
-            end
-        end
-    end
-end
-
-function Overlord.Sync:BuildTotalVictoryReplayPayload(frontId, victory)
-    if not frontId or frontId == "" or type(victory) ~= "table" then return nil end
-    local faction = victory.faction
-    local victoryTs = math.floor(tonumber(victory.timestamp) or 0)
-    if (faction ~= "Alliance" and faction ~= "Horde") or victoryTs <= 0 then return nil end
-    local now = (Overlord.ServerNow and Overlord.ServerNow() or time())
-    if now - victoryTs > 7200 or victoryTs > now + MAX_CLOCK_SKEW
-        or IsStaleCampaignTimestamp(victoryTs) then return nil end
-    local allyK, enemyK = 0, 0
-    local snap = OverlordDB and OverlordDB.lastCampaignStats
-    if snap and snap.frontId == frontId and snap.faction == faction then
-        allyK = math.max(0, math.floor(tonumber(snap.allyKills) or 0))
-        enemyK = math.max(0, math.floor(tonumber(snap.enemyKills) or 0))
-    end
-    return table.concat({
-        faction, tostring(victoryTs), tostring(allyK), tostring(enemyK), self:VictoryFrontField(frontId),
-    }, ":")
-end
-
--- TV recue sans preuve locale : gardee (une par front, la premiere) et rejouee
--- a 5, 15, 30, 60, 120, 240 puis 540 s cumules. Des que la capture de la capitale est
--- arrivee par C/ZS/ZA, la preuve existe et la TV s'applique ; sinon elle expire.
-local TV_RETRY_DELAYS = { 5, 10, 15, 30, 60, 120, 300 }
-function Overlord.Sync:DeferTotalVictoryUntilEvidence(frontKey, payload, sender, sourceChannel, ts)
-    priv.pendingTotalVictory = priv.pendingTotalVictory or {}
-    local current = priv.pendingTotalVictory[frontKey]
-    -- The first announcement of a victory keeps its slot: a later packet for the
-    -- same moment (other totals in the payload) cannot replace it.
-    if current and (current.payload == payload
-        or math.abs((tonumber(current.ts) or 0) - (tonumber(ts) or 0)) <= 5) then return end
-    local entry = { payload = payload, sender = sender, sourceChannel = sourceChannel, step = 0, ts = ts,
-        news = self.MapNewsSource and self:MapNewsSource(sender) or nil }
-    priv.pendingTotalVictory[frontKey] = entry
-    local function retry()
-        if priv.pendingTotalVictory[frontKey] ~= entry then return end
-        -- (Nothing is applied in an instance: the victory waits for the way out.)
-        if Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then
-            C_Timer.After(30, retry)
-            return
-        end
-        entry.step = entry.step + 1
-        Overlord.Sync:OnReceiveTotalVictory(entry.payload, entry.sender, entry.sourceChannel, true)
-        if priv.pendingTotalVictory[frontKey] ~= entry then return end
-        local delay = TV_RETRY_DELAYS[entry.step + 1]
-        if delay then
-            C_Timer.After(delay, retry)
-        else
-            priv.pendingTotalVictory[frontKey] = nil
-        end
-    end
-    C_Timer.After(TV_RETRY_DELAYS[1], retry)
-end
-
--- 2.0.2 victory news. The announcement of a victory (TV) crosses factions live through
--- the relay. A client that only learns it afterwards, first-hand from a friend of the
--- other faction (the TV row of the map answer it asked for: back from a battleground,
--- a reload, a new friend), was the only one of its faction to enter the truce: every
--- channel mate had to ask for a map in turn (thirteen minutes for 43 clients on the
--- bench, during which they went on capturing). It now says the victory once on its
--- channel, after its map news. Nobody is believed on his word: each hearer's own map
--- must prove it, as for the capturer's announcement.
--- Only when the same answer taught us captures we are telling (or just told) our
--- faction: a bridge whose faction was up to date has nothing to add.
-function Overlord.Sync:MapNewsUnderWay()
-    return priv.mapNews ~= nil
-        or (priv.mapNewsSentAt ~= nil and GetTime() - priv.mapNewsSentAt <= 60)
-end
-function Overlord.Sync:SayVictoryNews(frontId, faction, ts, allyK, enemyK)
-    if not frontId or not faction or not ts then return end
-    if not self:MapNewsUnderWay() then return end
-    priv.victoryNewsSaid = priv.victoryNewsSaid or {}
-    if (priv.victoryNewsSaid[frontId] or 0) >= ts then return end
-    priv.victoryNewsSaid[frontId] = ts
-    local function total(value) return tostring(math.max(0, math.floor(tonumber(value) or 0))) end
-    local payload = table.concat({ faction, tostring(ts), total(allyK), total(enemyK),
-        self:VictoryFrontField(frontId) }, ":")
-    local heardKey = frontId .. ":" .. faction
-    -- 15 to 35 s: after the map news, and never several bridges in the same second (the
-    -- first one heard on the channel keeps the others quiet).
-    C_Timer.After(15 + math.random() * 20, function()
-        if Overlord.InstanceSuspended or IsInInstance() then return end
-        -- Someone said it on our channel meanwhile, or its truce is over: nothing to say.
-        -- Only an announcement of this very moment counts (+-5 s, what hearers can prove):
-        -- one for another moment, forged, would otherwise keep every bridge quiet.
-        for _, heardTs in ipairs(priv.victoryHeardOnChannel and priv.victoryHeardOnChannel[heardKey] or {}) do
-            if math.abs(heardTs - ts) <= 5 then return end
-        end
-        -- (Fifteen minutes: how long the news is worth saying, truce or not.)
-        if (Overlord.ServerNow and Overlord.ServerNow() or time()) > ts + 900 then return end
-        priv.victoryNewsSent = (priv.victoryNewsSent or 0) + 1
+-- A client that only learns a step first-hand from the other faction (the answer to its request, a
+-- map, a presence) may be the only one of its side to know it: it says it once to its side, unless
+-- it was heard there meanwhile. 5 to 20 s: never several bridges in the same second.
+function Overlord.Sync:SayVictoryNews(c)
+    local key = self:CampaignStepKey(c)
+    priv.victoryNews = priv.victoryNews or {}
+    if not key or priv.victoryNews[c] == key then return end
+    priv.victoryNews[c] = key
+    C_Timer.After(5 + math.random() * 15, function()
+        local sync = Overlord.Sync
+        if Overlord.InstanceSuspended or IsInInstance() or sync:CampaignStepKey(c) ~= key
+            or priv.victoryHeard and priv.victoryHeard[c] == key
+            or Overlord.ServerNow() - Overlord.Campaign:Get(c).ts > 900 then return end
+        local payload = sync:BuildVictoryPayload(c)
+        if not payload then return end
         -- 2.1.1: no channel: the relay says it, in the guild too.
-        if Overlord.Sync:GetChannelId() then
-            Overlord.Sync:SendToChannel("TV", payload, true)
+        if sync:GetChannelId() then
+            sync:SendToChannel("TV", payload, true)
         else
-            Overlord.Sync:BroadcastToRelay("TV", payload)
+            sync:BroadcastToRelay("TV", payload)
         end
     end)
 end
 
--- Reception d'une victoire totale distante.
--- Dans le warfront actif : ecran de victoire ; sinon message chat (non intrusif).
-function Overlord.Sync:OnReceiveTotalVictory(payload, sender, sourceChannel, retrying)
-    if not payload then return end
+-- The registers of both continents as another client writes them (request, map).
+function Overlord.Sync:HearRegisters(sender, saidEK, saidK)
+    local campaign = Overlord.Campaign
+    if not campaign then return end
+    local theirs = self:GetMapPeerFaction(sender)
+    local enemy = theirs ~= nil and theirs ~= Overlord.PlayerFaction
+    local first, second = campaign:Hear("EK", saidEK, enemy), campaign:Hear("K", saidK, enemy)
+    if not enemy or (self.IsUnauthenticatedRelayOrigin and self:IsUnauthenticatedRelayOrigin(sender)) then return end
+    if first == "ahead" then self:SayVictoryNews("EK") end
+    if second == "ahead" then self:SayVictoryNews("K") end
+end
 
-    local faction, ts, allyKStr, enemyKStr, frontField = strsplit(":", payload)
-    local frontId = self:TakeVictoryFront(frontField)
-    if not frontId then return end
-    local rawVictoryTs = tonumber(ts)
-    local normalizedVictoryTs = rawVictoryTs and NormalizeRemoteTimestamp(rawVictoryTs)
-    if not normalizedVictoryTs then return end
-    -- La treve utilise le temps local normalise ; la preuve VB conserve en parallele
-    -- le timestamp emetteur exact pour lier les deux messages sans ambiguite.
-    rawVictoryTs = math.floor(rawVictoryTs)
-    ts = math.floor(normalizedVictoryTs)
-    if not faction or faction == "" then return end
-    if faction ~= "Alliance" and faction ~= "Horde" then return end
-    -- ts obligatoire : ts=0 contournait la dedup dbVts et le rejet >2h (forge / paquet casse)
-    if ts <= 0 then return end
+-- Said to our whole side, by a road that is not a friend's: nobody has to say it again.
+local function HeardByOurSide(sourceChannel)
+    if sourceChannel == "CHANNEL" then return true end
+    local net = Overlord.Relay
+    return sourceChannel == "BETA" and net ~= nil and net.context ~= nil and not net:IsTargetedDispatch()
+        and net.context.transport ~= "BNET"
+end
 
-    -- Rejette les replays de sessions precedentes (> 2h)
-    if (Overlord.ServerNow and Overlord.ServerNow() or time()) - ts > 7200 then return end
-    -- Une victoire de la semaine passee (relayee juste apres le reset hebdo) ne
-    -- repeint jamais le front de la nouvelle semaine (meme garde que VT/VF).
-    if IsStaleCampaignTimestamp(ts) then return end
-    if self:DayRefusesVictory(frontId, rawVictoryTs, ts) then return end
-
-    -- Ne PAS utiliser priv.totalVictoryAnnounced ici : Initialize() le met a true des qu'il y a eu
-    -- une victoire apres le reset hebdo (evite le re-pop de l'ecran au /reload). Sans ce
-    -- garde-fou par timestamp, toute TV d'une NOUVELLE victoire (autre faction ou 2e vague
-    -- dans la meme semaine) etait ignoree -> desync (ex. Horde 10-0 vs Alliance encore en siege).
-    local currentFront = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-    local currentFrontId = currentFront and currentFront.id
-    local appliesToCurrentFront = frontId == currentFrontId
-    local proofFrontId = frontId or currentFrontId
-    -- Said on our channel (first-hand, or a copy the relay took from the channel): a
-    -- victory news of ours for the same front, winner and moment is then not needed.
-    local relayContext = Overlord.Relay and Overlord.Relay.context
-    if proofFrontId and (sourceChannel == "CHANNEL"
-        or (sourceChannel == "BETA" and relayContext
-            and (relayContext.transport == "CHANNEL" or relayContext.transport == "GUILD"))) then
-        priv.victoryHeardOnChannel = priv.victoryHeardOnChannel or {}
-        local heardKey = proofFrontId .. ":" .. faction
-        local heard = priv.victoryHeardOnChannel[heardKey] or {}
-        priv.victoryHeardOnChannel[heardKey] = heard
-        heard[#heard + 1] = ts
-        if #heard > 16 then table.remove(heard, 1) end
+function Overlord.Sync:OnReceiveTotalVictory(payload, sender, sourceChannel)
+    local campaign = Overlord.Campaign
+    local body, mark, token = self:TakeFrontMark(payload)
+    if not campaign or not token then return end
+    local letter, full, allyKills, hordeKills, taker = body:match("^([EK])(%w+):(%d+):(%d+):?([^:]*)$")
+    local c = letter and campaign.BY_LETTER[letter]
+    local step = c and campaign:Decode(c, full)
+    if not step then return end
+    local frontId, winner, fallen = campaign:Told(c, step)
+    if self:GetFrontMark(Overlord.Fronts:GetFront(frontId).allianceCapitalId) ~= mark then return end
+    -- (A win of the other side, made a moment ago: one of them was in reach.)
+    local theirs, now = self:GetMapPeerFaction(sender), Overlord.ServerNow()
+    local enemy = theirs ~= nil and theirs ~= Overlord.PlayerFaction
+        or winner ~= Overlord.PlayerFaction and now - step.ts < campaign.CONTESTED_SEC
+    local word = campaign:Hear(c, full, enemy)
+    local key = campaign:Encode(step):sub(1, 8)
+    priv.stepHeard = priv.stepHeard or {}
+    priv.stepHeard[c] = key
+    if HeardByOurSide(sourceChannel) then
+        priv.victoryHeard = priv.victoryHeard or {}
+        priv.victoryHeard[c] = key
     end
-    local deliveredTs = proofFrontId
-        and math.floor(tonumber(priv.totalVictoryDeliveredAt[proofFrontId]) or 0) or 0
-    if deliveredTs > 0 and math.abs(ts - deliveredTs) <= 5 then return end
-    local truceResetEpoch = proofFrontId and OverlordDB
-        and OverlordDB.frontTruceResetEpoch
-        and tonumber(OverlordDB.frontTruceResetEpoch[proofFrontId]) or 0
-    -- Une TV de l'ancienne victoire ne peut jamais repeindre le front apres le FR.
-    if truceResetEpoch > 0 and ts < truceResetEpoch then return end
-    -- Deja livre (ou plus ancien) : ignore chat + rejoue d'etat (anti-spam timestamps).
-    -- Une nouvelle victoire sur le meme front arrive au plus tot apres la treve.
-    local truceSeconds = (Overlord.Zones and Overlord.Zones.GetVictoryCooldownSeconds
-        and Overlord.Zones:GetVictoryCooldownSeconds(deliveredTs)) or 900
-    if deliveredTs > 0 and ts < deliveredTs + truceSeconds then
-        return
+    -- Who took the capital, for a client its capture never reached. (A floor: never counted twice. Who knows
+    -- only his total, not each capture, gets it with the ranking's next catch-up.)
+    if word and not fallen and taker ~= "" then
+        local front = Overlord.Fronts:GetFront(frontId)
+        local capitalId = winner == "Horde" and front.allianceCapitalId or front.hordeCapitalId
+        Overlord.Zones:SetPointHolder(capitalId, winner, step.ts, nil, taker, nil, true)
+        Overlord.Leaderboard:NoteKnownTake(capitalId, step.ts)
     end
-    -- Regle (b) : une autre victoire sur ce front ne compte que 6 h apres la precedente
-    -- (la meme victoire, a quelques secondes pres, reste livrable).
-    if proofFrontId and Overlord.Zones and Overlord.Zones.IsFrontVictoryAllowed
-        and not select(1, Overlord.Zones:IsFrontVictoryAllowed(proofFrontId, ts)) then
-        return
+    -- (The kills of the front are its capturer's count: kept to be said with the step, no more.)
+    local stats = OverlordDB.lastCampaignStats
+    if (word == "ahead" or word == "same") and not fallen
+        and not (type(stats) == "table" and stats.frontId == frontId and stats.victoryTs == step.ts) then
+        OverlordDB.lastCampaignStats = { frontId = frontId, faction = winner, victoryTs = step.ts,
+            allyKills = math.min(tonumber(allyKills), TUNING.MAX_SYNC_KILLS),
+            enemyKills = math.min(tonumber(hordeKills), TUNING.MAX_SYNC_KILLS) }
     end
-    local frontVictory = proofFrontId and OverlordDB and OverlordDB.frontVictories
-        and OverlordDB.frontVictories[proofFrontId]
-    local dbVts = (frontVictory and frontVictory.timestamp) or 0
-    -- Comparaison avec tolerance de 30s : si le C est arrive avant le TV, CheckTotalVictoryFromSync
-    -- a pu setter dbVts = time() local (quelques secondes apres l'emission du TV par l'emetteur).
-    -- Sans tolerance, ts < dbVts rejette le TV -> l'ecran de victoire n'est jamais affiche pour
-    -- les joueurs qui ont recu le C en premier (race condition reseau C+TV).
-    -- Les vrais replays sont deja filtres par la check "> 2h" ci-dessus.
-    if ts < dbVts - 30 then return end
-
-    local localVictoryEvidence = proofFrontId and Overlord.Zones
-        and Overlord.Zones.LocalStateSupportsVictoryTruce
-        and Overlord.Zones:LocalStateSupportsVictoryTruce(proofFrontId, faction, ts)
-    if localVictoryEvidence and Overlord.Fronts and Overlord.Zones then
-        local capitalId = Overlord.Fronts:GetEnemyCapitalId(faction, proofFrontId)
-        local capital = capitalId and select(1, Overlord.Fronts:GetZone(capitalId, proofFrontId))
-        local localProofTs = math.floor(tonumber(capital and capital.capturedTime) or 0)
-        if localProofTs <= 0 or math.abs(ts - localProofTs) > 5 then
-            localVictoryEvidence = false
-        elseif math.abs(ts - dbVts) > 5 and Overlord.Zones.IsKeptCapitalAfterTruce
-            and Overlord.Zones:IsKeptCapitalAfterTruce(proofFrontId, capital) then
-            -- Capitale gardee apres une fin de treve (epoch + 1) : pas une nouvelle victoire.
-            -- (2.0.2 : celle d'une victoire sans treve, victoire + 1, est la victoire meme.)
-            -- Une vraie victoire re-horodate tout le front a son heure (ZA du capteur) et
-            -- la TV en attente est alors rejouee.
-            localVictoryEvidence = false
-        end
-    end
-    -- La carte locale est la seule preuve : la capitale ennemie capturee par cette
-    -- faction a +/- 5 s du timestamp annonce. Personne n'est cru sur parole, pas
-    -- meme un membre du groupe (un tricheur dans le raid repeignait le front de ses
-    -- co-raiders). Toute TV sans preuve attend que le C de la capitale arrive
-    -- (urgent, relaye a tout le monde) et est rejouee.
-    local trustedVictorySource = false
-    if not localVictoryEvidence and not trustedVictorySource then
-        if not retrying then
-            -- Replay with the timestamp as normalised now: a clamped future stamp
-            -- must not drift at every retry while the capital's stamp stays fixed.
-            local replay = table.concat({ faction, tostring(ts), allyKStr or "0", enemyKStr or "0",
-                frontField }, ":")
-            self:DeferTotalVictoryUntilEvidence(proofFrontId or "", replay, sender, sourceChannel, ts)
-        end
-        return
-    end
-    local viaFriend = proofFrontId and ((self.MapNewsSource and self:MapNewsSource(sender))
-        or (retrying and priv.pendingTotalVictory and priv.pendingTotalVictory[proofFrontId]
-            and priv.pendingTotalVictory[proofFrontId].news))
-    if proofFrontId and priv.pendingTotalVictory then
-        priv.pendingTotalVictory[proofFrontId] = nil
-    end
-    if viaFriend then self:SayVictoryNews(proofFrontId, faction, ts, allyKStr, enemyKStr) end
-    if Overlord.WaitingForSync then Overlord.WaitingForSync = nil end
-
-    -- NOTE : l'ancien check "toutes les zones doivent etre a faction" a ete retire.
-    -- Il creait un deadlock : ZA anti-cascade bloquait les 9+ changements post-victoire
-    -- -> TV rejete car zones locales pas synced -> Horde reste bloquee sur l'etat de combat.
-    -- On fait confiance au TV (emis uniquement apres verif complete cote emetteur).
-
-    if not appliesToCurrentFront then
-        if OverlordDB and Overlord.Zones and Overlord.Zones.SetVictoryCooldown and frontId then
-            -- Une TV attestee est aussi un etat territorial terminal pour un
-            -- front inactif. Ne poser que la treve laissait sa carte ancienne.
-            if Overlord.Zones.ForceSyncFrontToWinner then
-                Overlord.Zones:ForceSyncFrontToWinner(frontId, faction, ts, true)
-            end
-            Overlord.Zones:SetVictoryCooldown(frontId, faction, ts)
-            if self.RecordVictoryBonusTransportEvidence then
-                self:RecordVictoryBonusTransportEvidence(
-                    frontId, faction, rawVictoryTs, sender, sourceChannel)
-            end
-            if Overlord.TryGrantVictoryDominationBonus then
-                Overlord:TryGrantVictoryDominationBonus(frontId, faction, rawVictoryTs, false)
-            end
-        end
-        local factionName = (faction == "Horde")
-            and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-        -- (Learnt after its front closed: painted, not announced.)
-        if not (Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(frontId)) then
-            Overlord:PrintNotification(
-                "|cFFFFD100[Overlord]|r " .. self:FormatTotalVictoryMessage(factionName, frontId or currentFrontId))
-        end
-        -- Ne verrouiller l'anti-replay qu'apres tous les effets territoriaux.
-        -- Une erreur Lua transitoire laisse ainsi le prochain TV retenter la livraison.
-        if proofFrontId then priv.totalVictoryDeliveredAt[proofFrontId] = ts end
-        return
-    end
-
-    if currentFrontId then priv.totalVictoryAnnounced[currentFrontId] = true end
-    if frontId then
-        MarkPostVictorySyncGuard(frontId)
-    elseif currentFrontId then
-        MarkPostVictorySyncGuard(currentFrontId)
-    end
-
-    -- Snapshot AVANT reset : capture les kills de cette campagne pour l'ecran de victoire.
-    -- Doit etre fait avant le reset des zones ci-dessous.
-    local factionUpper = (faction == "Horde") and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-    local preResetSnap = Overlord.ZoneControl and Overlord.ZoneControl.BuildCampaignKillSnapshot
-        and Overlord.ZoneControl:BuildCampaignKillSnapshot(factionUpper)
-    local localZonesSnapshot = (preResetSnap and preResetSnap.zones) or {}
-    local localAllyKills = (preResetSnap and preResetSnap.allyKills) or 0
-    local localEnemyKills = (preResetSnap and preResetSnap.enemyKills) or 0
-    local localTotalKills = (preResetSnap and preResetSnap.totalKills) or 0
-
-    -- Enregistre le timestamp et la faction gagnante avant le refresh issu du force-sync.
-    if OverlordDB then
-        if Overlord.Zones and Overlord.Zones.SetVictoryCooldown then
-            Overlord.Zones:SetVictoryCooldown(currentFrontId, faction, ts)
-        end
-        if self.RecordVictoryBonusTransportEvidence then
-            self:RecordVictoryBonusTransportEvidence(
-                currentFrontId or frontId, faction, rawVictoryTs, sender, sourceChannel)
-        end
-        if Overlord.TryGrantVictoryDominationBonus then
-            local grantFrontId = currentFrontId or frontId
-            -- Timestamp emetteur brut : meme identifiant de victoire que le VB.
-            Overlord:TryGrantVictoryDominationBonus(grantFrontId, faction, rawVictoryTs, false)
-        end
-    end
-
-    -- Force-sync : met toutes les zones au proprietaire gagnant.
-    -- Necessaire pour le joueur qui a rate le ZA/ZS post-victoire (ex. deco/reco, lag).
-    if Overlord.Zones and Overlord.Zones.ForceSyncFrontToWinner then
-        Overlord.Zones:ForceSyncFrontToWinner(currentFrontId, faction, ts, true)
-    end
-
-    -- Snapshot pour l'ecran de victoire : jamais fusionner avec lastCampaignStats (meme campaignId
-    -- = toute la semaine ; math.max introduisait des kills d'un autre front ou d'une victoire precedente).
-    -- Totaux : paquet TV (snapshot emetteur au moment du reset) si non nuls, sinon somme locale.
-    -- Lignes par zone : toujours la copie locale avant reset (pas de reutilisation d'un vieux snapshot).
-    if OverlordDB then
-        -- Meme plafond que ZS (MAX_SYNC_KILLS) : TV vehicule un total agrege auto-declare par
-        -- l'emetteur, sans autre controle en aval (affichage direct sur l'ecran de victoire).
-        local allyK  = math.min(tonumber(allyKStr)  or 0, TUNING.MAX_SYNC_KILLS)
-        local enemyK = math.min(tonumber(enemyKStr) or 0, TUNING.MAX_SYNC_KILLS)
-        local useAlly, useEnemy = allyK, enemyK
-        if useAlly + useEnemy <= 0 then
-            useAlly, useEnemy = localAllyKills, localEnemyKills
-        end
-        local snapFrontId = (frontId and frontId ~= "") and frontId or currentFrontId
-        OverlordDB.lastCampaignStats = {
-            faction    = faction,
-            allyKills  = useAlly,
-            enemyKills = useEnemy,
-            totalKills = localTotalKills,
-            zones      = localZonesSnapshot,
-            campaignId = OverlordDB.campaignId,
-            frontId    = snapFrontId,
-        }
-    end
-
-    local factionName
-    if faction == "Horde" then
-        factionName = L.VICTORY_FACTION_HORDE
-    elseif faction == "Alliance" then
-        factionName = L.VICTORY_FACTION_ALLIANCE
-    else
-        return
-    end
-
-    if Overlord.InActiveFront then
-        if Overlord.UI then
-            Overlord.UI:ShowVictoryScreen(factionName)
-        end
-    elseif not (Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(frontId)) then
-        Overlord:PrintNotification("|cFFFFD100[Overlord]|r "
-            .. self:FormatTotalVictoryMessage(factionName, frontId or currentFrontId))
-    end
-    -- Commit de livraison en dernier : les doublons sont bloques uniquement une
-    -- fois la treve, les zones et l'affichage effectivement appliques.
-    if proofFrontId then priv.totalVictoryDeliveredAt[proofFrontId] = ts end
+    if word == "ahead" and self:MapNewsSource(sender) then self:SayVictoryNews(c) end
 end
 
 -- Domination hebdo (DM) : voir SyncDomination.lua
@@ -13111,7 +12545,7 @@ end
 function Overlord.Sync:ScheduleActivePeriodicCatchUp()
     if not Overlord.IsInitialized or not Overlord.InActiveFront
         or Overlord.InstanceSuspended then return false end
-    -- (Just after the turn of the day the map is blank for everybody: the ticker asks again later.)
+    -- (Just after a front opens its map is blank for everybody: the ticker asks again later.)
     if Overlord.IsDayTurnQuiet and Overlord:IsDayTurnQuiet() then return false end
     -- Entrée en front, ticker et nameplates peuvent demander la même vague pendant
     -- les quelques secondes de jitter. Garder un seul callback par client.
@@ -13165,7 +12599,7 @@ function Overlord.Sync:StartPeriodicChannelSync()
     local now = GetTime()
     do
         local bnetSRCooldown = self:IsLargeEvent() and BNET_SR_COOLDOWN_LARGE or BNET_SR_COOLDOWN
-        -- (Not in the minute after a turn of the day: every player of the new front starts this
+        -- (Not in the minute after a front opens: every player of the new front starts this
         -- at the same second, on a map still blank.)
         if now - lastBNetSRBroadcast >= bnetSRCooldown
             and not (Overlord.IsDayTurnQuiet and Overlord:IsDayTurnQuiet()) then
@@ -13245,200 +12679,18 @@ function Overlord.Sync:Suspend()
     wipe(priv.prereqGraceUntil)
 end
 
--- Reinitialise le flag de victoire (appele depuis ResetAll pour la nouvelle campagne)
+-- Nouvelle semaine (appele depuis ResetAll)
 function Overlord.Sync:ResetVictoryFlag()
-    wipe(priv.totalVictoryAnnounced)
-    wipe(priv.totalVictoryDeliveredAt)
     -- Nouvelle campagne : la memoire de la garde des bascules ZA (trafic vu, demandes
     -- en attente, dernier ZA accepte) date de la semaine passee.
+    -- (The week is remembered for a second: a kill total of the past week arriving in that very second
+    -- was taken for one of the new week, and stayed until its player passed it.)
+    priv.syncCampaignId = 0
     wipe(priv.liveZoneSeenAt)
     wipe(priv.liveZoneOwner)
     priv.liveZoneLastAt = nil
     if priv.zaFlipClaims then wipe(priv.zaFlipClaims) end
     self._lastAcceptedZaPayload, self._lastAcceptedZaAt = nil, nil
-end
-
-function Overlord.Sync:ResetVictoryFlagForFront(frontId)
-    if frontId then
-        priv.totalVictoryAnnounced[frontId] = nil
-        priv.totalVictoryDeliveredAt[frontId] = nil
-    end
-end
-
-local function NewerPendingFirst(a, b) return a.epoch > b.epoch end
-
--- 2.0.2: a truce end is no longer announced. Every client that holds the victory ends
--- its truce by itself at the same second of the server clock (Zones:TryExpireFrontTruces)
--- and gives the conquest the same dates; a client that missed the victory reads both in
--- the next map it receives. The announcement (FR, with the front's map pages) and the
--- copy of it in every map answer were the first traffic of a busy bridge.
-
--- Rejoue les FR en attente de preuve (30 s ticker de treve, et apres un VB accepte).
--- Local uniquement : aucune emission, aucune reponse.
-function Overlord.Sync:RetryPendingTruceReleases()
-    local pendingByFront = priv.pendingTruceRelease
-    if not pendingByFront or next(pendingByFront) == nil then return end
-    local now = (Overlord.ServerNow and Overlord.ServerNow()) or time()
-    local horizon = Overlord.Zones and Overlord.Zones.GetVictorySpacingSeconds
-        and Overlord.Zones:GetVictorySpacingSeconds() or 21600
-    local retries = {}
-    for frontId, slots in pairs(pendingByFront) do
-        local applied = OverlordDB and OverlordDB.frontTruceResetEpoch
-            and tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0
-        local kept = {}
-        for _, pending in ipairs(slots) do
-            if applied < pending.epoch and now < pending.epoch + horizon then
-                kept[#kept + 1] = pending
-                retries[#retries + 1] = pending
-            end
-        end
-        pendingByFront[frontId] = kept[1] and kept or nil
-    end
-    for _, pending in ipairs(retries) do
-        self:OnReceiveFrontTruceEndReset(pending.payload, pending.sender, "RETRY")
-    end
-end
-
-function Overlord.Sync:OnReceiveFrontTruceEndReset(payload, sender, sourceChannel)
-    if not payload or payload == "" then return end
-    local frontId, epochStr = strsplit(":", payload, 2)
-    local resetEpoch = NormalizeRemoteTimestamp(epochStr)
-    if not frontId or not resetEpoch or resetEpoch <= 0 then return end
-    if not Overlord.Fronts or not Overlord.Fronts:GetFront(frontId) then return end
-    if IsStaleCampaignTimestamp(resetEpoch) then return end
-    -- 2.0.2: no truce from Zones.TRUCELESS_FROM on, hence no truce end to read (only a
-    -- client left out of the map exchange still sends one).
-    if Overlord.Zones and Overlord.Zones.IsTruceRetired and Overlord.Zones:IsTruceRetired(resetEpoch) then return end
-    -- Deja applique (ou plus ancien) : rien a deriver, meme sous un flot de FR.
-    local appliedEpoch = OverlordDB and OverlordDB.frontTruceResetEpoch
-        and tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0
-    if appliedEpoch >= resetEpoch then return end
-    local frNow = (Overlord.ServerNow and Overlord.ServerNow()) or time()
-    local locallyDerivedReset = false
-    local victory = OverlordDB and OverlordDB.frontVictories
-        and OverlordDB.frontVictories[frontId]
-    local victoryTs = victory and math.floor(tonumber(victory.timestamp) or 0) or 0
-    local victoryFaction = victory and victory.faction
-    local cooldown = Overlord.Zones and Overlord.Zones.GetVictoryCooldownSeconds
-        and math.floor(tonumber(Overlord.Zones:GetVictoryCooldownSeconds()) or 0) or 0
-    if victoryTs > 0 and victoryFaction and cooldown > 0
-        and resetEpoch == victoryTs + cooldown and resetEpoch <= frNow + 5
-        and Overlord.Zones and Overlord.Zones.LocalStateSupportsVictoryTruce
-        and Overlord.Zones:LocalStateSupportsVictoryTruce(frontId, victoryFaction) then
-        -- Ce FR est entierement derivable d'une victoire deja canonique locale :
-        -- une voix suffit sans elargir ce qu'un sender peut inventer.
-        locallyDerivedReset = true
-    end
-    if not locallyDerivedReset and cooldown > 0 and resetEpoch <= frNow + 5
-        and Overlord.Zones and Overlord.Zones.LocalStateSupportsVictoryTruce then
-        -- Un late joiner peut avoir recu la carte de victoire totale mais manque
-        -- VT/VF. La carte elle-meme prouve alors le meme tombstone FR : toutes les
-        -- zones sont au gagnant et sa capitale ennemie porte exactement l'horloge
-        -- de victoire deduite. Cela evite qu'un unique client reset reste oppose a
-        -- deux anciennes cartes sans accepter un FR arbitraire a une voix.
-        local inferredVictoryTs = resetEpoch - cooldown
-        if inferredVictoryTs > 0 and not IsStaleCampaignTimestamp(inferredVictoryTs) then
-            for _, inferredFaction in ipairs({ "Alliance", "Horde" }) do
-                if Overlord.Zones:LocalStateSupportsVictoryTruce(
-                    frontId, inferredFaction) then
-                    local capitalId = Overlord.Fronts:GetEnemyCapitalId(
-                        inferredFaction, frontId)
-                    local capital = capitalId
-                        and select(1, Overlord.Fronts:GetZone(capitalId, frontId))
-                    local capitalTs = math.floor(
-                        tonumber(capital and capital.capturedTime) or 0)
-                    -- Une capitale gardee (epoch + 1) ou une prise refusee par l'espacement
-                    -- de 6 h n'est pas une victoire : sinon un FR invente a epoch + 900
-                    -- ferait glisser la fenetre des 6 h sans fin.
-                    if capitalTs > 0
-                        and math.abs(capitalTs - inferredVictoryTs) <= 5
-                        and not (Overlord.Zones.IsKeptCapitalStamp
-                            and Overlord.Zones:IsKeptCapitalStamp(frontId, capital))
-                        and (not Overlord.Zones.IsFrontVictoryAllowed
-                            or select(1, Overlord.Zones:IsFrontVictoryAllowed(frontId, inferredVictoryTs))) then
-                        locallyDerivedReset = true
-                        break
-                    end
-                end
-            end
-        end
-    end
-    if not locallyDerivedReset and cooldown > 0 and resetEpoch <= frNow + 5
-        and Overlord.Zones and Overlord.Zones.LocalStateShowsKeptConquest then
-        -- Fin de treve deja recue par ZA avant ce FR (ou carte vue au login) : la capitale
-        -- du perdant est restee au vainqueur, une seconde apres l'epoch. Une trace locale
-        -- independante doit dater la meme victoire (victoire locale, purge login ou journal).
-        local releasedVictoryTs = resetEpoch - cooldown
-        local prunedTs = OverlordDB and OverlordDB.frontTruceResetEpoch
-            and math.floor(tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0) or 0
-        local journalTs, journalFaction
-        if Overlord.GetLatestDominationVictoryForFront then
-            journalTs, journalFaction = Overlord:GetLatestDominationVictoryForFront(frontId)
-        end
-        journalTs = journalTs or 0
-        -- Le vainqueur vient de la trace qui date cette victoire ; la carte seule tranche
-        -- par la capitale gardee (sinon aucun vainqueur).
-        local releasedWinner
-        if releasedVictoryTs > 0 then
-            if victoryTs > 0 and math.abs(victoryTs - releasedVictoryTs) <= 5 then
-                releasedWinner = victoryFaction
-            elseif journalTs > 0 and math.abs(journalTs - releasedVictoryTs) <= 5 then
-                releasedWinner = journalFaction
-                -- Un journal contredit par les zones conquises ne choisit pas la capitale.
-                local mapWinner = Overlord.Zones.KeptConquestWinnerFromMap
-                    and Overlord.Zones:KeptConquestWinnerFromMap(frontId, resetEpoch)
-                if mapWinner and mapWinner ~= journalFaction then releasedWinner = nil end
-            elseif prunedTs > 0 and math.abs(prunedTs - releasedVictoryTs) <= 5
-                and Overlord.Zones.KeptConquestWinnerFromMap then
-                releasedWinner = Overlord.Zones:KeptConquestWinnerFromMap(frontId, resetEpoch)
-            end
-        end
-        if (releasedWinner == "Alliance" or releasedWinner == "Horde")
-            and not IsStaleCampaignTimestamp(releasedVictoryTs)
-            and Overlord.Zones:LocalStateShowsKeptConquest(frontId, releasedWinner, resetEpoch) then
-            locallyDerivedReset = true
-        end
-    end
-    -- FR clot une treve et re-horodate la carte : sans preuve locale derivable,
-    -- on ignore le paquet et on attend ZA/TV. Accumuler des votes inutilises consommait CPU/memoire et
-    -- donnait l'impression qu'un quorum pouvait rendre ce reset fiable.
-    if not locallyDerivedReset then
-        -- FR en attente de preuve : la preuve (journal VB, carte) arrive souvent juste
-        -- apres dans la meme reponse SR. Rejoue localement, jamais rediffuse, oublie
-        -- apres 6 h (l'espacement des victoires). Une place par expediteur (son FR le plus
-        -- recent) et quatre par front (les plus recents) : un expediteur qui invente des
-        -- FR ne peut pas evincer seul le vrai. Une epoque datee dans le futur (horloge en
-        -- avance ou FR forge, avant le plafond de NormalizeRemoteTimestamp) n'est jamais
-        -- gardee.
-        local rawEpoch = math.floor(tonumber(epochStr) or 0)
-        if sourceChannel ~= "RETRY" and rawEpoch <= frNow + 5 then
-            local slots = priv.pendingTruceRelease[frontId] or {}
-            local senderKey = tostring(sender or ""):lower()
-            local known, own = false, nil
-            for i, pending in ipairs(slots) do
-                if pending.epoch == resetEpoch then known = true end
-                if pending.senderKey == senderKey then own = i end
-            end
-            if not known and not (own and slots[own].epoch > resetEpoch) then
-                if own then table.remove(slots, own) end
-                slots[#slots + 1] = { epoch = resetEpoch, payload = frontId .. ":" .. resetEpoch,
-                    sender = sender, senderKey = senderKey }
-                table.sort(slots, NewerPendingFirst)
-                while #slots > 4 do table.remove(slots) end
-                priv.pendingTruceRelease[frontId] = slots
-            end
-        end
-        return
-    end
-    priv.pendingTruceRelease[frontId] = nil
-    if Overlord.Zones and Overlord.Zones.ApplyFrontTruceEndReset then
-        Overlord.Zones:ApplyFrontTruceEndReset(frontId, resetEpoch, true)
-    end
-end
-
--- Reset hebdomadaire : les FR en attente et entendus appartiennent a l'ancienne semaine.
-function Overlord.Sync:ClearTruceReleaseState()
-    priv.pendingTruceRelease = {}
 end
 
 -- Snapshot ZA compact (owners, tous les fronts) : canal + groupe, comme DM en sync passive.
@@ -13569,5 +12821,5 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Sync.lua"] = function() return { TUNING = TUNING, PREFIX = PREFIX, syncFrame = syncFrame, pendingSync = pendingSync, MAX_CLOCK_SKEW = MAX_CLOCK_SKEW, POST_VICTORY_SYNC_GUARD = POST_VICTORY_SYNC_GUARD, priv = priv, FUTURE_CLAMP_SKEW = FUTURE_CLAMP_SKEW, srEvidencePageNonce = srEvidencePageNonce, versionNotified = versionNotified, lastStaleObserverPoll = lastStaleObserverPoll, STALE_OBSERVER_POLL_INTERVAL = STALE_OBSERVER_POLL_INTERVAL, STALE_OBSERVER_POLL_INTERVAL_LARGE = STALE_OBSERVER_POLL_INTERVAL_LARGE, STALE_CAPITAL_OBSERVER_POLL_INTERVAL = STALE_CAPITAL_OBSERVER_POLL_INTERVAL, EK_DEDUP_WINDOW = EK_DEDUP_WINDOW, recentEKs = recentEKs, NEARBY_WINDOW = NEARBY_WINDOW, LARGE_EVENT_THRESHOLD = LARGE_EVENT_THRESHOLD, nearbyAddonTimestamps = nearbyAddonTimestamps, cachedIsLarge = cachedIsLarge, cachedIsLargeTime = cachedIsLargeTime, IS_LARGE_CACHE_TTL = IS_LARGE_CACHE_TTL, cachedPlayerFullName = cachedPlayerFullName, channelRetryTicker = channelRetryTicker, lastBNetSRBroadcast = lastBNetSRBroadcast, BNET_SR_COOLDOWN = BNET_SR_COOLDOWN, BNET_SR_COOLDOWN_LARGE = BNET_SR_COOLDOWN_LARGE, CONSULT_FRONT_SR_COOLDOWN = CONSULT_FRONT_SR_COOLDOWN, lastConsultFrontSR = lastConsultFrontSR, LK_UNSOLICITED_ALLOWANCE = LK_UNSOLICITED_ALLOWANCE, LK_UNSOLICITED_RATE = LK_UNSOLICITED_RATE, LK_ALLOWANCE_PERIOD = LK_ALLOWANCE_PERIOD, LK_SLACK_MAX = LK_SLACK_MAX, LK_SLACK_REFILL = LK_SLACK_REFILL, FIRST_CONTACT_BASE = FIRST_CONTACT_BASE, FIRST_CONTACT_RATE = FIRST_CONTACT_RATE, SUBJECT_STATE_MAX = SUBJECT_STATE_MAX, subjectTotals = subjectTotals, subjectTotalsEpoch = subjectTotalsEpoch, INFLATION_MARGIN = INFLATION_MARGIN, INFLATION_RATE = INFLATION_RATE, INFLATION_VICTIMS_MAX = INFLATION_VICTIMS_MAX, inflationVictims = inflationVictims, inflationVictimCount = inflationVictimCount, suspiciousSenders = suspiciousSenders, suspiciousSenderCount = suspiciousSenderCount, CAPTURE_FINAL_MIN_GAP = CAPTURE_FINAL_MIN_GAP, lastFinalByOrigin = lastFinalByOrigin, lastFinalByOriginCount = lastFinalByOriginCount, ZA_FLIP_LIVE_WINDOW = ZA_FLIP_LIVE_WINDOW } end
-Overlord.MemoryParts["Sync.lua#2"] = function() return { ZA_FLIP_MAX_HOLD = ZA_FLIP_MAX_HOLD, ZA_FLIP_MAX = ZA_FLIP_MAX, ZA_FLIP_CLAIM_TTL = ZA_FLIP_CLAIM_TTL, localSenderMemo = localSenderMemo, localSenderMemoCount = localSenderMemoCount, localSenderMemoName = localSenderMemoName, resolvedBNetFactionByPlayer = resolvedBNetFactionByPlayer, BNET_MAX_FRIENDS = BNET_MAX_FRIENDS, BNET_DELAY_PER_FRIEND = BNET_DELAY_PER_FRIEND, WOW_CLIENT_PROGRAM = WOW_CLIENT_PROGRAM, cachedBNetFriendsList = cachedBNetFriendsList, cachedBNetFriendsAt = cachedBNetFriendsAt, BNET_FRIENDS_CACHE_TTL = BNET_FRIENDS_CACHE_TTL, lastObserverCaptureConfirmationAt = lastObserverCaptureConfirmationAt, lastSyncResponse = lastSyncResponse, syncResponseInFlight = syncResponseInFlight, syncResponseGeneration = syncResponseGeneration, CHANNEL_RESPONSE_COOLDOWN = CHANNEL_RESPONSE_COOLDOWN, lastSRPerSender = lastSRPerSender, SR_PER_SENDER_COOLDOWN = SR_PER_SENDER_COOLDOWN, lbRaceBeaconWireEpoch = lbRaceBeaconWireEpoch, cachedGroupNames = cachedGroupNames, cachedGroupGuilds = cachedGroupGuilds, cachedGroupUnits = cachedGroupUnits, cachedGroupStamp = cachedGroupStamp, killBroadcastPending = killBroadcastPending, killBroadcastData = killBroadcastData, lastBNetKillBroadcast = lastBNetKillBroadcast, TV_RETRY_DELAYS = TV_RETRY_DELAYS, lastBNetZSBroadcast = lastBNetZSBroadcast, proximityBurstCount = proximityBurstCount, proximityBurstTime = proximityBurstTime, PROXIMITY_COOLDOWN = PROXIMITY_COOLDOWN, PROXIMITY_MAX_PER_SECOND = PROXIMITY_MAX_PER_SECOND, lastProximitySR = lastProximitySR, lastLbClassRefreshFromNp = lastLbClassRefreshFromNp, proximityRescanTicker = proximityRescanTicker, periodicSyncTicker = periodicSyncTicker } end
+Overlord.MemoryParts["Sync.lua"] = function() return { TUNING = TUNING, PREFIX = PREFIX, syncFrame = syncFrame, pendingSync = pendingSync, MAX_CLOCK_SKEW = MAX_CLOCK_SKEW, priv = priv, FUTURE_CLAMP_SKEW = FUTURE_CLAMP_SKEW, srEvidencePageNonce = srEvidencePageNonce, versionNotified = versionNotified, lastStaleObserverPoll = lastStaleObserverPoll, STALE_OBSERVER_POLL_INTERVAL = STALE_OBSERVER_POLL_INTERVAL, STALE_OBSERVER_POLL_INTERVAL_LARGE = STALE_OBSERVER_POLL_INTERVAL_LARGE, STALE_CAPITAL_OBSERVER_POLL_INTERVAL = STALE_CAPITAL_OBSERVER_POLL_INTERVAL, EK_DEDUP_WINDOW = EK_DEDUP_WINDOW, recentEKs = recentEKs, NEARBY_WINDOW = NEARBY_WINDOW, LARGE_EVENT_THRESHOLD = LARGE_EVENT_THRESHOLD, nearbyAddonTimestamps = nearbyAddonTimestamps, cachedIsLarge = cachedIsLarge, cachedIsLargeTime = cachedIsLargeTime, IS_LARGE_CACHE_TTL = IS_LARGE_CACHE_TTL, cachedPlayerFullName = cachedPlayerFullName, channelRetryTicker = channelRetryTicker, lastBNetSRBroadcast = lastBNetSRBroadcast, BNET_SR_COOLDOWN = BNET_SR_COOLDOWN, BNET_SR_COOLDOWN_LARGE = BNET_SR_COOLDOWN_LARGE, CONSULT_FRONT_SR_COOLDOWN = CONSULT_FRONT_SR_COOLDOWN, lastConsultFrontSR = lastConsultFrontSR, LK_UNSOLICITED_ALLOWANCE = LK_UNSOLICITED_ALLOWANCE, LK_UNSOLICITED_RATE = LK_UNSOLICITED_RATE, LK_ALLOWANCE_PERIOD = LK_ALLOWANCE_PERIOD, LK_SLACK_MAX = LK_SLACK_MAX, LK_SLACK_REFILL = LK_SLACK_REFILL, FIRST_CONTACT_BASE = FIRST_CONTACT_BASE, FIRST_CONTACT_RATE = FIRST_CONTACT_RATE, SUBJECT_STATE_MAX = SUBJECT_STATE_MAX, subjectTotals = subjectTotals, subjectTotalsEpoch = subjectTotalsEpoch, INFLATION_MARGIN = INFLATION_MARGIN, INFLATION_RATE = INFLATION_RATE, INFLATION_VICTIMS_MAX = INFLATION_VICTIMS_MAX, inflationVictims = inflationVictims, inflationVictimCount = inflationVictimCount, suspiciousSenders = suspiciousSenders, suspiciousSenderCount = suspiciousSenderCount, CAPTURE_FINAL_MIN_GAP = CAPTURE_FINAL_MIN_GAP, lastFinalByOrigin = lastFinalByOrigin, lastFinalByOriginCount = lastFinalByOriginCount, ZA_FLIP_LIVE_WINDOW = ZA_FLIP_LIVE_WINDOW } end
+Overlord.MemoryParts["Sync.lua#2"] = function() return { ZA_FLIP_MAX_HOLD = ZA_FLIP_MAX_HOLD, ZA_FLIP_MAX = ZA_FLIP_MAX, ZA_FLIP_CLAIM_TTL = ZA_FLIP_CLAIM_TTL, localSenderMemo = localSenderMemo, localSenderMemoCount = localSenderMemoCount, localSenderMemoName = localSenderMemoName, resolvedBNetFactionByPlayer = resolvedBNetFactionByPlayer, BNET_MAX_FRIENDS = BNET_MAX_FRIENDS, BNET_DELAY_PER_FRIEND = BNET_DELAY_PER_FRIEND, WOW_CLIENT_PROGRAM = WOW_CLIENT_PROGRAM, cachedBNetFriendsList = cachedBNetFriendsList, cachedBNetFriendsAt = cachedBNetFriendsAt, BNET_FRIENDS_CACHE_TTL = BNET_FRIENDS_CACHE_TTL, lastObserverCaptureConfirmationAt = lastObserverCaptureConfirmationAt, lastSyncResponse = lastSyncResponse, syncResponseInFlight = syncResponseInFlight, syncResponseGeneration = syncResponseGeneration, CHANNEL_RESPONSE_COOLDOWN = CHANNEL_RESPONSE_COOLDOWN, lastSRPerSender = lastSRPerSender, SR_PER_SENDER_COOLDOWN = SR_PER_SENDER_COOLDOWN, lbRaceBeaconWireEpoch = lbRaceBeaconWireEpoch, cachedGroupNames = cachedGroupNames, cachedGroupGuilds = cachedGroupGuilds, cachedGroupUnits = cachedGroupUnits, cachedGroupStamp = cachedGroupStamp, killBroadcastPending = killBroadcastPending, killBroadcastData = killBroadcastData, lastBNetKillBroadcast = lastBNetKillBroadcast, lastBNetZSBroadcast = lastBNetZSBroadcast, proximityBurstCount = proximityBurstCount, proximityBurstTime = proximityBurstTime, PROXIMITY_COOLDOWN = PROXIMITY_COOLDOWN, PROXIMITY_MAX_PER_SECOND = PROXIMITY_MAX_PER_SECOND, lastProximitySR = lastProximitySR, lastLbClassRefreshFromNp = lastLbClassRefreshFromNp, proximityRescanTicker = proximityRescanTicker, periodicSyncTicker = periodicSyncTicker } end

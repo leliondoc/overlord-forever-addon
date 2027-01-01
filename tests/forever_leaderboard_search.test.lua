@@ -193,7 +193,7 @@ Overlord.Leaderboard = {
 -- No network API exists in this fixture: any attempted send fails the test.
 -- (City leaders slain, CityBosses.lua: what the ranking reads of it.)
 local bosses = { ranking = {}, list = {} }
-Overlord.CityBosses = { Fold = function() return bosses end, GuildCount = function() return 0 end, Name = function() return 'Thrall' end }
+Overlord.CityBosses = { Fold = function() return bosses end, GuildCount = function() return 0 end, ByText = function(_, kill) return kill.guild end, Name = function() return 'Thrall' end }
 GameTooltip_Hide = GameTooltip_Hide or function() end
 assert(loadfile('LeaderboardUI.lua'))()
 local ui = Overlord.LeaderboardUI

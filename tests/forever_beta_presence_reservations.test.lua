@@ -65,11 +65,8 @@ for i = 1, 4 do
     assert(net:Send("HB", "6:D:1:nonce:1:" .. i .. ":4:LK:page", "Reader Tester"))
 end
 assert(not net:Send("HB", "6:D:1:nonce:1:5:5:LK:overflow", "Reader Tester"))
-for i = 1, 24 do
-    assert(net:Send("VB", "1790016000:global:front" .. i .. ",A,1790016001,1790016001,20,1000"))
-end
-assert(not net:Send("VB", "1790016000:global:overflow,A,1790016001,1790016001,20,1000"))
-assert(net.stats.displaced == 128, "Reservation recovery did not evict exactly the borrowed presence")
+-- (3.0.0: the 24 slots of the removed victory journal stay reserved and empty: 24 presences keep them.)
+assert(net.stats.displaced == 104, "Reservation recovery did not evict exactly the borrowed presence")
 local before = net.stats.displaced
 assert(not presence(130), "A full data queue admitted NH by evicting accepted data")
 assert(net.stats.displaced == before, "Presence displaced accepted data")
@@ -83,19 +80,18 @@ while #pending > 0 do
     steps = steps + 1
     assert(steps < 10000, "Full queue did not settle")
 end
-local rows, pages, states, terminals = {}, 0, 0, 0
+local rows, pages, terminals = {}, 0, 0
 for _, item in ipairs(sent) do
     local row = item.wire:match("|LK|row%-(%d+)$")
     if row then rows[tonumber(row)] = true end
     if item.wire:find("|HB|", 1, true) then pages = pages + 1 end
-    if item.wire:find("|VB|", 1, true) then states = states + 1 end
     if item.wire:find("|C|terminal", 1, true) then
         terminals = terminals + 1
         assert(item.at - 100 < 2, "Terminal delayed by presence borrowing")
     end
 end
 for i = 1, 16 do assert(rows[i], "Reserved legacy row was evicted") end
-assert(#sent == 128 and pages == 4 and states == 24 and terminals == 1,
+assert(#sent == 104 and pages == 4 and terminals == 1, -- (99 rows, 4 pages, the capture)
     "Full queue lost protected data or exceeded its bound")
 assert((net.stats.expired or 0) == 0, "Accepted data expired")
 print("Beta presence: idle reservations borrowed safely, bounded data reclaimed, all mixed-load data delivered")

@@ -240,10 +240,29 @@ assert((net.stats.crossHandsSent or 0) == 3)
 -- B2. A capture of the other side with its four names on our side: it stops (it is theirs).
 sent, bnet, queued = {}, {}, {}
 hear("Alda Capturer,Hand One,Hand Two,Hand Three", "ZS", start("elwynn_goldshire", "A", "THEIRSMARK"), "Hand Three", "WHISPER")
--- B3. A release with four names: it stops too (the capture's time runs out over there).
+-- B3. A release with four names that nobody here can give a side to: it stops too.
 hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZR", "barrens_crossroads:w1:Orc Capturer:LATEMARK", "Hand Three", "WHISPER")
 advance(3)
 assert(#queued == 0 and #bnet == 0, "something else than the start of a capture of ours crossed with four names")
+
+-- 3.0.0: a release of ours crosses, as its start did; one of theirs does not go back.
+do
+    local real = Overlord.Fronts
+    local zone = { status = "in_progress", owner = "Horde" }
+    Overlord.Fronts = { GetZone = function() return zone end }
+    hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZR", "barrens_crossroads:w1:Orc Capturer:OURRELEASE", "Hand Three", "WHISPER")
+    zone = { status = "available", _remoteLeaseExpiredAt = clock - 1, _remoteLeaseExpiredOwner = "Horde" }
+    hear("Orc Capturer,Hand One,Hand Two,Hand Three", "ZR", "barrens_crossroads:w2:Orc Capturer:JUSTENDED", "Hand Three", "WHISPER")
+    zone = { status = "in_progress", owner = "Alliance" }
+    hear("Alda Capturer,Hand One,Hand Two,Hand Three", "ZR", "elwynn_goldshire:w1:Alda Capturer:THEIRRELEASE", "Hand Three", "WHISPER")
+    advance(3)
+    Overlord.Fronts = real
+    for _, marker in ipairs({ "OURRELEASE", "JUSTENDED" }) do
+        rows = queuedWith(marker)
+        assert(#rows == 1 and rows[1].crossOnly == true and bnetWith(marker) == 1 and sentWith(marker) == 0, "a capture given up did not cross: " .. marker)
+    end
+    assert(#queuedWith("THEIRRELEASE") == 0, "a release of the other side was sent back to it")
+end
 
 -- B4. Three names: the ordinary forward, as before (one packet, not two).
 sent, bnet, queued = {}, {}, {}
@@ -304,3 +323,47 @@ friends[1], friends.faction[777] = 777, "Alliance"
 net:NoteBNetHeard(777)
 assert(net:NoLinkToOtherFaction() == not net:HasLiveEnemyBridge() and net:HasLiveEnemyBridge(), "a live friend is a link")
 print("Cross hands: the fifth in line still tells its friends of the other side the start of a capture of ours, and nobody else")
+
+-- (C) 3.0.0: a capture given up before its start left the queue. The start is not sent after its
+-- release, ours or another player's, and the next wave of the same point is a start like any other.
+do
+    local function full(zone, side, wave, who)
+        return zone .. ":in_progress:0:0:" .. side .. ":" .. time() .. ":0:120:" .. who .. ":9:" .. wave
+    end
+    sent, bnet, queued = {}, {}, {}
+    net.peers["hand three"] = { name = "Hand Three", at = clock, via = "Hand Three", transport = "WHISPER", hops = 1 }
+    local function queuedNow(wave)
+        local n = 0
+        for _, p in ipairs(queued) do if p.kind == "ZS" and p.payload:find(wave, 1, true) then n = n + 1 end end
+        return n
+    end
+    -- Ours: the release goes first in the queue.
+    net:Broadcast("ZS", full("barrens_crossroads", "H", "wOURS_1", "Local Tester"))
+    net:Broadcast("ZR", "barrens_crossroads:wOURS_1:Local Tester")
+    advance(10)
+    assert(queuedNow("wOURS_1") == 1 and bnetWith("ZS|barrens_crossroads") == 0 and sentWith("ZS|barrens_crossroads") == 0,
+        "the start of a capture already given up was sent after its release")
+    assert(bnetWith("wOURS_1") >= 1, "fixture: the release itself was not sent")
+    -- The next wave of that point goes out.
+    net:Broadcast("ZS", full("barrens_crossroads", "H", "wOURS_2", "Local Tester"))
+    advance(10)
+    assert(bnetWith("wOURS_2") >= 1, "the next capture of that point was kept back")
+    -- Another player's start heard after its release stops here; his next one is passed on.
+    hear("Orc Capturer,Hand Three", "ZR", "barrens_crossroads:wHIS_1:Orc Capturer", "Hand Three", "WHISPER")
+    advance(5)
+    hear("Orc Capturer,Hand Three", "ZS", full("barrens_crossroads", "H", "wHIS_1", "Orc Capturer"), "Hand Three", "WHISPER")
+    -- (Somebody else's word is no release of his.)
+    hear("Other Player,Hand Three", "ZR", "barrens_crossroads:wHIS_2:Orc Capturer", "Hand Three", "WHISPER")
+    hear("Orc Capturer,Hand Three", "ZS", full("barrens_crossroads", "H", "wHIS_2", "Orc Capturer"), "Hand Three", "WHISPER")
+    advance(10)
+    local late, nextOne = 0, 0
+    for _, row in ipairs(bnet) do
+        if row.payload:find("|ZS|", 1, true) then
+            if row.payload:find("wHIS_1", 1, true) then late = late + 1 end
+            if row.payload:find("wHIS_2", 1, true) then nextOne = nextOne + 1 end
+        end
+    end
+    assert(late == 0, "a start heard after its release was passed on")
+    assert(nextOne >= 1, "a release said by somebody else stopped the start of a capture")
+end
+print("Cross hands: a start never travels after its own release, and the next capture of that point does")

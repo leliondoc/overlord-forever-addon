@@ -1052,7 +1052,7 @@ function SitesWeek.ToggleButton(parent, tipTitle, tipBody, onClick)
 end
 
 -- Une moitie du volet : bandeau de colonnes, panneau, lignes fixes defilees a la molette.
-function SitesWeek.Half(view, P, anchorPoint, columns, emptyText)
+function SitesWeek.Half(view, P, anchorPoint, columns, emptyText, tip)
     local header = CreateOfficialSubPanel(view, LB_GUILD_KEEP_W, LB_HEADER_H, P, { header = true })
     header:SetPoint(anchorPoint, view, anchorPoint, 0, 0)
     for _, col in ipairs(columns) do
@@ -1087,6 +1087,17 @@ function SitesWeek.Half(view, P, anchorPoint, columns, emptyText)
             fs:SetWordWrap(false)
             row.cells[c] = fs
         end
+        -- tip(GameTooltip, entry): what a row says on hover.
+        if tip then
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", function(self)
+                if not self.entry then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                tip(GameTooltip, self.entry)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", GameTooltip_Hide)
+        end
         row:Hide()
         half.rows[i] = row
     end
@@ -1116,6 +1127,7 @@ function SitesWeek.Paint(half, fill)
         local index = half.offset + i
         local entry = i <= visible and half.list[index] or nil
         local row = half.rows[i]
+        row.entry = entry
         if entry then
             fill(row.cells, entry, index)
             row:Show()
@@ -1375,21 +1387,29 @@ function SitesWeek.FillArenaRecent(cells, r)
     end
 end
 
--- The city leaders slain (CityBosses.lua), read from the same fold as the War Room's tab.
-function SitesWeek.FillBossGuild(cells, g, index)
-    SitesWeek.FillArenaGuild(cells, g, index)
+-- The city leaders slain (CityBosses.lua), read from the same fold as the War Room's tab. Equal guilds
+-- share their place.
+function SitesWeek.FillBossGuild(cells, g)
+    SitesWeek.FillArenaGuild(cells, g, g.place)
     cells[3]:SetText(g.kills)
 end
 
 function SitesWeek.FillBossFall(cells, kill)
     cells[1]:SetText(SitesWeek.ArenaAgo(kill.ts))
     cells[2]:SetText(Overlord.CityBosses:Name(kill.boss))
-    cells[3]:SetText(SitesWeek.Colored(TruncateTextToWidth(kill.guild, 146, "GameFontNormal"), kill.faction))
+    cells[3]:SetText(SitesWeek.Colored(TruncateTextToWidth(Overlord.CityBosses:ByText(kill), 146, "GameFontNormal"), kill.faction))
+end
+
+-- On hover: every guild of that assault.
+function SitesWeek.BossFallTip(tip, kill)
+    local bosses, c = Overlord.CityBosses, SitesWeek.RGB[kill.faction]
+    tip:AddLine(bosses:Name(kill.boss), 1, 0.82, 0)
+    bosses:AddKills(tip, { kill }, c[1], c[2], c[3], SitesWeek.ArenaAgo)
 end
 
 -- One column of the block: a title, and two pages that the parchment of their band swaps.
--- tip(GameTooltip): the lines of the title. pages: { columns, empty, fill, other (what the
--- parchment shows next) }.
+-- tip(GameTooltip): the lines of the title. pages: { columns, empty, fill, tip (of a row, or nil),
+-- other (what the parchment shows next) }.
 function SitesWeek.Column(view, P, point, title, tip, pages)
     local column = CreateFrame("Frame", nil, view)
     column:SetPoint(point, view, point, 0, 0)
@@ -1408,7 +1428,7 @@ function SitesWeek.Column(view, P, point, title, tip, pages)
         local frame = CreateFrame("Frame", nil, column)
         frame:SetAllPoints(column)
         frame:SetShown(i == 1)
-        local half = SitesWeek.Half(frame, P, "TOPLEFT", page.columns, page.empty)
+        local half = SitesWeek.Half(frame, P, "TOPLEFT", page.columns, page.empty, page.tip)
         half.frame, half.fill = frame, page.fill
         half.toggle = SitesWeek.ToggleButton(half.header, page.other, nil, function()
             GameTooltip_Hide()
@@ -1465,10 +1485,10 @@ function Overlord.LeaderboardUI:CreateArenaView(P)
                 { x = -26, w = 204, text = guilds, justify = "LEFT" },
                 { x = 98, w = 70, text = L.CITYBOSS_COL_KILLS or "Leaders" },
             } },
-            { other = guilds, fill = SitesWeek.FillBossFall, empty = none, columns = {
+            { other = guilds, fill = SitesWeek.FillBossFall, tip = SitesWeek.BossFallTip, empty = none, columns = {
                 { x = -122, w = 76, text = L.ARENA_COL_WHEN or "When" },
                 { x = -32, w = 96, text = L.CITYBOSS_COL_LEADER or "Leader", justify = "LEFT" },
-                { x = 92, w = 148, text = L.CITYBOSS_COL_BY or "Slain by", justify = "LEFT" },
+                { x = 92, w = 148, text = L.CITYBOSS_COL_BY or "Assault by", justify = "LEFT" },
             } },
         })
     end
@@ -1504,6 +1524,8 @@ function Overlord.LeaderboardUI:RefreshArena()
     if view.leaders then
         local fold = Overlord.CityBosses:Fold()
         view.leaders.pages[1].list, view.leaders.pages[2].list = fold.ranking, fold.list
+        -- (Painted again all the same: its ages move while the list does not.)
+        view.leaders.pages[2]._paintedList = nil
         SitesWeek.PaintColumn(view.leaders)
     end
 end
@@ -2325,7 +2347,7 @@ function Overlord.LeaderboardUI.OnGuildRowEnter(row)
     GuildRating.AddBreakdown(row._olGuildRating)
     local slain = Overlord.CityBosses and Overlord.CityBosses:GuildCount(entry.guild, entry.faction) or 0
     if slain > 0 then
-        GameTooltip:AddLine(string.format(L.CITYBOSS_GUILD_TIP or "City leaders slain this week: %d", slain), 1, 0.82, 0)
+        GameTooltip:AddLine(string.format(L.CITYBOSS_GUILD_TIP or "City leaders slain with this guild this week: %d", slain), 1, 0.82, 0)
     end
     GameTooltip:AddLine(L.LB_GUILD_TIP_CLICK or "Click: all its members", 0.6, 0.6, 0.6)
     GameTooltip:Show()

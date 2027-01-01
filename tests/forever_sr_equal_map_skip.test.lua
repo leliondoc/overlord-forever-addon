@@ -150,9 +150,8 @@ end
 -- (2) The answer: pages left out only for the requester alone, everything else kept.
 assert(loadfile("tests/forever_fortress_outpost.test.lua"))()
 local sync = Overlord.Sync
--- The victory journal rows of an answer (SyncVictoryBonus) must still go without the map.
-if not sync.AppendVictoryBonusToSrQueue then assert(loadfile("SyncVictoryBonus.lua"))() end
-assert(sync.AppendVictoryBonusToSrQueue, "fixture: the victory journal is not loaded")
+-- 3.0.0: the step of a line the requester lacks (a TV row of the answer) must still go without the map.
+assert(sync.AppendVictoriesToSrQueue, "fixture: no victory rows")
 Overlord.Relay = Overlord.Relay or {}
 local relay = Overlord.Relay
 local holders = { ["Same Tester"] = "sessA" }
@@ -161,7 +160,7 @@ relay.PeerHoldsOurMap = function(_, name, session) return session ~= nil and hol
 relay.IsDispatching = function(_, who) return relay.context ~= nil and relay.context.origin == who end
 relay.IsTargetedDispatch = function() return relay.context ~= nil and relay.context.targeted == true end
 local built, appended, journal = 0, 0, 0
-local realBuild, realAppend, realJournal = sync.BuildZoneAllSnapshotPages, sync.AppendOutpostToSrQueue, sync.AppendVictoryBonusToSrQueue
+local realBuild, realAppend, realJournal = sync.BuildZoneAllSnapshotPages, sync.AppendOutpostToSrQueue, sync.AppendVictoriesToSrQueue
 -- 2.3.0: the fight brackets (Recent activity) ride every map answer to the requester alone.
 local fights, fightsOnly = 0, nil
 local realFights = sync.AppendFrontActivityToSrQueue
@@ -169,7 +168,7 @@ sync.AppendFrontActivityToSrQueue = function(_, _, _, bracketsOnly) fights, figh
 sync.BuildZoneAllSnapshotPages = function(self, ...) built = built + 1; return realBuild(self, ...) end
 sync.AppendOutpostToSrQueue = function(self, ...) appended = appended + 1; return realAppend(self, ...) end
 if realJournal then
-    sync.AppendVictoryBonusToSrQueue = function(self, ...) journal = journal + 1; return realJournal(self, ...) end
+    sync.AppendVictoriesToSrQueue = function(self, ...) journal = journal + 1; return realJournal(self, ...) end
 end
 local realAfter, realTicker, realTime, realRandom = C_Timer.After, C_Timer.NewTicker, GetTime, math.random
 C_Timer.After = function(_, fn) fn() end
@@ -197,7 +196,7 @@ local function askRelayed(sender, targeted, session)
 end
 local b, a = askRelayed("Same Tester", true, "sessA")
 assert(b == 0 and a == 1, "a targeted request from a holder of our map got map pages, or lost its keep rows: " .. b .. "/" .. a)
-assert(journal == 1, "the victory journal rows were left out with the map pages")
+assert(journal == 1, "the step rows were left out with the map pages")
 assert(fights == 0, "fight brackets went to a neighbour that holds our map")
 b = askRelayed("Same Tester", true, "sessB")
 assert(b == 1, "a request of another session (after a /reload) got no map pages")
@@ -263,7 +262,7 @@ sync:OnSyncRequest("Same Tester", payload:gsub(":f~(%w+):", ":f~%1z:"), "WHISPER
 assert(built == 1 and lastScope == "G", "a malformed front list did not get the whole map")
 Overlord.Fronts.Registry.zz_extra = nil
 markedRequests = false
-sync.BuildZoneAllSnapshotPages, sync.AppendOutpostToSrQueue, sync.AppendVictoryBonusToSrQueue = realBuild, realAppend, realJournal
+sync.BuildZoneAllSnapshotPages, sync.AppendOutpostToSrQueue, sync.AppendVictoriesToSrQueue = realBuild, realAppend, realJournal
 sync.AppendFrontActivityToSrQueue = realFights
 relay.PeerHoldsOurMap, relay.IsDispatching, relay.IsTargetedDispatch = realHolds, realDispatching, realTargeted
 C_Timer.After, C_Timer.NewTicker, GetTime, math.random = realAfter, realTicker, realTime, realRandom

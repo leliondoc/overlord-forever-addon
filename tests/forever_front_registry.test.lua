@@ -116,7 +116,7 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
             for i = 1, #a do assert(zone.prereqZones[i] == a[i], frontId .. ": " .. zone.id .. " map prereqs differ") end
         end
     end
-    assert(fronts == 9, "nine fronts expected, got " .. fronts)
+    assert(fronts == 14, "fourteen fronts expected, got " .. fronts)
     local hillsbrad = Overlord.Fronts.Registry.hillsbrad
     assert(#hillsbrad.zones == 10, "Hillsbrad is a 10-point front")
     -- Each name on its own point (a shifted index in FrontLocales would still give
@@ -158,4 +158,4 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
     end
     assert(L.OUTPOST_HILLSBRAD_NAME and L.OUTPOST_HILLSBRAD_NAME ~= "", loc .. ": no Hillsbrad outpost name")
 end
-print("Forever front registry: structure, panel order and names of 9 fronts and every site in 9 languages OK")
+print("Forever front registry: structure, panel order and names of 11 fronts and every site in 9 languages OK")

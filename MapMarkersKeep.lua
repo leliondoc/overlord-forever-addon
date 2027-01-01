@@ -685,7 +685,9 @@ local projectedKeepPins = {}
 
 -- Meme echelle que les logos domination EK (pas les pins mine ~20 px)
 local function GetProjectedKeepPinSize(canvas, parent)
-    return math.floor(GetEKDominanceLogoSize(canvas, parent) + 0.5) -- already scaled by the icon size option
+    local size = GetEKDominanceLogoSize(canvas, parent) -- already scaled by the icon size option
+    if MM.StaffPinSize then size = MM:StaffPinSize(size) end
+    return math.floor(size + 0.5)
 end
 
 -- Projected keep or outpost icon: each setter runs only when its value changes (as the
@@ -809,7 +811,8 @@ function Overlord.MapMarkers:RefreshProjectedKeepPins()
     for siteKey, site in pairs(Overlord.GuildKeepSites) do
         local pin = projectedKeepPins[siteKey]
         if site and site.mapID and site.center
-            and Overlord.GuildKeep:ShouldProjectPinOnMap(site, projectionMapID) then
+            and Overlord.GuildKeep:ShouldProjectPinOnMap(site, projectionMapID)
+            and not (self.StaffHolds and self:StaffHolds(siteKey)) then
             expectedPins = expectedPins + 1
             if pin and pin.icon then
                 local nx, ny = GetMinePositionOnContinentMap(site, projectionMapID)
@@ -817,6 +820,7 @@ function Overlord.MapMarkers:RefreshProjectedKeepPins()
                     local x = nx * cw
                     local yDown = ny * ch
                     local ox, oy = GetOverlayPoint(canvas, parent, x, yDown)
+                    if self.StaffClear then ox, oy = self:StaffClear(siteKey, ox, oy, iconSize) end
                     if ox and oy then
                         local st = Overlord.GuildKeep:GetState(siteKey)
                         if PlaceMapPinCenter(pin, parent, ox, oy, iconSize) then
@@ -962,7 +966,8 @@ function Overlord.MapMarkers:RefreshProjectedOutpostPins()
     for siteKey, site in pairs(Overlord.OutpostSites) do
         local pin = projectedOutpostPins[siteKey]
         if site and site.mapID and site.center
-            and Overlord.Outpost:ShouldProjectOutpostPinOnMap(site, projectionMapID) then
+            and Overlord.Outpost:ShouldProjectOutpostPinOnMap(site, projectionMapID)
+            and not (self.StaffHolds and self:StaffHolds(siteKey)) then
             expectedPins = expectedPins + 1
             if pin and pin.icon then
                 local nx, ny = GetMinePositionOnContinentMap(site, projectionMapID)
@@ -970,6 +975,7 @@ function Overlord.MapMarkers:RefreshProjectedOutpostPins()
                     local x = nx * cw
                     local yDown = ny * ch
                     local ox, oy = GetOverlayPoint(canvas, parent, x, yDown)
+                    if self.StaffClear then ox, oy = self:StaffClear(siteKey, ox, oy, iconSize) end
                     if ox and oy then
                         local st = Overlord.Outpost:GetState(siteKey)
                         if PlaceMapPinCenter(pin, parent, ox, oy, iconSize) then

@@ -146,7 +146,7 @@ s.IsLargeEvent = function() return true end
 s:SendKillBroadcast("large-event-score")
 assert(sent[#sent][1] == "K" and sent[#sent][2] == "large-event-score",
     "Large-event kill stayed on the local raid/channel")
-local extras = { { type = "DX", payload = "second-front" }, { type = "VB", payload = "bonus" } }
+local extras = { { type = "DX", payload = "second-front" }, { type = "DY", payload = "bonus" } }
 net.Broadcast = function(_, _, _, actual)
     assert(actual == extras, "Community bundle lost its secondary payloads")
     return 1
@@ -200,11 +200,11 @@ do
     assert(s:ChannelCarries("EK", "x", true) and not s:ChannelCarries("EK", "x", false))
     -- Relay copies to the group: same Blizzard quota as the channel, no background pages,
     -- but captures, sieges, General and alerts keep their copy (pure check, no kill pacing).
-    for _, kind in ipairs({ "ZA", "VB", "LO", "LOC", "LK", "LC", "LR", "GK", "FK" }) do
+    for _, kind in ipairs({ "ZA", "LO", "LOC", "LK", "LC", "LR", "GK", "FK" }) do
         assert(not s:GroupCarries(kind, "x"), "Background " .. kind .. " still copied to the group")
     end
     assert(not s:GroupCarries("OP", "v1:site:neutral:1") and s:GroupCarries("OP", "v1:site:in_progress:1"))
-    for _, kind in ipairs({ "C", "ZS", "ZR", "OC", "TV", "FR", "GE", "GP", "GD", "GW", "K" }) do
+    for _, kind in ipairs({ "C", "ZS", "ZR", "OC", "TV", "GE", "GP", "GD", "GW", "K" }) do
         assert(s:GroupCarries(kind, "x"), kind .. " lost its group copy")
     end
     assert(s._channelKillAt == nil, "The group rule touched the channel kill pacing")

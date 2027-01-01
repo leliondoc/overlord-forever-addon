@@ -1078,6 +1078,10 @@ local function enemyCapture(p)
     elseif p.kind == "ZS" then
         local code = p.payload:match("^[^:]*:[^:]*:[^:]*:[^:]*:([AH]):")
         side = code == "A" and "Alliance" or code == "H" and "Horde" or nil
+    elseif p.kind == "TV" then
+        side = addon.Relay.VictoryOf(p.payload)
+    elseif p.kind == "BC" then
+        side = addon.CityBosses:SideOf(p.payload)
     end
     return (side == "Alliance" or side == "Horde") and side ~= mine
 end
@@ -1097,10 +1101,10 @@ function dir:KnowsZone(zoneId)
 end
 dir.FACT_SKEW = 900
 
--- The module behind a kind sent as the arena's: a capture of the pit, a city leader slain (2.9.0),
--- an ally who sees an enemy capturer.
+-- The module behind a kind sent as the arena's: a capture of the pit, an ally who sees an enemy
+-- capturer.
 function dir.ArenaModule(kind)
-    return kind == "AC" and addon.Arena or kind == "BC" and addon.CityBosses or kind == "LW" and addon.LayerGate or nil
+    return kind == "AC" and addon.Arena or kind == "LW" and addon.LayerGate or nil
 end
 
 -- What the chain does with a broadcast: "fact", "start" (a siege starting; zone, wave), "release"
@@ -1119,9 +1123,11 @@ local function chainShape(p)
         return gka and gka.ChainCoverKey and gka:ChainCoverKey(payload) and "fact" or nil
     end
     if kind == "CH" then return addon.HelpCall and addon.HelpCall:Valid(payload) and "fact" or nil end
+    -- A city leader slain and the guilds of the assault.
+    if kind == "BC" then return addon.CityBosses and addon.CityBosses:Valid(payload) and "fact" or nil end
     if kind == "K" then return #p.path == 1 and "rank" or nil end
     -- Gurubashi Arena capture (Arena.lua AC): last of all (the bucket's spare, ARENA_PER_MIN).
-    if kind == "AC" or kind == "BC" or kind == "LW" then
+    if kind == "AC" or kind == "LW" then
         local arena = dir.ArenaModule(kind)
         return arena and arena.ChainKey and arena:ChainKey(payload) and "fact" or nil
     end
@@ -1512,8 +1518,8 @@ function dir:HelpMayWhisper(least)
     takeTokens(0, 1)
     return self.chain.tokens >= (least or self.FORWARD_RESERVE + 3)
 end
--- 2.12.1: a capture (C, its final state, or one told as map news) that finds the bucket empty or the
--- minute full waits here and goes by the same whispers a little later: dropped, whoever stood
+-- 2.12.1: a capture (C, its final state, or one told as map news) or a victory (TV) that finds the
+-- bucket empty or the minute full waits here and goes by the same whispers a little later: dropped, whoever stood
 -- behind us kept the old owner for minutes. The bucket and the cover stay the judges: nothing more
 -- is sent in all, and a capture told meanwhile by another hand is not told again.
 dir.WAIT_MAX, dir.WAIT_SEC, dir.WAIT_AGE = 24, 8, 90
@@ -1521,21 +1527,27 @@ dir.WAIT_MAX, dir.WAIT_SEC, dir.WAIT_AGE = 24, 8, 90
 -- capture always finds a place.)
 -- (Who sees an enemy capturer too: a minute already full of battles, or a bucket a little short, and
 -- everybody behind us knew nobody to join. LW_WAIT of them at once.)
-dir.CH_WAIT, dir.LW_WAIT = 4, 2
+-- (The guilds that slew a city's leader too: a list of forty is four packets, told twice. BC_WAIT.)
+dir.CH_WAIT, dir.LW_WAIT, dir.BC_WAIT = 4, 2, 8
+-- 3.0.0: a capture given up, and a capture beginning. The only bridge of a faction had no token left
+-- when its friend told it a release: it alone knew, and all of its side kept the point as being taken
+-- until the clock ran out (two minutes). HOLD_WAIT of each at once.
+dir.HOLD_WAIT = 6
 local function isSightOfCapture(p)
     return p.kind == "LW" and p.payload:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%a)%.") ~= "b"
 end
 function dir:WaitForToken(p, shape, key, date, short)
     local net = addon.Relay
-    if shape == "release" or not (shape == "news" or shape == "retelling" or p.kind == "C" or (short and (p.kind == "CH" or isSightOfCapture(p)))
+    local hold = (shape == "release" or shape == "start") and shape or nil
+    if not (hold or shape == "news" or shape == "retelling" or p.kind == "C" or p.kind == "TV" or p.kind == "BC" or (short and (p.kind == "CH" or isSightOfCapture(p)))
         or (p.kind == "ZS" and net.IsCaptureEnd and net.IsCaptureEnd(p))) then return end
     local waiting = self.waiting or {}
     self.waiting = waiting
     local since = p.chainSince or now()
     if #waiting >= self.WAIT_MAX or now() - since >= self.WAIT_AGE then return end
-    local calls, most = 0, p.kind == "CH" and self.CH_WAIT or p.kind == "LW" and self.LW_WAIT
+    local calls, most = 0, p.kind == "CH" and self.CH_WAIT or p.kind == "LW" and self.LW_WAIT or p.kind == "BC" and self.BC_WAIT or hold and self.HOLD_WAIT
     for _, other in ipairs(waiting) do
-        if other.kind == p.kind then calls = calls + 1 end
+        if other.kind == p.kind and other.hold == hold then calls = calls + 1 end
         if most and calls >= most then return end
         if other.id == p.id and other.kind == p.kind and other.path[1] == p.path[1] then return end
         -- (Its final state, or a news of it: one capture takes one place.)
@@ -1549,7 +1561,7 @@ function dir:WaitForToken(p, shape, key, date, short)
     local path = {}
     for i, name in ipairs(p.path) do path[i] = name end
     waiting[#waiting + 1] = { region = p.region, id = p.id, at = p.at, target = "*", path = path, kind = p.kind,
-        payload = p.payload, heardOn = p.heardOn, coverKey = key, coverDate = date, chainOnly = true, chainSince = since, retelling = shape == "retelling" or nil,
+        payload = p.payload, heardOn = p.heardOn, coverKey = key, coverDate = date, chainOnly = true, chainSince = since, hold = hold, retelling = shape == "retelling" or nil,
         skipChannel = true, skipGroup = true, skipGuild = true }
     self.stats.chainWaited = (self.stats.chainWaited or 0) + 1
     if self.waitTimer then return end
@@ -1581,7 +1593,7 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         key, window = addon.GuildKillAlert:ChainCoverKey(p.payload), self.GW_COVER_SEC
         if not key then return nil end
     end
-    local arena = p.kind == "AC" or p.kind == "BC" or p.kind == "LW"
+    local arena = p.kind == "AC" or p.kind == "LW"
     local arenaWaiting
     if arena then
         key, arenaWaiting = self.ArenaModule(p.kind):ChainKey(p.payload)
@@ -1693,7 +1705,8 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
         -- Told already. Our own report of a capture gives way only to a copy heard just now and
         -- dated at least as late (a copy made up in advance must not silence the capturer).
         local cover = (arena and chain.arenaCover or chain.cover)[key]
-        local limit = (own and date) and math.min(window, self.OWN_COVER_SEC) or window
+        -- (A victory too: its capturer says it once more 20 s later.)
+        local limit = (own and (date or p.kind == "TV")) and math.min(window, self.OWN_COVER_SEC) or window
         if cover and at - cover.at < limit and not (date and date > (cover.date or 0)) then
             stats.chainCovered = stats.chainCovered + 1
             -- Our own fight bracket told already: taken (FrontActivity must not send it again).
@@ -1951,7 +1964,9 @@ function dir:ChainTargets(p, fragmentCount, deferCommit)
             return nil
         end
     end
-    local reserve = help and (own and self.FORWARD_RESERVE or self.SIGHT_RESERVE)
+    -- (A city leader's guilds, our own too: a kill total always finds its tokens behind them.)
+    local reserve = (help and (own and self.FORWARD_RESERVE or self.SIGHT_RESERVE))
+        or (p.kind == "BC" and self.SIGHT_RESERVE)
         or (not arena and (fight or beat) and self.FK_RESERVE)
         or (not own and self.FORWARD_RESERVE)
         -- (2.12.1: a capture older than two minutes told by us as map news, or one that waited: our own

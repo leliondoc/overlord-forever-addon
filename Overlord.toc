@@ -9,7 +9,7 @@
 ## Notes-ruRU: Захват зон на фронтах открытого мира (WoW Forever): синхронизация, карта, рейтинг.
 ## Notes-ptBR: Captura de zonas nas frentes do mundo aberto (WoW Forever): sincronização, mapa e classificação.
 ## Notes-zhCN: WoW Forever 开放世界战线的区域占领：同步、地图与排行榜。
-## Version: 2.12.1
+## Version: 3.0.0
 ## SavedVariables: OverlordDB
 ## SavedVariablesPerCharacter: OverlordCharDB
 ## IconTexture: Interface\AddOns\Overlord\Textures\overlord_minimap
@@ -23,6 +23,7 @@ Locales_ptBR.lua
 Locales_zhCN.lua
 ForeverLocaleFixes.lua
 FrontLocales.lua
+CampaignLocales.lua
 GroupFinderLocales.lua
 GuildHallLocales.lua
 RankLocales.lua
@@ -31,13 +32,14 @@ Core.lua
 RealmPools.lua
 UIShared.lua
 Fronts.lua
+Campaign.lua
+CampaignLog.lua
 Zones.lua
 Ressources.lua
 Leaderboard.lua
 Sync.lua
 SyncStrategicSites.lua
 SyncDomination.lua
-SyncVictoryBonus.lua
 SyncResolution.lua
 SyncAux.lua
 ZoneCaptureLease.lua
@@ -61,6 +63,7 @@ SyncDirectory.lua
 MapMarkers.lua
 MapMarkersKeep.lua
 MapWorldEmblems.lua
+MapCampaign.lua
 General.lua
 GeneralSync.lua
 GeneralMap.lua
@@ -96,8 +99,14 @@ LeaderboardUI.lua
 LifetimeUI.lua
 ToolsUI.lua
 WarRoom.lua
+WarTable.lua
+MapStaff.lua
 BattleReportUI.lua
+CampaignUI.lua
+CampaignNotice.lua
 GuildHall.lua
+GuildKills.lua
+GuildKillsUI.lua
 GuildHallUI.lua
 SettingsPanel.lua
 LayerJumper.lua

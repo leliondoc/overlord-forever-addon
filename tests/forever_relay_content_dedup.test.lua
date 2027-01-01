@@ -85,8 +85,6 @@ end
 -- kind, payload of the shared content, lane fill needed to be "busy", filler
 -- kind/payload (same lane as the content).
 local suites = {
-    { kind = "VB", payload = function(n) return "10:front" .. n .. ":5:srcA" end, busy = 12,
-      filler = function(i) return "1:fill" .. i .. ":1:src" end, fillKind = "VB" },
     { kind = "LO", payload = function(n) return "outpost" .. n .. ":Guild One:A:100:200:global" end, busy = 42,
       filler = function(i) return "filler-" .. i end, fillKind = "GR" },
     { kind = "OP", payload = function(n) return "v1:outpost" .. n .. ":held:0:Guild One:A:1:2:3:3600:global:0" end,

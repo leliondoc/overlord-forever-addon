@@ -63,7 +63,7 @@ pendant sept jours), l’historique complet étant archivé hors du jeu.
 
 ## Fronts de guerre
 
-Overlord Forever gère neuf fronts indépendants avec leurs zones de capture, prérequis et capitales de faction :
+Overlord Forever gère onze fronts avec leurs zones de capture, prérequis et capitales de faction :
 
 - **Hautes-terres d'Arathi** (`arathi`), deux routes entre le Refuge de l'Ornière et Trépas-d'Orgrim (redessinées en 2.9.0)
 - **Loch Modan** (`loch_modan`)
@@ -74,15 +74,20 @@ Overlord Forever gère neuf fronts indépendants avec leurs zones de capture, pr
 - **Contreforts de Hautebrande** (`hillsbrad`), deux routes autour de la colline de Darrow entre Austrivage et Moulin-de-Tarren
 - **Tanaris** (`tanaris`), deux routes autour du désert Abysséen entre la crique des Gréements (Alliance, côte est) et la vallée des Chardonniers (Horde, ouest)
 - **Rives Claires** (`riverglades`), deux routes entre Farholde (Alliance, sud) et Rog'mar (Horde, centre)
+- **Dun Morogh** (`dun_morogh`, 3.0.0), deux routes entre le pied de la rampe de Forgefer (Alliance) et le lac du Lit d'Helm (Horde)
+- **Clairières de Tirisfal** (`tirisfal`, 3.0.0), deux routes entre l'avant-poste des Croisés (Alliance) et les ruines de Lordaeron (Horde)
 
-**Un front par jour (2.12.0, à l'essai).** `Fronts.ONE_FRONT_PER_DAY` n'ouvre qu'un front par journée de campagne. Le front du jour se calcule de la même façon sur tous les clients, à partir de la semaine et du jour de campagne : aucun message, aucun tirage local. La journée change à l'heure du reset hebdomadaire de la région. Chaque front revient après 7 à 11 jours, jamais deux jours de suite.
+- **Sombrivage** (`darkshore`), **Les Serres-Rocheuses** (`stonetalon`) et **Les Tarides** (`barrens`), 3.0.0, dix points chacun
 
-- Sur un front fermé, rien ne commence et rien ne s'obtient : ni capture, ni siège, ni victoire.
-- Ce que les autres envoient pour un front fermé est refusé à la réception. Un fait durable (point pris, victoire) compte selon sa propre date : il doit tomber dans le jour où son front était ouvert. Tous les clients donnent donc la même réponse, quel que soit le moment où ils l'apprennent.
-- Une fin (siège arrêté, point redevenu libre) n'est jamais refusée.
-- Un front fermé n'est dessiné ni sur sa carte, ni sur celle du continent (points, liens, emblèmes). Le panneau et la War Room le montrent encore, marqué fermé.
-- Les victoires honorables, les Guild Keeps, tous les avant-postes (ceux des fronts fermés compris), l'arène des Gurubashi et les chefs de ville ne changent pas.
-- Les versions antérieures n'échangent plus les captures de front avec la 2.12.0.
+**Le front mouvant (3.0.0, `Campaign.lua`).** Un front est ouvert sur chaque continent, le même pour tout le monde. Trois lignes : Royaumes de l'Est, une route une semaine sur deux (Tirisfal, Hautebrande, Arathi, Loch Modan, Dun Morogh, ou Hautebrande, Arathi, Rives Claires, Carmines, Elwynn), et Kalimdor (Durotar, Les Tarides, Les Serres-Rocheuses, Orneval, Sombrivage). Gagner le front ouvert avance la ligne d'un front vers la ville ennemie ; chaque front repart de zéro à chaque ouverture. Le reset hebdomadaire ramène chaque ligne à son front du milieu (Arathi ou Rives Claires, et Les Serres-Rocheuses).
+
+- La seule donnée partagée est un petit registre par continent (le dernier pas de la ligne). Les registres se fusionnent par un ordre strict : tout ordre d'arrivée donne le même état. Le front ouvert, la ville assiégée, les tenants et la barre de domination se calculent à partir du registre, de l'heure du serveur et de la semaine.
+- Le registre voyage dans les messages existants (capture, présence, demande et réponse de carte, victoire). Rien de reçu n'est refusé parce que ce client croit un autre front ouvert.
+- La capitale ennemie peut être attaquée 60 minutes après l'ouverture du front. Sa prise est le pas.
+- Après le dernier front d'une ligne, la capitale ennemie est assiégée 60 minutes au plus. La mort de son chef est un pas de la ligne, fait par les clients qui l'ont vue : elle arrête le siège, ramène la ligne au front du milieu, est annoncée à tous et créditée à toutes les guildes vues à l'assaut. Si la ville tient l'heure, l'horloge du serveur suffit : le front recule d'un cran, et la victoire suivante porte cette issue dans son histoire.
+- Sur un front fermé, rien ne commence : ni capture, ni siège, ni victoire.
+- Les victoires honorables, les Guild Keeps, tous les avant-postes, l'arène des Gurubashi et le tableau des chefs de ville ne changent pas.
+- Les versions antérieures n'échangent plus les captures ni les victoires de front avec la 3.0.0.
 
 **Une seule carte pour les deux factions.** Deux liens portent les captures d'une faction à l'autre : un ami Battle.net de l'autre faction, et un groupe ou raid qui réunit les deux factions. Le chuchotement ne traverse pas les factions. Dans un tel groupe, une capture de notre faction est dite une fois ; une capture de l'autre faction est ensuite répétée à la nôtre par quelques membres. Un membre dont la carte diffère demande au groupe les fronts qui diffèrent, et seulement eux. Sans aucun de ces liens, chaque faction garde sa propre carte ; `/ov network` le signale.
 
@@ -110,6 +115,7 @@ Le panneau principal permet de basculer entre les fronts disponibles. Les pins e
 - Présence : elle porte aussi notre marque Layers OL (`~s`, lue comme un SH quand la présence vient de son auteur) ; sans le canal, l'infobulle du layer montre ainsi les joueurs avec qui on échange, en plus du groupe et des amis Battle.net.
 - Layers OL (2.7.0, `Core.lua`, `Overlord.Shard`) : depuis le correctif 1.60.1, le layer ne se lit plus dans les GUID. Chaque client tire une marque = étiquette × 1000 + numéro (étiquette 100 à 999999 tirée au hasard, numéro 0 ou 1 à 999 lu dans l'étiquette — étiquette modulo 999, plus 1, ou le suivant libre si une autre étiquette entendue le porte : deux joueurs qui prennent la même étiquette affichent le même code sans s'être parlé), qui tient dans tous les champs de layer existants (SH, `~s`, ZS, mines, ZD) : aucun format ne change. Deux marques fusionnent quand un joueur que le jeu nous montre (barre de nom, cible, survol, membre du groupe à portée) dit la sienne au moins 6 s après être entré en vue ; seule sa propre parole compte, datée du moment où il l'a dite. Même étiquette = même layer, prouvé ; deux étiquettes différentes ne prouvent rien. Une alerte de capture affiche la marque portée par la ligne de la capture elle-même (« (le tien) » quand c'est notre layer), jamais une recherche par nom ; pendant sa propre capture, la marque du capteur ne change pas (60 s après chaque ligne). La marque est abandonnée à un écran de chargement, à UNIT_PHASE, à l'entrée dans un groupe et au changement de front. Rejoindre le layer d'une capture ou d'une bataille (2.10.0, `LayerGate.lua`, `CallAnswer.lua`) : une invitation de groupe ordinaire par un allié qui y est, puis le jeu déplace lui-même le joueur. Un allié qui ne peut pas inviter (simple membre d'un groupe) transmet la demande (`F:`) à son chef, ou à un assistant qui a Overlord si le chef ne l'a pas. Pour une bataille ou un ennemi, seulement si le chef est à l'écran ou sur la même carte. Le demandeur l'apprend (`R:l:`, 2.10.1) quand le destinataire a Overlord et que le chef est proche ; le destinataire décide d'un clic.
 - Outils (2.11.0, `ToolsUI.lua`) et Vos batailles (`BattleReport.lua`, `BattleReportUI.lua`) : deux panneaux accrochés au panneau principal, sans aucun message réseau. Le compte rendu est local, par personnage (dix batailles au plus, `OverlordCharDB.battles`), fait de ce que ce client a vu ou entendu. Les ennemis marqués par le joueur (20 au plus, `OverlordCharDB.enemyMarks`) ne sont envoyés à personne.
+- Guildes ennemies (3.0.0, `GuildKills.lua`, `GuildKillsUI.lua`) : troisième onglet de la fenêtre de guilde, ouvert aussi sans guilde, sans aucun message réseau. Nos propres coups fatals en monde ouvert, comptés par guilde ennemie (total, semaine, date du dernier) et par personnage (`OverlordCharDB.guildKills`, 200 guildes au plus). La guilde se lit sur la victime encore visible, sinon dans le classement ; inconnue, le coup fatal est compté à part et rejoint sa guilde si elle est connue dans les 15 minutes (40 noms retenus au plus). Les assistances ne sont pas comptées : le jeu ne nomme pas leur victime. La page d'accueil de la fenêtre (onglet Forteresse, sans guilde aussi) en montre la forme courte : la guilde suivie, puis les plus tuées de la semaine, cinq lignes en tout.
 - Rejoindre un layer (2.11.0) : l'invitation d'un allié à qui l'on vient de demander est acceptée automatiquement, jamais quand elle coûterait une file d'attente. L'option « Ouvrir mon raid aux demandes de layer » (`joinRaid`, désactivée par défaut) invite sans clic les alliés de passage, 10 à la fois au plus.
 - Rejoindre un combat (2.12.0) : dans l'activité récente, chaque combat de 10 victoires honorables ou plus a un bouton (la fenêtre Layers en liste quatre au plus). Il demande une invitation à un allié entendu sur place dans les dernières minutes ; aucun message ne part sans clic.
 - Appel à l'aide (2.12.0, `HelpCall.lua`, `HelpAlert.lua`) : un clic prévient les joueurs Overlord de sa faction qui sont dans la même zone (message `CH`, une trentaine d'octets, jamais vers l'autre faction). Un appel toutes les cinq minutes par joueur, une fenêtre par minute au plus chez celui qui le lit, coupé en instance. Personne ne répond sans cliquer.
@@ -139,8 +145,8 @@ fronts, bonus, stocks) empruntent également ce réseau.
 
 - **Activité récente** des fronts sur les cinq dernières minutes.
 - Liste des **zones de contrôle** dans le volet latéral (grille deux colonnes, tooltips, icônes carte).
-- Barre de **domination hebdomadaire** par front (secondes de contrôle, bonus victoire/bois).
-- Barre des **victoires honorables du jour** (2.12.0, `KillBar.lua`) sur le front ouvert, sous la barre de domination. Affichage seul : elle ne change ni les captures ni les classements.
+- Barre de **domination hebdomadaire** : une victoire de front de la semaine vaut 1 % pour son camp.
+- Barre des **victoires honorables du front ouvert** (`KillBar.lua`, 3.0.0 : un compte par continent, remis à zéro quand son front se déplace), sous la barre de domination. Elle suit le continent du joueur, ou sa capitale assiégée. Affichage seul : elle ne change ni les captures ni les classements.
 - Compteur de forces alliées / ennemies sur le front.
 - **Guilde d'un point** (2.12.0) : la guilde qui a pris un point de front voyage avec sa capture ; les infobulles du panneau et de la carte la nomment.
 - Classement des contributeurs (captures, éliminations).
@@ -158,7 +164,7 @@ fronts, bonus, stocks) empruntent également ce réseau.
 
 ### Autres systèmes
 
-- **Victoires honorables Blizzard (VH)** en monde ouvert, à tous les niveaux : une hausse du compteur officiel donne exactement autant de crédits. Exception (2.10.1) : en JcJ libre (Arène de Gurubashi), une victime de notre propre faction tuée par notre groupe ne compte pas. Les coups fatals et les cibles supposées à la mort ne donnent aucun crédit supplémentaire. Le front du jour ajoute seulement du platine. Les instances (BG, arènes, donjons et raids) sont exclues.
+- **Victoires honorables Blizzard (VH)** en monde ouvert, à tous les niveaux : une hausse du compteur officiel donne exactement autant de crédits. Exception (2.10.1) : en JcJ libre (Arène de Gurubashi), une victime de notre propre faction tuée par notre groupe ne compte pas. Les coups fatals et les cibles supposées à la mort ne donnent aucun crédit supplémentaire. Un front ouvert ajoute seulement du platine. Les instances (BG, arènes, donjons et raids) sont exclues.
 - Le classement affiche jusqu’à **5 000 joueurs connus**. Les clients à jour échangent jusqu’à 5 000 joueurs par pages reprenables, kills et captures à partir de la version 1.8.0, races à partir de la 1.8.1 (la 1.8.0 ne connaît pas la race Skyborne). Le tri, la préparation du transfert et les envois sont répartis dans le temps ; seules les lignes visibles sont dessinées.
 - Les totaux reçus par synchronisation sont acceptés jusqu’à **5 000 VH par joueur et par campagne**, incluses. Au-delà, le total reçu est refusé. Les clients antérieurs à 1.0.13 refusent encore les totaux supérieurs à 1 000 ; tous les participants doivent mettre à jour pour partager ces scores. Le compteur local de VH continue de progresser indépendamment de ce seuil réseau.
 - Une fois affiché, le dernier tableau est conservé en mémoire et dans `OverlordDB`. À la prochaine connexion, ce cache borné apparaît immédiatement, avec la flèche verte de synchronisation dans l’en-tête, pendant la préparation des données locales. Il ne déclenche aucun transfert et ne remplace jamais les scores ; les mises à jour réseau continuent en arrière-plan. Une autre campagne, un autre pool ou un format incompatible invalide ce cache. Il ne peut pas survivre au défaut de chargement de toutes les SavedVariables décrit plus haut.
@@ -174,16 +180,20 @@ fronts, bonus, stocks) empruntent également ce réseau.
   (repère sur la carte, l'appelant est prévenu) et « Rejoindre » (invitation ordinaire du jeu, envoyée par le client de
   l'appelant) ; la ligne d'un assaut allié sur un fort ou un avant-poste porte « Rejoindre ». Chuchotements seulement,
   jamais relayés, rien en instance. Touches dans `Bindings.xml`, commandes `/ov horn`, `/ov coming`, `/ov join`.
-- **Chefs de capitale** (2.9.0, `CityBosses.lua`) : la mort d'un chef est créditée à la guilde la plus nombreuse du raid,
-  gardée aussitôt, dite par ses membres à tour de rôle, puis rattrapée de voisin en voisin (`SideBoards.lua`). Affichée
-  dans la Salle de Guerre et dans le classement, à droite de l'arène de Gurubashi (bouton parchemin : guildes, puis
-  derniers tombés). **VH à vie** (`LifetimeBoard.lua`) : le total du jeu, dit toutes les 6 h par chaque client, les 64
-  premiers rattrapés d'abord. Ces deux tableaux et l'arène passent en dernier sur le réseau : un délai d'une heure y est
-  normal, une perte ne l'est pas. D'où, depuis l'audit du 2026-12-14 : trois récits gardés par mort et par guilde (un
-  témoin qui change de guilde ne fait pas refuser la mort aux suivants), 900 lignes de chefs et 2 000 prises d'arène par
-  semaine (plus que ce que la semaine peut produire pour l'arène), une page arrivée en retard est lue, un parcours coupé
-  reprend où il s'est arrêté, et une ligne ancienne manquante est cherchée page par page, une fois par heure au plus. Deux guildes
-  qui disent la mort d'un même chef à plus de 180 s d'écart comptent pour deux morts (`GUILDS_SEC`). Une prise d'arène
+- **Chefs de capitale** (3.0.0, `CityBosses.lua`) : la mort d'un chef est créditée à toutes les guildes vues au combat
+  contre lui (liste de menace, cible du chef, compteur de dégâts du jeu hors combat), quelle que soit leur taille. L'objet
+  partagé est un ensemble de noms complets par mort ; deux ensembles s'unissent, dans n'importe quel ordre. Chaque client
+  du camp des vainqueurs dit les guildes que personne n'a encore dites (`BC`, à tour de rôle avec les victoires
+  honorables). Rattrapage : une marque de cinq caractères dans la demande de carte (`SR`) pendant six heures, puis le
+  tableau « F » de `SideBoards.lua`. Pendant un siège, la chute est annoncée tout de suite sans guilde, et la liste
+  entière dans le chat 75 s après la mort. Un raid où personne n'a Overlord, et que personne d'équipé ne voit, reste
+  invisible. Affichée dans la Salle de Guerre et dans le classement, à droite de l'arène de Gurubashi (bouton parchemin :
+  guildes, puis derniers tombés). **VH à vie** (`LifetimeBoard.lua`) : le total du jeu, dit toutes les 6 h par chaque client, les 64
+  premiers rattrapés d'abord. Le rattrapage de ces deux tableaux et l'arène passent en dernier sur le réseau : un délai d'une heure y est
+  normal, une perte ne l'est pas. D'où, depuis l'audit du 2026-12-14 : 2 000 prises d'arène par
+  semaine (plus que ce que la semaine peut produire), une page arrivée en retard est lue, un parcours coupé
+  reprend où il s'est arrêté, et une ligne ancienne manquante est cherchée page par page, une fois par heure au plus. Deux
+  morts d'un même chef à moins de 15 min comptent pour une (`SLOT`) ; 200 guildes par mort, 300 morts par semaine. Une prise d'arène
   dont le joueur a changé de guilde depuis est crue si le tableau d'un voisin la porte (`MOVED_GUILDS`).
 - **Commandant** : rôle du chef de groupe sur un front, position sur la carte/minimap,
   badge de nameplate et libération du rôle à la mort ou à la perte du commandement.
@@ -205,7 +215,8 @@ Alias : `/ov` et `/overlord`. Tapez **`/ov help`** en jeu pour la liste complèt
 |---|---|
 | `/ov` | Liste les commandes |
 | `/ov show` / `hide` / `toggle` | Affiche, cache ou bascule l'interface |
-| `/ov map` / `map full` / `map compact` / `map off` | Affichage de la carte du monde : compact (par défaut, nom écrit dans le cercle), complet ou masqué ; sans argument, passe au mode suivant (aussi le bouton Overlord dans le coin de la carte) |
+| `/ov map` / `map compact` / `map full` / `map circles` / `map off` | Affichage de la carte du monde : compact (par défaut, nom écrit dans le cercle), complet, cercles seuls ou masqué ; sans argument, passe au mode suivant (aussi le bouton Overlord dans le coin de la carte) |
+| `/ov map war` | Mode campagne sur la carte (aussi dans les Outils) : allume ou éteint la table de la Salle de Guerre sur les cartes de Kalimdor et des Royaumes de l'Est ; éteint par défaut, les autres cartes gardent leur affichage |
 | `/ov status` | État de toutes les zones du front |
 | `/ov zones` | Zones disponibles avec coordonnées |
 | `/ov where` | Bascule l'indicateur de zone |
@@ -221,7 +232,7 @@ Alias : `/ov` et `/overlord`. Tapez **`/ov help`** en jeu pour la liste complèt
 
 **Échap → Options → AddOns → Overlord** : échelle UI, opacité des overlays carte/minimap, notifications chat, waypoint automatique, affichage minimap, etc.
 
-Carte du monde : trois modes (compact par défaut, avec le nom écrit dans le cercle ; complet ; masqué), dans les options, le menu Filtres de la carte, le menu de suivi de la minicarte, le bouton Overlord dans le coin de la carte et `/ov map`.
+Carte du monde : quatre modes (compact par défaut, avec le nom écrit dans le cercle ; complet ; cercles seuls ; masqué), dans les options, le menu Filtres de la carte, le menu de suivi de la minicarte, le bouton Overlord dans le coin de la carte et `/ov map`.
 
 ## Releases
 
@@ -241,5 +252,5 @@ La bêta peut toujours omettre de charger les SavedVariables. Le correctif empê
 
 Les guildes et factions déjà connues ne sont plus remplacées par les copies du classement envoyées par des tiers. Les changements de guilde et les départs doivent venir du personnage concerné ; ses déclarations corrigent les anciennes informations relayées, même si celles-ci portent une date plus récente. Un relais peut toujours renseigner une guilde inconnue. Une affiliation déjà erronée doit être corrigée par le personnage ou par une restauration locale vérifiée.
 
-La monnaie fictive des mines s’appelle **platine** dans l’interface (avant la 2.0.4 : **coins**), y compris pour le bonus du front du jour. Les contrats et dons en véritable or du jeu conservent leur libellé.
+La monnaie fictive des mines s’appelle **platine** dans l’interface (avant la 2.0.4 : **coins**), y compris pour le bonus des fronts ouverts. Les contrats et dons en véritable or du jeu conservent leur libellé.
 

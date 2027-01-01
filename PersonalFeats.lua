@@ -23,6 +23,13 @@ local FEAT_DEFS = {
       en = { "Front Conqueror", "Capture a point on 8 different war fronts." },
       fr = { "Conquérant des fronts", "Capturer un point sur 8 fronts différents." } },
 
+    -- 3.0.0: the campaign (CampaignLog.lua). Texts: CampaignLocales.lua.
+    { id = "campaign_1",    kind = "count", field = "frontWins", goal = 1,    points = 10, icon = "Interface\\Icons\\INV_BannerPVP_01" },
+    { id = "campaign_10",   kind = "count", field = "frontWins", goal = 10,   points = 15, icon = "Interface\\Icons\\INV_Banner_03" },
+    { id = "campaign_50",   kind = "count", field = "frontWins", goal = 50,   points = 25, icon = "Interface\\Icons\\INV_Sword_48" },
+    { id = "citysiege_1",   kind = "count", field = "sieges",    goal = 1,    points = 10, icon = "Interface\\Icons\\INV_Misc_Key_14" },
+    { id = "citysiege_10",  kind = "count", field = "sieges",    goal = 10,   points = 25, icon = "Interface\\Icons\\INV_Misc_Bomb_04" },
+
     { id = "nemesis_1",     kind = "count", field = "nemesis",   goal = 1,    points = 10, icon = "Interface\\Icons\\Ability_Rogue_Eviscerate",
       en = { "Bounty Claimed", "Land 1 killing blow on an enemy Nemesis." },
       fr = { "Prime encaissée", "Porter 1 coup fatal sur un Némésis ennemi." } },
@@ -74,6 +81,9 @@ local FEAT_DEFS = {
 PF.DEFS = FEAT_DEFS
 
 local COUNT_FIELDS = { "nemesis", "captors", "arena", "sites", "genClaim", "genSlay", "platinum" }
+-- Counts added later: in the seal only once they are more than zero, so that a record sealed
+-- before them stays valid.
+local LATER_FIELDS = { "frontWins", "sieges" }
 local SET_FIELDS = { "fronts", "keeps" }
 
 -- The Forever full name ("First Last") only: before it is known (an empty name) nothing is
@@ -122,6 +132,10 @@ function PF:ComputeSeal(name, rec)
         local f = COUNT_FIELDS[i]
         h = HashMix(h, f .. "=" .. tostring(PosInt(rec[f])) .. ";")
     end
+    for i = 1, #LATER_FIELDS do
+        local n = PosInt(rec[LATER_FIELDS[i]])
+        if n > 0 then h = HashMix(h, LATER_FIELDS[i] .. "=" .. n .. ";") end
+    end
     for i = 1, #SET_FIELDS do
         local f = SET_FIELDS[i]
         h = HashMix(h, f .. "=" .. SortedSetKeys(rec[f]) .. ";")
@@ -139,6 +153,7 @@ local function RecordWeight(rec)
     if type(rec) ~= "table" then return -1 end
     local w = SetSize(rec.unlocked) * 10000
     for i = 1, #COUNT_FIELDS do w = w + PosInt(rec[COUNT_FIELDS[i]]) end
+    for i = 1, #LATER_FIELDS do w = w + PosInt(rec[LATER_FIELDS[i]]) end
     for i = 1, #SET_FIELDS do w = w + SetSize(rec[SET_FIELDS[i]]) * 100 end
     return w
 end
@@ -146,6 +161,7 @@ end
 local function CloneRecord(rec)
     local out = { v = SEAL_VERSION, seal = rec.seal, unlocked = {}, fronts = {}, keeps = {} }
     for i = 1, #COUNT_FIELDS do out[COUNT_FIELDS[i]] = PosInt(rec[COUNT_FIELDS[i]]) end
+    for i = 1, #LATER_FIELDS do out[LATER_FIELDS[i]] = PosInt(rec[LATER_FIELDS[i]]) end
     for i = 1, #SET_FIELDS do
         local f = SET_FIELDS[i]
         if type(rec[f]) == "table" then
@@ -211,14 +227,14 @@ local function DefTitle(def)
     local L = Overlord.L
     local k = "FEAT_TITLE_" .. def.id:upper()
     if L and L[k] then return L[k] end
-    return (IS_FR and def.fr[1]) or def.en[1]
+    return def.en and (IS_FR and def.fr[1] or def.en[1]) or def.id
 end
 
 local function DefSub(def)
     local L = Overlord.L
     local k = "FEAT_SUB_" .. def.id:upper()
     if L and L[k] then return L[k] end
-    return (IS_FR and def.fr[2]) or def.en[2]
+    return def.en and (IS_FR and def.fr[2] or def.en[2]) or ""
 end
 
 local function ProgressOf(rec, def)
@@ -297,6 +313,10 @@ end
 function PF:RecordFrontCapture(frontId)
     return CreditSet("fronts", frontId)
 end
+
+-- A front of the campaign won by our side where we have fought; a besieged city where we fight.
+function PF:RecordFrontWin() return CreditCount("frontWins", 1) end
+function PF:RecordSiege() return CreditCount("sieges", 1) end
 
 function PF:RecordNemesisKill()
     return CreditCount("nemesis", 1)

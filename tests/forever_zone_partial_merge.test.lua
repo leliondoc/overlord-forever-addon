@@ -614,7 +614,7 @@ do
     local function served()
         local sum, digest, newest = 0, 0, 0
         for _, page in ipairs(snapshot()) do
-            for entry in page:match("|(.*)$"):gmatch("[^,]+") do
+            for entry in sync:UnfoldMap(page:match("|(.*)$")):gmatch("[^,]+") do
                 local id, code, _, ct = strsplit(":", entry)
                 if code == "A" or code == "H" then
                     ct = math.floor(tonumber(ct) or 0)

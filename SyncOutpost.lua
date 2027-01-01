@@ -786,23 +786,11 @@ local outpostMapStamps = { at = -1000, served = 0, known = 0 }
 -- that date: clients of the previous release do not know it, and its tenant would keep
 -- their stamps different from ours for good (map pulls, no map skip between the two).
 -- Its captures still travel live and in map replies.
--- 2.12.1: the same, until CLOSED_DAY_STAMP_FROM, for an outpost of a front held since a day that
--- front was closed: 2.12.0 refuses that capture, and its stamps, never equal to ours again, would hide
--- behind them a front point missed by one of us (map pulls for nothing, a missed one found late).
--- The stamp of the newest capture (newest, "~o") does say it: it is all that has the other faction ask
--- for the map, and without it the former tenant stayed there for up to eleven minutes.
+
 local UNSTAMPED_SITE = { status = "neutral" }
-local CLOSED_DAY_STAMP_FROM = 1799247600 -- 2027-01-06 15:00 UTC, once a weekly reset has passed
-local function StampedState(OP, siteKey, site, serverNow, newest)
+local function StampedState(OP, siteKey, site, serverNow)
     if type(site) == "table" and site.stampFrom and serverNow < site.stampFrom then return UNSTAMPED_SITE end
-    local st = OP:GetState(siteKey)
-    local fronts = Overlord.Fronts
-    if not newest and serverNow < CLOSED_DAY_STAMP_FROM and type(site) == "table" and site.frontId and st
-        and (st.status == "held" or st.status == "in_progress") and fronts and fronts.IsFactDateOpen then
-        local since = tonumber(st.status == "held" and st.claimedAt or st.previousClaimedAt) or 0
-        if since > 0 and fronts:IsFactDateOpen(site.frontId, since) == false then return UNSTAMPED_SITE end
-    end
-    return st
+    return OP:GetState(siteKey)
 end
 function Overlord.Sync:GetOutpostMapStamps()
     local now = GetTime()
@@ -812,7 +800,7 @@ function Overlord.Sync:GetOutpostMapStamps()
     if OP and OP.GetState and Overlord.OutpostSites then
         local serverNow = ClaimServerNow()
         for siteKey, site in pairs(Overlord.OutpostSites) do
-            local st = StampedState(OP, siteKey, site, serverNow, true)
+            local st = StampedState(OP, siteKey, site, serverNow) 
             if st.status == "held" then
                 local guild = OP:SanitizeGuildName(st.ownerGuild or "")
                 local claimedAt = math.floor(tonumber(st.claimedAt) or 0)

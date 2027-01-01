@@ -99,13 +99,13 @@ assert(mark, "fixture: no front mark")
 local run = 0
 local function finalZS(code, who, at)
     sync:OnReceiveZoneState(table.concat({ ID, "captured", 0, 0, code, at, 0, 120, who, 1,
-        "w" .. run .. (who:gsub("%W", "")), "Player-1-0000" .. string.format("%04d", run), 120 }, ":") .. ":~f" .. mark, who, "CHANNEL")
+        "w" .. run .. (who:gsub("%W", "")), "Player-1-0000" .. string.format("%04d", run), 120 }, ":") .. ":~f" .. mark .. "000000000", who, "CHANNEL")
 end
 local function revertZS(who, at)
     -- The direct end of the lease this client follows (same sender), as a capturer leaving sends it.
     zone._remoteCaptureLease = zone._remoteCaptureLease
         or { directValidated = true, lastRemoteTs = 0, originName = who, originKey = who }
-    sync:OnReceiveZoneState(table.concat({ ID, "available", 0, 0, "N", at, 0, 120 }, ":") .. ":~f" .. mark, who, "CHANNEL")
+    sync:OnReceiveZoneState(table.concat({ ID, "available", 0, 0, "N", at, 0, 120 }, ":") .. ":~f" .. mark .. "000000000", who, "CHANNEL")
 end
 
 -- One client: a starting state, then copies; the result once the deferred

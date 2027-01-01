@@ -8339,8 +8339,9 @@ end
 -- signed each outpost and keep. A player's count is therefore never under the captures known here:
 -- a floor (max), never one more, so a total that already holds them does not move.
 -- OverlordDB.pointTakes: last[zone] = the newest take known (at, who, raised), n[who] = how many,
--- by[zone][who] = already counted there (a map alone never counts the same player twice on a point:
--- two names under one victory date take turns there, SetPointHolder).
+-- by[zone][who] = the date of the last take counted there (a map alone counts the same player on a
+-- point again only in a later opening of its front). The week alone decides what counts here, never
+-- the front line: a take heard after its front closed is still his.
 local TAKE_AGAIN_SEC = 110 -- under it, the same player on the same point is the same take
 function Overlord.Leaderboard:GetPointTakes()
     local week = self:GetCurrentCampaignStart()
@@ -8354,28 +8355,49 @@ function Overlord.Leaderboard:GetPointTakes()
     return takes
 end
 
+-- When the front of this point opened; nil: closed, or not known.
+local function OpenedAt(zoneId)
+    local campaign, fronts = Overlord.Campaign, Overlord.Fronts
+    local front = campaign and fronts and fronts.GetZone and select(2, fronts:GetZone(zoneId))
+    local continent = front and campaign:ContinentOf(front.id)
+    local state = continent and campaign:State(continent)
+    return state and state.front == front.id and state.openedAt or nil
+end
+
 -- The row of this point (SetPointHolder) is a take. sureAt: the date of a capture just heard
--- (or made). Without it the row comes from a map: a victory dates every held point again under
--- the same names, so the player we already know as its last taker has taken nothing new.
+-- (or made). Without it the row comes from a map, which says the same take again and again: a
+-- player already counted on the point has taken it anew only if his count there is from before
+-- the opening of the front and this take after it.
 function Overlord.Leaderboard:NoteKnownTake(zoneId, sureAt)
     local row = OverlordDB and type(OverlordDB.pointHolders) == "table" and OverlordDB.pointHolders[zoneId]
     if type(row) ~= "table" or not row.name then return false end
     local at = math.floor(tonumber(row.at) or 0)
     local takes = self:GetPointTakes()
-    local last = takes.last[zoneId]
-    if last and at <= (tonumber(last.at) or 0) then return false end
     if not IsValidLeaderboardZone(zoneId) or not self:IsTimestampInCurrentCampaign(at) then return false end
-    local fronts = Overlord.Fronts
-    if fronts and fronts.IsEntryOpen and fronts:IsEntryOpen(zoneId, row.owner, at) == false then return false end
     local key = GetKillDedupKey(row.name)
     if not key then return false end
-    if last and last.who == key and (at ~= math.floor(tonumber(sureAt) or 0) or at - last.at < TAKE_AGAIN_SEC) then
-        return false
+    -- (3.0.0: who won each front, for the diary of the campaign: the map forgets it at once.)
+    local _, front = Overlord.Fronts:GetZone(zoneId)
+    if front and (front.allianceCapitalId == zoneId or front.hordeCapitalId == zoneId) then
+        if type(takes.won) ~= "table" then takes.won = {} end
+        -- (Told again with the guild that the first word of it lacked.)
+        local won = takes.won[zoneId .. ":" .. at]
+        if not won or row.guild and won.name == row.name then
+            takes.won[zoneId .. ":" .. at] = { name = row.name, guild = row.guild or won and won.guild }
+        end
     end
+    local last = takes.last[zoneId]
+    if last and at <= (tonumber(last.at) or 0) then return false end
     if type(takes.by) ~= "table" then takes.by = {} end
     local counted = takes.by[zoneId] or {}
-    if counted[key] and at ~= math.floor(tonumber(sureAt) or 0) then return false end
-    counted[key], takes.by[zoneId] = true, counted
+    local was = counted[key]
+    if at == math.floor(tonumber(sureAt) or 0) then
+        if last and last.who == key and at - last.at < TAKE_AGAIN_SEC then return false end
+    elseif was or (last and last.who == key) then
+        local opened = tonumber(was) and OpenedAt(zoneId)
+        if not opened or was >= opened or at <= opened then return false end
+    end
+    counted[key], takes.by[zoneId] = at, counted
     takes.last[zoneId] = { at = at, who = key }
     takes.n[key] = (tonumber(takes.n[key]) or 0) + 1
     takes.last[zoneId].raised = self:RaiseToKnownCaptures(row.name, row.owner, zoneId) or nil

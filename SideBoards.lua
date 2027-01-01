@@ -74,10 +74,12 @@ end
 
 -- A value the game lets an addon read (some are hidden from addons in fights).
 function SB.Readable(value)
-    if value == nil then return false end
-    if issecretvalue and issecretvalue(value) then return false end
-    if canaccessvalue and not canaccessvalue(value) then return false end
-    return true
+    return not SB.Hidden(value) and value ~= nil
+end
+
+-- A value the game gives but hides. (Asked before any comparison, nil included: that alone may be an error.)
+function SB.Hidden(value)
+    return (issecretvalue and issecretvalue(value)) or (canaccessvalue and not canaccessvalue(value)) or false
 end
 
 -- A whole number of a packet or of a save, nil for anything else ("nan" and "inf" are numbers too).

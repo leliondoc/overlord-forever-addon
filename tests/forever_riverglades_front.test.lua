@@ -16,7 +16,7 @@ assert(front.allianceCapitalId == "riverglades_farholde" and front.hordeCapitalI
 local byId = {}
 for _, zone in ipairs(front.zones) do byId[zone.id] = zone end
 assert(byId.riverglades_farholde.isCapital and byId.riverglades_rogmar.isCapital, "capitals not flagged")
-assert(F.Order[#F.Order] == "riverglades", "Riverglades is not the last front of the panel order")
+assert(F.Order[9] == "riverglades", "Riverglades left its place in the panel order")
 assert(byId.riverglades_farholde.status == "captured", "the Alliance capital does not start held")
 assert(byId.riverglades_farholde.center[1] == 64.6 and byId.riverglades_farholde.center[2] == 82.2)
 assert(byId.riverglades_rogmar.center[1] == 59.0 and byId.riverglades_rogmar.center[2] == 46.4)

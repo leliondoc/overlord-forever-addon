@@ -82,6 +82,7 @@ wf.C_Map = {
 Overlord.IsInitialized = true
 Overlord.Fronts = { Order = { "f1" }, Registry = { f1 = { id = "f1" } }, GetMapID = function() return 1417 end }
 function Overlord:GetMapContinent() return "EK" end
+Overlord.Campaign = { Holder = function() return "Alliance" end } -- 3.0.0: the world emblems count holders
 setfenv(assert(loadfile("MapWorldEmblems.lua")), wf)()
 function MM:GetWorldMapCanvas() return canvas, parent end
 function MM:GetDominantFaction() return "Alliance" end

@@ -1034,6 +1034,13 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
                 CacheEnemyPlayerInfo(safeTarget, victimName, victimClass, victimRace, victimSex)
             end
         end
+        -- 3.0.0: a blow of our own pet (its GUID comes first) names its victim too.
+        local foe = SafeAccessibleString(arg2)
+        if safeArg1 and foe and foe:match("^Player%-") and SafeGUID(UnitGUID("pet")) == safeArg1 then
+            safeTarget = foe
+            local n = UnitNameFromGUID and UnitNameFromGUID(foe)
+            if n and IsValidPlayerName(n) then victimName = n end
+        end
     end
 
     -- (A victim of our own side, in a free-for-all: no killing blow, no bounty, nothing of a war.)
@@ -1077,7 +1084,7 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
     if count > 1 then
         totalKills = Overlord.Leaderboard:AddKills(playerFullName, count - 1, false)
     end
-    -- Le front du jour conserve son bonus de ressources, sans multiplier les VH.
+    -- Les deux fronts ouverts conservent le bonus de ressources, sans multiplier les VH.
     if Overlord.Fronts and Overlord.Fronts.IsFeaturedFrontActive
         and Overlord.Fronts:IsFeaturedFrontActive()
         and Overlord.Ressources and Overlord.Ressources.AddGold then
@@ -1087,7 +1094,7 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
         Overlord.Leaderboard:UpdateLocalPlayerGuild()
     end
 
-    -- 2.12.0: our count on the front of the day, before the total that carries it leaves. (Never a
+    -- 2.12.0: our count on the open fronts, before the total that carries it leaves. (Never a
     -- counter catching up: nobody knows where those kills were made.)
     if Overlord.KillBar and not catchUp then pcall(Overlord.KillBar.NoteOwn, Overlord.KillBar, count) end
     local currentZone = Overlord.Zones and Overlord.Zones:GetCurrentPlayerZone()
@@ -1100,6 +1107,8 @@ function Overlord.Combat:CreditHonorableKills(count, catchUp, riseAt)
     if Overlord.KillingBlows and not catchUp then Overlord.KillingBlows:NoteOwnHonorable(count, riseAt) end
     -- 2.11.0: the recap of the battle under way (local, nothing sent), under the same rule.
     if Overlord.BattleReport and not catchUp then pcall(Overlord.BattleReport.NoteHonor, Overlord.BattleReport, count) end
+    -- 3.0.0: our part in the front or the siege of the moment (local too).
+    if Overlord.CampaignLog and not catchUp then pcall(Overlord.CampaignLog.NoteHonor, Overlord.CampaignLog, count) end
     -- Ligne de chat par VH : desactivee par defaut depuis 1.7.3 (Blizzard l'annonce
     -- deja, le total est dans le classement) ; option "Ligne de chat a chaque VH".
     local cfg = OverlordDB and OverlordDB.config
@@ -1295,6 +1304,10 @@ function Overlord.Combat:ProcessKill(killerGUID, killerName, victimGUID, victimN
     end
     if playerFullName and not proofOnly and Overlord.BattleReport then
         pcall(Overlord.BattleReport.NoteBlow, Overlord.BattleReport, enrichedVictimName or victimName)
+    end
+    -- 3.0.0: and our count by enemy guild (the guild window's third tab).
+    if playerFullName and not proofOnly and Overlord.GuildKills then
+        pcall(Overlord.GuildKills.NoteBlow, Overlord.GuildKills, enrichedVictimName or victimName, victimGUID)
     end
     -- (Personal feats: the proof a General's fall was our blow.)
     if playerFullName and not proofOnly and Overlord.PersonalFeats and Overlord.PersonalFeats.NoteOwnBlowOn then

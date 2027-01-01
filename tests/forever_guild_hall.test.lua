@@ -429,6 +429,8 @@ do
     Overlord.Leaderboard = board
 end
 assert(loadfile("WarRoom.lua"))()
+assert(loadfile("GuildKills.lua"))()
+assert(loadfile("GuildKillsUI.lua"))()
 assert(loadfile("GuildHallUI.lua"))()
 local UI = Overlord.GuildHallUI
 local WR = Overlord.WarRoom
@@ -449,56 +451,60 @@ UI:Show()
 local f = UI.frame
 assert(f and f.shown and f.fortressPane.shown and not f.weekPane.shown, "the window opens on the fortress")
 local p = f.fortressPane
-local hero = p.hero
-assert(hero.name.text == "<Iron Vanguard>" and hero.quote.text:find("Hold Hammerfall", 1, true), "the guild and the order")
+local hero = p.orders
+assert(p.titleFS.text == "Iron Vanguard" and hero.shown and hero.quote.text:find("Hold Hammerfall", 1, true), "the guild and the order")
 -- Four online; Quiet never sent a word under Overlord: three run it (us, Kaelith and Waldo heard here).
-assert(hero.stats.text:find("4", 1, true) and hero.stats.text:find("3", 1, true) and hero.stats.text:find("900", 1, true),
-    "online, with Overlord, kills: " .. hero.stats.text)
-assert(hero.place.text == "#3" and hero.placeSub.text:find("41", 1, true), "the faction place")
-assert(hero.newOrder.shown and hero.clearOrder.shown, "an officer sees the order links")
-local nextCard = p.nextCard
-assert(nextCard.title.text == "Not for me", "the soonest muster first: " .. tostring(nextCard.title.text))
--- The calendar: the next muster's day is marked.
-local marked = 0
-for _, cell in ipairs(p.calCard.cells) do if cell.shown and cell.dot.shown then marked = marked + 1 end end
-assert(marked >= 0, "the calendar painted")
-assert(p.warCard.enemy.text == "Blood Oath" and p.warCard.score.text == "1" and p.warCard.sites.text:find("2", 1, true),
-    "the war card: " .. tostring(p.warCard.score.text))
-assert(p.challengeCard.goal.text:find("1200", 1, true) and p.challengeCard.pct.text == "75 %", "the challenge: " .. tostring(p.challengeCard.pct.text))
-local onlineShown = 0
-for _, face in ipairs(p.onlineCard.faces) do if face.shown then onlineShown = onlineShown + 1 end end
+assert(p.online.main.text == string.format(Overlord.L.GH_ONLINE_N, 3, 4) and p.lines[2].text:find("900", 1, true),
+    "online, with Overlord, kills: " .. tostring(p.online.main.text))
+assert(p.lines[1].text ~= "" and p.lines[3].text == string.format(Overlord.L.GH_PLACE, 3, 41), "our rank, the faction place")
+assert(hero.write.shown and hero.clear.shown, "an officer sees the order buttons")
+local nextCard = p.muster
+assert(nextCard.name.text == "Not for me", "the soonest muster first: " .. tostring(nextCard.name.text))
+-- The calendar: every day of this month with a muster is marked, and no other.
+local function CheckMarks()
+    local b, want, marked = date("*t", now), {}, 0
+    for _, item in ipairs(GH:Upcoming(GH:Book(false))) do
+        local t = date("*t", item.e.start)
+        if t.year == b.year and t.month == b.month then want[t.day] = true end
+    end
+    for _, cell in ipairs(p.cal.cells) do
+        if cell.shown then
+            assert(cell.flag.shown == (want[cell.date.day] == true), "the days with a muster: " .. cell.date.day)
+            if cell.flag.shown then marked = marked + 1 end
+        end
+    end
+    return marked
+end
+CheckMarks()
+assert(p.war.main.text == "Blood Oath" and p.war.detail.text:find("1|r", 1, true)
+    and p.war.detail.text:find(string.format(Overlord.L.GH_WAR_SITES, 2, 1), 1, true), "the war: " .. tostring(p.war.detail.text))
+assert(p.challenge.main.text:find("1200", 1, true) and p.challenge.detail.text:find("75 %", 1, true),
+    "the challenge: " .. tostring(p.challenge.detail.text))
 -- Only those who run Overlord show: Quiet is online but never heard.
-local shownNames = {}
-for _, face in ipairs(p.onlineCard.faces) do if face.shown and face.member then shownNames[face.member.name] = true end end
-assert(onlineShown == 3 and shownNames.Troma and shownNames.Kaelith and shownNames.Waldo and not shownNames.Quiet,
-    "only the faces of Overlord users: " .. onlineShown)
+local function Names() return p.online.detail.text end
+assert(Names():find("Troma", 1, true) and Names():find("Kaelith", 1, true) and Names():find("Waldo", 1, true)
+    and not Names():find("Quiet", 1, true), "only the names of Overlord users: " .. Names())
+tipLines = {}
+p.online.scripts.OnEnter(p.online)
+assert(#tipLines == 1 + 3, "every name on hover: " .. #tipLines)
 -- Heard on the guild lane only counts too.
 Overlord.GuildLane.peers = { quiet = 1 }
 Overlord.GuildLane.IsGuildMate = function(_, name) return name == "quiet" end
 UI:Refresh()
-local cachedQuiet = false
-for _, face in ipairs(p.onlineCard.faces) do
-    if face.shown and face.member and face.member.name == "Quiet" then cachedQuiet = true end
-end
-assert(not cachedQuiet, "the list of Overlord users is kept 10 s")
+assert(not Names():find("Quiet", 1, true), "the list of Overlord users is kept 10 s")
 clock = clock + 11
 UI:Refresh()
-local quietShown = false
-for _, face in ipairs(p.onlineCard.faces) do
-    if face.shown and face.member and face.member.name == "Quiet" then quietShown = true end
-end
-assert(quietShown, "a guild lane peer shows")
+assert(Names():find("Quiet", 1, true), "a guild lane peer shows")
 Overlord.GuildLane.peers, Overlord.GuildLane.IsGuildMate = nil, nil
--- More than the faces hold (hundreds in big guilds): how many of each class, names on hover.
+-- More than names fit (hundreds in big guilds): how many of each class, names on hover.
 local many = {}
 for i = 1, 600 do many[i] = { name = "M" .. i, class = i <= 400 and "MAGE" or "PRIEST", rankIndex = 4, online = true } end
 local realOnline = GH.OverlordOnline
 GH.OverlordOnline = function() return many end
 UI:Refresh()
-local facesShown, cells = 0, {}
-for _, face in ipairs(p.onlineCard.faces) do if face.shown then facesShown = facesShown + 1 end end
-for _, cell in ipairs(p.onlineCard.classes) do if cell.shown then cells[cell.class] = cell end end
-assert(facesShown == 0 and cells.MAGE.shown and cells.MAGE.count.text == 400 and cells.PRIEST.count.text == 200
+local cells = {}
+for _, cell in ipairs(p.online.classes) do if cell.shown then cells[cell.class] = cell end end
+assert(Names() == "" and cells.MAGE.shown and cells.MAGE.count.text == 400 and cells.PRIEST.count.text == 200
     and not cells.DRUID, "counted by class, only the classes present")
 assert(#cells.MAGE.names == UI.CLASS_TIP_MAX, "the hover lists the first 30 names")
 tipLines = {}
@@ -506,16 +512,34 @@ cells.MAGE.scripts.OnEnter(cells.MAGE)
 assert(#tipLines == 1 + UI.CLASS_TIP_MAX + 1, "class line, 30 names, then ...: " .. #tipLines)
 GH.OverlordOnline = realOnline
 UI:Refresh()
-assert(not cells.MAGE.shown, "faces again when all fit")
+assert(not cells.MAGE.shown and Names():find("Troma", 1, true), "names again when all fit")
 -- A click on a day with a muster shows it; clicked again, the next one that day.
 local soonDay = date("*t", now + 14 * 60)
 UI:ClickDay({ year = soonDay.year, month = soonDay.month, day = soonDay.day })
-assert(nextCard.pill.text.text == Overlord.L.GH_DAY_PILL, "a clicked day pins its muster")
+assert(nextCard.title.title.text == Overlord.L.GH_DAY_PILL, "a clicked day pins its muster")
 -- Going: the button flips.
 clock = clock + 3
 local before = GH:IsGoing(GH:Book(false), UI._shownEvent, "Troma")
 nextCard.going.scripts.OnClick(nextCard.going)
 assert(GH:IsGoing(GH:Book(false), UI._shownEvent, "Troma") ~= before, "the button signs up or withdraws")
+-- The month's list: a click shows that muster, its box signs up or withdraws.
+do
+    local list = p.events
+    assert(#list.items >= 1 and list.rows[1].item == list.items[1], "the month's musters are listed")
+    local last = list.items[#list.items]
+    UI:PickEvent(last)
+    assert(UI._shownEvent == last.id and nextCard.name.text == last.e.title, "a picked muster is shown")
+    clock = clock + 3
+    local row = list.rows[1]
+    local id, was = row.item.id, row.item.mine
+    row.check.scripts.OnClick(row.check)
+    UI:Refresh()
+    assert(GH:IsGoing(GH:Book(false), id, "Troma") ~= was and row.item.mine ~= was and row.check.mark.shown ~= was, "the box signs up")
+    clock = clock + 3
+    row.check.scripts.OnClick(row.check)
+    UI:Refresh()
+    UI:ClickDay({ year = soonDay.year, month = soonDay.month, day = soonDay.day })
+end
 -- The form: a muster typed by an officer.
 UI:OpenEditor("event", nil, { year = soonDay.year, month = soonDay.month, day = soonDay.day })
 local ed = f.editor
@@ -530,6 +554,7 @@ assert(not ed.shown, "published, the form closes")
 local found
 for _, e in pairs(GH:Book(false).events) do if e.title == "Tarren Mill again" then found = e end end
 assert(found and date("*t", found.start).hour == 21 and date("*t", found.start).min == 15, "the muster at 21:15")
+if date("*t", now).month == t2.month then assert(CheckMarks() >= 1, "its day is marked") end
 UI:OpenEditor("event")
 ed.rows[1].box:SetText("Bad")
 ed.rows[2].box:SetText("45/13")
@@ -540,7 +565,7 @@ UI:CloseEditor()
 local function click(b, what) assert(b and b.shown, "the link is shown: " .. what); b.scripts.OnClick(b) end
 -- New order, then Clear.
 now = now + 2; clock = clock + 2
-click(hero.newOrder, "new order")
+click(hero.write, "new order")
 assert(ed.shown and ed.kind == "order", "New order opens its form")
 ed.rows[1].box:SetText("Hold the farm at Arathi")
 UI:SubmitEditor()
@@ -548,7 +573,7 @@ local order = GH:ActiveOrder(GH:Book(false))
 assert(not ed.shown and order and order.text == "Hold the farm at Arathi", "the order is set")
 assert(hero.quote.text:find("Hold the farm", 1, true), "and shown in the banner")
 now = now + 2; clock = clock + 2
-click(hero.clearOrder, "clear")
+click(hero.clear, "clear")
 UI:Refresh()
 assert(not GH:ActiveOrder(GH:Book(false)), "Clear removes the order")
 -- Edit opens the muster shown, filled in; Delete removes it.
@@ -565,26 +590,26 @@ assert(GH:Book(false).events[shownId].start == 0, "Delete removes the muster")
 -- The months: this one and the two after, no further either way.
 local base = date("*t", now)
 local function monthIndex() local m = UI._month or base return m.year * 12 + m.month end
-click(p.calCard.next, "next"); click(p.calCard.next, "next")
-assert(monthIndex() == base.year * 12 + base.month + 2 and not p.calCard.next.shown, "two months ahead, then no further")
-click(p.calCard.prev, "prev"); click(p.calCard.prev, "prev")
-assert(monthIndex() == base.year * 12 + base.month and not p.calCard.prev.shown, "back to this month, no earlier")
+click(p.cal.next, "next"); click(p.cal.next, "next")
+assert(monthIndex() == base.year * 12 + base.month + 2 and not p.cal.next.shown, "two months ahead, then no further")
+click(p.cal.prev, "prev"); click(p.cal.prev, "prev")
+assert(monthIndex() == base.year * 12 + base.month and not p.cal.prev.shown, "back to this month, no earlier")
 -- War: declared from its form, ended by the same link.
 now = now + 2; clock = clock + 2
 local hadWar = (GH:Book(false).war or {}).enemy
-if hadWar and hadWar ~= "" then click(p.warCard.action, "war"); now = now + 2; clock = clock + 2; UI:Refresh() end
-click(p.warCard.action, "war")
+if hadWar and hadWar ~= "" then click(p.war.action, "war"); now = now + 2; clock = clock + 2; UI:Refresh() end
+click(p.war.action, "war")
 assert(ed.shown and ed.kind == "war", "the war link opens its form")
 ed.rows[1].box:SetText("GET REKT")
 UI:SubmitEditor()
 assert(GH:Book(false).war.enemy == "GET REKT", "war declared")
 now = now + 2; clock = clock + 2
-click(p.warCard.action, "war")
+click(p.war.action, "war")
 assert((GH:Book(false).war.enemy or "") == "", "war ended")
 -- Challenge: its form sets the goal.
 now = now + 2; clock = clock + 2
 UI:Refresh()
-click(p.challengeCard.action, "challenge")
+click(p.challenge.action, "challenge")
 assert(ed.shown and ed.kind == "challenge", "the challenge link opens its form")
 ed.rows[1].box:SetText("2000")
 UI:SubmitEditor()
@@ -601,12 +626,82 @@ assert(f.weekPane.shown and not f.fortressPane.shown, "the week tab")
 -- A member sees no officer link.
 myRank = 4
 UI:SelectTab("fortress")
-assert(not hero.newOrder.shown and not p.calCard.newBtn.shown and not p.warCard.action.shown, "no officer link for a member")
+assert(not hero.write.shown and not hero.clear.shown and not nextCard.add.shown and not nextCard.edit.shown and not nextCard.delete.shown
+    and not p.war.action.shown and not p.challenge.action.shown, "no officer button for a member")
 myRank = 1
--- No guild: a plain line.
+-- No guild: the same page says so, without any button but those of the enemy guilds.
 inGuild = false
 UI:Refresh()
-assert(p.noGuild.shown and not hero.shown, "no guild: the fortress says so")
+assert(p.titleFS.text == Overlord.L.GH_NOT_IN_GUILD and p.lines[1].text == Overlord.L.GH_NO_GUILD and not hero.shown, "no guild: the fortress says so")
+assert(not nextCard.going.shown and not nextCard.add.shown and not p.war.action.shown and #p.events.items == 0
+    and p.online.detail.text == "", "nothing of a guild left")
+-- The enemy guilds without a guild: on the home page, still the first one, and behind its button.
+do
+    local GK, e, home = Overlord.GuildKills, f.enemiesPane, p.enemies
+    UI:Hide()
+    UI.activeTab = nil
+    UI:Show()
+    assert(f.fortressPane.shown and not e.shown and not f.weekPane.shown, "the home page first")
+    assert(#home.list.items == 0 and home.list.empty.shown and home.all.shown, "an empty list invites")
+    home.all.scripts.OnClick(home.all)
+    assert(UI.activeTab == "enemies" and e.shown and not f.fortressPane.shown, "its button opens the whole list")
+    assert(#e.list.items == 0 and e.list.empty.shown and not e.stop.shown and e.titleFS.text == Overlord.L.GK_NO_TRACK, "an empty list says so")
+    assert(e.note.text == Overlord.L.GK_NOTE and e.foot.cells[4].text == "-")
+    local hot = Overlord.Leaderboard.GetHotPlayerGuildState
+    Overlord.Leaderboard.GetHotPlayerGuildState = function(_, name) return name:match("^(.-) %d+$") or "", 0, false end
+    for i = 1, 3 do GK:NoteBlow("Skull " .. i, nil) end
+    GK:NoteBlow("Blood Oath 1", nil)
+    GK:NoteBlow("Nobody", nil)
+    RunTimers(clock + 0.3) -- (One paint for the burst.)
+    local rows = e.list.rows
+    assert(#e.list.items == 2 and rows[1].cells[2].text == "Skull" and rows[1].cells[3].text == "3" and rows[1].cells[4].text == "3"
+        and not rows[1].icon.shown and rows[2].cells[1].text == 2, "painted by itself")
+    assert(e.foot.cells[3].text == "1" and e.foot.cells[4].text == "1" and e.note.text ~= Overlord.L.GK_NOTE, "the unknown ones at the foot")
+    -- A click tracks, the guild comes first and the banner tells it; the button stops.
+    rows[2].scripts.OnClick(rows[2], "LeftButton")
+    RunTimers(clock + 0.3)
+    assert(rows[1].cells[2].text == "Blood Oath" and rows[1].cells[1].text == 2 and rows[1].icon.shown and e.stop.shown
+        and e.titleFS.text == "Blood Oath" and e.lines[1].text:find("1", 1, true), "tracked, first, on the banner")
+    e.stop.scripts.OnClick(e.stop)
+    RunTimers(clock + 0.3)
+    assert(rows[1].cells[2].text == "Skull" and not e.stop.shown and e.titleFS.text == Overlord.L.GK_NO_TRACK, "stopped")
+    -- The home page: the most killed this week, the tracked guild pinned over them, five rows at most.
+    UI:SelectTab("fortress")
+    for i = 1, 6 do for _ = 1, 6 + i do GK:NoteBlow("Clan" .. i .. " 1", nil) end end
+    RunTimers(clock + 0.3)
+    local hr = home.list.rows
+    assert(#home.list.items == 5 and hr[1].cells[2].text == "Clan6" and hr[1].cells[3].text == "12" and hr[5].cells[2].text == "Clan2"
+        and not hr[1].icon.shown and home.hint.text == Overlord.L.GK_HOME_TRACK, "the week's first five")
+    local oath
+    for _, g in ipairs(GK:List()) do if g.name == "Blood Oath" then oath = g.key end end
+    GK:Track(oath)
+    UI:Refresh()
+    assert(#home.list.items == 5 and hr[1].cells[2].text == "Blood Oath" and hr[1].icon.shown and hr[1].cells[1].text == 8
+        and hr[2].cells[2].text == "Clan6" and hr[5].cells[2].text == "Clan3" and home.hint.text == Overlord.L.GK_HOME_STOP, "the tracked one pinned")
+    hr[2].scripts.OnClick(hr[2], "LeftButton")
+    RunTimers(clock + 0.3)
+    assert(GK:Tracked().name == "Clan6" and hr[1].cells[2].text == "Clan6" and #home.list.items == 5, "a click tracks another")
+    hr[1].scripts.OnClick(hr[1], "LeftButton")
+    RunTimers(clock + 0.3)
+    assert(not GK:Tracked() and not hr[1].icon.shown, "clicked again, no more")
+    Overlord.Leaderboard.GetHotPlayerGuildState = hot
+    assert(not e.shown and f.fortressPane.shown)
+    -- Victims of no known guild alone: the home page tells their count too.
+    local saved = OverlordCharDB.guildKills
+    OverlordCharDB.guildKills = nil
+    GK:NoteBlow("Nobody", nil)
+    UI:Refresh()
+    assert(#home.list.items == 0 and home.list.empty.shown and home.hint.text == Overlord.L.GK_UNKNOWN .. "  1", "the unknown ones on the home page")
+    OverlordCharDB.guildKills = saved
+    -- Painting makes nothing new, with a guild or without.
+    for _, within in ipairs({ true, false }) do
+        inGuild = within
+        UI:SelectTab("week") UI:SelectTab("enemies") UI:SelectTab("fortress")
+        local made = #frames
+        for _, tab in ipairs({ "fortress", "week", "enemies", "fortress" }) do UI:SelectTab(tab) UI:Refresh() end
+        assert(#frames == made, "a repaint made " .. #frames - made .. " objects")
+    end
+end
 inGuild = true
 -- Paints: once for a burst of notes; the ticker only when something changed, the minute turned,
 -- or 10 s went by.

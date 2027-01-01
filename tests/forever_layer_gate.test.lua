@@ -418,7 +418,7 @@ assert(bob.Gate.metCount <= bob.Gate.MET_MAX and bob.Gate:Sees("gor mash"), "kep
 -- 11. Wiring.
 local function read(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
 local relay, sync = read("SyncRelay.lua"), read("Sync.lua")
-assert(relay:find('p.kind == "FC" or p.kind == "LW"', 1, true) and relay:find("AL = true, LW = true, BC", 1, true), "LW is not last, or reaches the enemy")
+assert(relay:find('p.kind == "FC" or p.kind == "LW"', 1, true) and relay:find("AL = true, LW = true, SQ", 1, true), "LW is not last, or reaches the enemy")
 assert(sync:find("LayerGate", 1, true) and not read("SyncGuild.lua"):find("LW =", 1, true), "LW is not read, or takes the guild lane")
 assert(not read("LayerGate.lua"):find("ShardTransferConfirm", 1, true) and not read("CallAnswer.lua"):find("ShardTransferConfirm", 1, true),
     "the game's move is the player's own click")

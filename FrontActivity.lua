@@ -40,6 +40,8 @@ local expectedSenderNodes = {}
 local expectedSenderHead, expectedSenderTail, expectedSenderCount = nil, nil, 0
 local EXPECTED_SENDER_MAX = 64
 local lastWritePurgeAtByFront = {}
+-- Captures of the fronts the line has just left (KeepClosing). Memory only.
+local closingTakes = {}
 -- Kills par front sur la fenetre de 5 min, en tranches de 10 s (30 au plus par front).
 -- Memoire seulement : alimente par les K deja recus et valides, aucun paquet en plus.
 local KILL_SLOT_SEC = 10
@@ -123,6 +125,7 @@ function FA:ResetForCampaign()
     end
     wipe(killSlotsByFront)
     wipe(killLastAtByKey)
+    wipe(closingTakes)
     self._relayPassed = nil
     if self.ResetFightAlerts then self:ResetFightAlerts() end
     worldKeyCount = 0
@@ -1383,8 +1386,46 @@ local function CollectCaptures(frontId, from, to, out)
             end
         end
     end
+    -- What was kept of a front the line left (its points are back to base). The same take may
+    -- still be on the map: never counted twice, and it makes no "several points at once".
+    local kept = closingTakes[frontId]
+    for i = 1, kept and #kept or 0 do
+        local take = kept[i]
+        local ct = take.at
+        if ct >= from and ct <= to and ct > campaignStart and not seenCaptureTimes[ct] then
+            count = count + 1
+            seenCaptureTimes[ct] = true
+            if out then out[#out + 1] = { zone = take.zone, faction = take.faction, at = ct, all = take.all } end
+        end
+    end
     wipe(seenCaptureTimes)
     return count
+end
+
+-- The line is leaving this front and its points are about to be emptied (Core, the turn): keep the
+-- captures of the last 5 minutes until they age out, and the one that won it, which the register
+-- says and no map ever shows. The battle report of that front takes them now.
+function FA:KeepClosing(frontId)
+    local front = Overlord.Fronts and Overlord.Fronts.GetFront and Overlord.Fronts:GetFront(frontId)
+    if not front then return end
+    local now, list = ActivityNow(), {}
+    CollectCaptures(frontId, now - ACTIVITY_WINDOW, now + MAX_FUTURE_SKEW, list)
+    local campaign = Overlord.Campaign
+    local continent = campaign and campaign:ContinentOf(frontId)
+    local r = continent and campaign:Get(continent)
+    if r and campaign._CODES[math.floor(r.o / 2) + 1] == frontId then
+        local horde = r.o % 2 == 1
+        local capital, known = front.hordeCapitalId, false
+        if horde then capital = front.allianceCapitalId end
+        for i = 1, #list do known = known or list[i].zone == capital end
+        if not known then
+            list[#list + 1] = { zone = capital, faction = horde and "Horde" or "Alliance", at = r.ts }
+        end
+    end
+    closingTakes[frontId] = list
+    local battle = Overlord.BattleReport
+    if battle and battle.KeepClosingTakes then pcall(battle.KeepClosingTakes, battle, frontId) end
+    activityRevision = activityRevision + 1
 end
 
 function FA:GetRecentCaptureCount(frontId, now)
@@ -1596,4 +1637,4 @@ end
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["FrontActivity.lua"] = function() return { FA = FA, ACTIVITY_WINDOW = ACTIVITY_WINDOW, ACTIVITY_SCHEMA = ACTIVITY_SCHEMA, ACTIVITY_ACTOR_MAX = ACTIVITY_ACTOR_MAX, MAX_FUTURE_SKEW = MAX_FUTURE_SKEW, MAX_SYNC_PAYLOAD_BYTES = MAX_SYNC_PAYLOAD_BYTES, MAX_SYNC_ENTRIES = MAX_SYNC_ENTRIES, SYNC_BROADCAST_RESPONSE_TTL = SYNC_BROADCAST_RESPONSE_TTL, SYNC_TARGET_RESPONSE_TTL = SYNC_TARGET_RESPONSE_TTL, ACTIVITY_WRITE_PURGE_INTERVAL = ACTIVITY_WRITE_PURGE_INTERVAL, activityRevision = activityRevision, activityChangeListeners = activityChangeListeners, zoneToFront = zoneToFront, expectedAnySyncResponseUntil = expectedAnySyncResponseUntil, expectedSyncSenders = expectedSyncSenders, expectedSenderNodes = expectedSenderNodes, expectedSenderHead = expectedSenderHead, expectedSenderTail = expectedSenderTail, expectedSenderCount = expectedSenderCount, EXPECTED_SENDER_MAX = EXPECTED_SENDER_MAX, lastWritePurgeAtByFront = lastWritePurgeAtByFront, KILL_SLOT_SEC = KILL_SLOT_SEC, KILL_DELTA_MAX = KILL_DELTA_MAX, killSlotsByFront = killSlotsByFront, WORLD_KEY_MAX = WORLD_KEY_MAX, WORLD_MIN_KILLS = WORLD_MIN_KILLS, WORLD_ROWS_MAX = WORLD_ROWS_MAX, killLastAtByKey = killLastAtByKey, worldNameByKey = worldNameByKey, worldNameCount = worldNameCount, worldKeyCount = worldKeyCount, preparedActivityRoot = preparedActivityRoot, preparedActorRoot = preparedActorRoot, reportedByKey = reportedByKey, reportedCount = reportedCount, reportRevision = reportRevision, ownSentByKey = ownSentByKey, originLimiter = originLimiter, gatewayLimiter = gatewayLimiter, MaybeScheduleReport = MaybeScheduleReport, FIGHT_BRACKETS = FIGHT_BRACKETS, REPORT_BRACKET_OK = REPORT_BRACKET_OK, REPORT_SLOT_SEC = REPORT_SLOT_SEC, REPORT_CROWD_FLOOR = REPORT_CROWD_FLOOR, REPORT_REFRESH_MARGIN = REPORT_REFRESH_MARGIN, REPORT_MAX_KEYS = REPORT_MAX_KEYS, REPORT_MAX_PAYLOAD = REPORT_MAX_PAYLOAD, pendingReport = pendingReport, retryByKey = retryByKey, lateRetries = lateRetries } end
-Overlord.MemoryParts["FrontActivity.lua#2"] = function() return { syncEntriesCache = syncEntriesCache, syncEntriesAt = syncEntriesAt, syncEntriesRevision = syncEntriesRevision, fightAnnounced = fightAnnounced, fightAnnouncedCount = fightAnnouncedCount, fightLines = fightLines, seenCaptureTimes = seenCaptureTimes, Sync = Sync } end
+Overlord.MemoryParts["FrontActivity.lua#2"] = function() return { syncEntriesCache = syncEntriesCache, syncEntriesAt = syncEntriesAt, syncEntriesRevision = syncEntriesRevision, fightAnnounced = fightAnnounced, fightAnnouncedCount = fightAnnouncedCount, fightLines = fightLines, seenCaptureTimes = seenCaptureTimes, closingTakes = closingTakes, Sync = Sync } end

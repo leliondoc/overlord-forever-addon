@@ -8,12 +8,13 @@ local sync = addon.Sync
 local net = { peers = {}, stats = { sent = 0, received = 0, dropped = 0 } }
 addon.Relay = net
 local allowed = {}
-for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV VT VF FR VB MN MS OP OC SH HR HB HA CR CA GR GY GI FC CH GW GE GP GX GD GM AC AQ AL BC SQ SL LW"):gmatch("%S+") do
+for kind in ("NH SR K EK C ZS ZR ZA CB NR NC NA FA FK LK LR LC LO LOC TV MN MS OP OC SH HR HB HA CR CA GR GY GI FC CH GW GE GP GX GD GM AC AQ AL BC SQ SL LW"):gmatch("%S+") do
     allowed[kind] = true
 end
 -- AC/AQ/AL: the Gurubashi Arena (Arena.lua), a capture broadcast and its point-to-point catch-up.
--- BC/SQ/SL (2.9.0): city leaders slain (CityBosses.lua), and the catch-up it shares with the
--- all-time board (SideBoards.lua). Everything said of the arena below holds for them (ARENA.kinds).
+-- SQ/SL (2.9.0): the catch-up of the side boards (SideBoards.lua). Everything said of the arena below
+-- holds for them (ARENA.kinds).
+-- BC: a city leader slain and the guilds of the assault (CityBosses.lua), in turn with our kills (never URGENT).
 -- LW: an ally whose game shows an enemy capturer (LayerGate.lua), sent as they are; own faction only.
 -- CH: a call for help (HelpCall.lua), own faction only, in turn with our kills (never URGENT).
 -- ZD (2.4.0: defenders a capturer cannot see, ZoneDefense.lua) is read and passed on only while
@@ -134,10 +135,6 @@ local URGENT = {}
 -- HR/HA are the tiny catch-up requests and acknowledgements (one every few
 -- minutes). Broadcast legacy controls remain urgent; addressed exchanges use
 -- the reserved lane below, including their requests and acknowledgements.
--- 2.0.2: a truce end (FR) is no longer urgent nor a terminal. No client sends one any
--- more (each ends its truce by itself, see Zones:ApplyFrontTruceEndReset); those of
--- clients before 2.0.2 (one per front in every map answer, the first traffic of a
--- busy bridge on 2026-10-13) wait with the background.
 for kind in ("NH SH C ZS ZR ZD CB OP OC TV FC GE GP GX GD GM HR HA"):gmatch("%S+") do
     URGENT[kind] = true
 end
@@ -146,6 +143,18 @@ end
 function net.IsMapNews(p)
     return p ~= nil and p.kind == "ZA" and (p.target == nil or p.target == "*")
         and type(p.payload) == "string" and p.payload:match("^@P%-%d+%-%d+:%d+:[1-3]|") ~= nil
+end
+-- A victory (TV): who won, and the front (or the one at the gates of the city that fell). Read from the
+-- outcome digit of its register ("E"/"K" and the full form, Campaign.lua). nil: without the mark of
+-- that front, a version with other rules.
+function net.VictoryOf(payload)
+    local campaign, mark = addon.Campaign, payload:match(":~f(%w%w%w%w)%w%w%w%w%w%w%w%w%w$")
+    local letter, outcome = payload:match("^([EK])%w%w%w(%w)")
+    if not mark or not outcome or not campaign or not campaign:Week() then return nil end
+    local frontId, winner = campaign:Told(campaign.BY_LETTER[letter], { o = tonumber(outcome, 36) })
+    local front = frontId and addon.Fronts:GetFront(frontId)
+    if not front or sync:GetFrontMark(front.allianceCapitalId) ~= mark then return nil end
+    return winner, frontId
 end
 -- Fortresses and outposts share priorities: active captures and final OC events
 -- stay urgent; routine snapshots wait.
@@ -191,6 +200,8 @@ end
 local function isPagedControl(p)
     return isPagedCatchup(p) and (p.kind == "HR" or p.kind == "HA")
 end
+-- (3.0.0: the victory journal is gone and nothing else takes this lane: it stays empty, its share
+-- and its slots unused, until the queue is worked on for itself.)
 local function isReplicatedState(p)
     if type(p.payload) ~= "string" then return false end
     return p.kind == "VB" and #p.payload <= 220
@@ -278,8 +289,8 @@ end
 -- it on the channel, and its member-list whispers are paid from the bucket itself, only while it is
 -- nearly full, SyncDirectory SIGHT_RESERVE.)
 -- (One table: the main chunk is at Lua 5.1's 200 locals.)
-local ARENA = { kinds = { AC = true, AQ = true, AL = true, LW = true, BC = true, SQ = true, SL = true }, admitBelow = 8, queueMax = 4,
-    -- (2.9.0: among themselves: the arena, then the city leaders, then the boards' catch-up, whose long
+local ARENA = { kinds = { AC = true, AQ = true, AL = true, LW = true, SQ = true, SL = true }, admitBelow = 8, queueMax = 4,
+    -- (2.9.0: among themselves: the arena, then the boards' catch-up, whose long
     -- pages hold two places at most and give one up to the others. LW with them: it goes last.)
     side = { SQ = true, SL = true, LW = true }, sideMax = 2,
     bytes = 500, byteCap = 500, byteRate = 150 }
@@ -330,8 +341,7 @@ end
 -- a flood of made-up captures never pushes the other tables' routine keys out.
 ARENA.routed, ARENA.routedOrder, ARENA.ROUTED_SEC = {}, {}, 360
 local function notArena(p) return not isArena(p) end
-function ARENA.isFirst(p) return isArena(p) and not ARENA.side[p.kind] and p.kind ~= "BC" end
-function ARENA.isLeader(p) return p.kind == "BC" end
+function ARENA.isFirst(p) return isArena(p) and not ARENA.side[p.kind] end
 -- pagesOnly: without the witness lines (LW), which never take a page's place.
 function ARENA.sideCount(pagesOnly)
     local count = 0
@@ -885,7 +895,9 @@ local session = base36(time()) .. base36(math.random(0, 60466175), 5)
 -- presence now also says what the map holds, "~z<digest><sum>": the digest is a
 -- hash of every owner and capture date (two equal maps, nothing to pull); the sum
 -- adds the capture dates. A capture only ever raises its zone's date, so the client
--- that lacks one has the lower sum: it pulls, the other one waits. Both are taken
+-- that lacks one has the lower sum: it pulls, the other one waits. (At one step of the
+-- campaign only: a front that opens starts empty and the sum falls. So the registers of
+-- a presence, "~c", are compared first: HearPresenceStep.) Both are taken
 -- from the entry our map would serve for the zone (the confirmed base under a siege
 -- or under a final not confirmed yet): a neighbour that holds our map says the same.
 -- Map layout (2.0.3): an order-free hash of every front's point ids. Two clients with
@@ -964,6 +976,15 @@ local function localMapStamp()
     if sync.GetOutpostMapContent then
         local siteSum, siteDigest = sync:GetOutpostMapContent()
         sum, digest = sum + siteSum, (digest + siteDigest) % 2147483647
+    end
+    -- The last step of each continent (Campaign.lua), without the two check characters (two clients
+    -- at one step may not know the same story): at another step, never "the same map".
+    local campaign = addon.Campaign
+    if campaign then
+        local pair = campaign:Pair()
+        local text, hash = pair:sub(1, 8) .. pair:sub(10, 17), 5381
+        for i = 1, #text do hash = (hash * 33 + text:byte(i)) % 2147483647 end
+        digest = (digest + hash) % 2147483647
     end
     mapStampCache.at, mapStampCache.value, mapStampCache.sum, mapStampCache.digest = now, best, sum, digest
     return best, sum, digest
@@ -1175,7 +1196,7 @@ function net:IsEnemyMate(name)
     local side = sync:GetGroupMemberFaction(name)
     return (side == "Alliance" or side == "Horde") and side ~= addon.PlayerFaction
 end
-net.ENEMY_MATE_KINDS = { SR = true, ZA = true, ZS = true, TV = true, VT = true, VF = true, OP = true, LO = true, LOC = true }
+net.ENEMY_MATE_KINDS = { SR = true, ZA = true, ZS = true, TV = true, OP = true, LO = true, LOC = true }
 -- One of our side asks for all: each waits a moment of its own, and gives way to a request of ours heard
 -- in the group within the last minute (Receive). What the answer teaches is told to the group and to our
 -- side as map news (Sync QueueMapNews), as for a Battle.net friend.
@@ -1234,6 +1255,19 @@ function net:GetCrossElection() return sameFactionBridgeCount(), crossShare() en
 -- A fight bracket (FK, the "Recent activity" panel) takes the first of the two ways, like a
 -- release: it names no side. Measured on the same world: each bracket reached the two friends of
 -- the other side at once and then took 60 to 75 s to go round the 24 players behind them.
+-- 3.0.0: a victory (TV) takes both ways, and the first one whatever names it came with: no map
+-- shows a capital taken, so nothing tells it again here as map news does for the other captures.
+-- A city leader slain (BC) takes both too, with many bridges about by their share only (crossShare).
+-- The side of a release (it names none): its author's, else who was taking that point here.
+function net.ReleaseSide(p)
+    local side = sync.GetBetaPeerFaction and sync:GetBetaPeerFaction(p.path[1])
+    if side == "Alliance" or side == "Horde" then return side end
+    local id = p.payload:match("^([^:]+)")
+    local zone = id and addon.Fronts and addon.Fronts.GetZone and select(1, addon.Fronts:GetZone(id))
+    if not zone then return nil end
+    if zone.status == "in_progress" then return zone.owner end
+    return GetTime() - (tonumber(zone._remoteLeaseExpiredAt) or -1000) < 30 and zone._remoteLeaseExpiredOwner or nil
+end
 function net:CrossHands(p, transport, bnetID, me, retry)
     local mine = addon.PlayerFaction
     if (mine ~= "Alliance" and mine ~= "Horde") or type(p.payload) ~= "string" or type(me) ~= "string" then return end
@@ -1248,6 +1282,12 @@ function net:CrossHands(p, transport, bnetID, me, retry)
         side = code == "A" and "Alliance" or "Horde"
     elseif p.kind == "C" then
         side, done = p.payload:match("^[^:]*:[^:]*:([^:]*):"), true
+    elseif p.kind == "TV" then
+        side, done = net.VictoryOf(p.payload), true
+        if not side then return end
+    elseif p.kind == "BC" then
+        side = addon.CityBosses and addon.CityBosses:SideOf(p.payload)
+        if not side then return end
     elseif p.kind ~= "ZR" and p.kind ~= "FK" then
         return
     end
@@ -1264,14 +1304,16 @@ function net:CrossHands(p, transport, bnetID, me, retry)
         -- author's name and ours, as its start does: told as map news only, it came later and without
         -- its name, and whoever followed another assault of that point left it out. With fewer names
         -- it goes on as it is.
-        if done and #p.path < MAX_PATH then return end
+        if done and p.kind ~= "TV" and #p.path < MAX_PATH then return end
         if (faction ~= "Alliance" and faction ~= "Horde") or faction == mine or side == mine then return end
         -- (A release says no side: not one whose author we know as a player of ours.)
         if not side and sync.GetBetaPeerFaction and sync:GetBetaPeerFaction(p.path[1]) == mine then return end
         p.path, p.crossFrom = { p.path[1] }, bnetID
         self.stats.crossHandsReset = (self.stats.crossHandsReset or 0) + 1
-    elseif side == mine and not retry and #p.path >= MAX_PATH and self:HasLiveEnemyBridge() then
-        local share = done and 1 or crossShare()
+    elseif (side or p.kind == "ZR" and net.ReleaseSide(p)) == mine and not retry and #p.path >= MAX_PATH
+        and self:HasLiveEnemyBridge() then
+        -- (3.0.0: a release too. The start had crossed and not the end: two minutes more of a capture given up.)
+        local share = (done or p.kind == "ZR") and 1 or crossShare()
         if share < 1 and hashFrac(me:lower() .. "|" .. tostring(p.path[1]):lower() .. "|" .. tostring(p.id)) >= share then
             self.stats.crossElectionSkipped = (self.stats.crossElectionSkipped or 0) + 1
             return
@@ -1423,7 +1465,7 @@ local function holdForward(key, p, mode, groupHeardOn)
     -- wait 1-4 s only: a Battle.net alert reached remote defenders ~8 s late.
     if isTerminal(p) or isUrgent(p) then lo, hi = math.min(lo, 1), math.min(hi, 4) end
     -- One delay per (client, origin) pair, not per packet: packets of the same
-    -- origin keep their order through the hold (TV before VB), while different
+    -- origin keep their order through the hold (C before TV), while different
     -- clients spread over the window.
     local me = sync.GetPlayerFullName and sync:GetPlayerFullName() or ""
     local frac = hashFrac(tostring(me):lower() .. "|" .. tostring(p.path[1] or ""):lower())
@@ -2053,7 +2095,7 @@ local function spend(bytes)
     tokens = tokens - bytes
     return true
 end
--- Local-only content coverage for broadcast content (OP, LO, LOC, VB and TV).
+-- Local-only content coverage for broadcast content (OP, LO, LOC and TV).
 -- Every origin re-broadcasts the same converged
 -- payload, and each copy used to open a complete fan-out here (channel + group +
 -- bridges + 3 rotating friends). Track per content who already has it, from what
@@ -2067,10 +2109,9 @@ end
 --   * while the queue is busy, drops only repeats beyond COVER_COPIES per target,
 --     and the whole copy when nothing else is left. Local dispatch and the wire
 --     format are untouched.
--- FR (clients d'avant la 2.0.2 seulement) : meme contenu "front:epoque" chez tous ceux
--- qui terminent la treve.
+
 -- FK : meme palier dans la meme tranche de 30 s chez tous ceux qui l'annoncent.
-local DEDUP_KINDS = { OP = true, LO = true, LOC = true, VB = true, TV = true, FR = true, FK = true }
+local DEDUP_KINDS = { OP = true, LO = true, LOC = true, TV = true, FK = true, BC = true }
 -- COVER_TTL: how long a sent copy counts. COVER_PENDING: how long a copy still
 -- waiting in the queue counts (an evicted/expired one is voided at once).
 local COVER_TTL, COVER_PENDING, COVER_RECORDS = 60, 20, 128
@@ -2631,8 +2672,59 @@ local function noTask(p, tasks, reason)
     net.stats.contentDedupSkipped = (net.stats.contentDedupSkipped or 0) + 1
     return true
 end
+-- 3.0.0: a capture given up at once. Its release goes first in the queue and overtook its start, still
+-- waiting there: the start then travelled after it, showed the point as being taken to whoever had
+-- missed the release, and the next start of that point, within the minute, was taken everywhere for
+-- this one told again (SIEGE cover): half the players did not see the real capture at all.
+-- A start whose release is known is not sent any more, and not passed on either.
+net.RELEASED_START_SEC = 150
+net.releasedStarts, net.releasedStartCount = {}, 0
+-- (author, point and wave of a start or of a release told to everybody; nil for anything else)
+function net.StartKey(p)
+    if p.target ~= "*" or type(p.payload) ~= "string" or type(p.path) ~= "table" or type(p.path[1]) ~= "string" then return nil end
+    local zone, wave
+    if p.kind == "ZR" then
+        zone, wave = p.payload:match("^([^:]+):([^:]+)")
+    elseif p.kind == "ZS" then
+        zone, wave = p.payload:match("^([^:]+):in_progress:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]+)")
+    end
+    return zone and wave and (p.path[1]:lower() .. "|" .. zone .. "|" .. wave) or nil
+end
+function net:NoteRelease(p)
+    local key = p.kind == "ZR" and net.StartKey(p) or nil
+    if not key or self.releasedStarts[key] then return end
+    if self.releasedStartCount >= 200 then self.releasedStarts, self.releasedStartCount = {}, 0 end
+    self.releasedStarts[key], self.releasedStartCount = GetTime(), self.releasedStartCount + 1
+    for _, lane in ipairs({ urgentLane, bulkLane }) do
+        for i = #lane.items, lane.head, -1 do
+            local item = lane.items[i]
+            if item and item.p.kind == "ZS" and net.StartKey(item.p) == key then
+                if item.index == 1 and not item.tasks[1].sending then
+                    dedup.abandon(item.tasks)
+                    table.remove(lane.items, i)
+                else
+                    -- (Partly sent: the copy on its way is the last one.)
+                    dedup.abandon(item.tasks, item.index + 1)
+                    for j = #item.tasks, item.index + 1, -1 do item.tasks[j] = nil end
+                end
+                self.stats.releasedStartsDropped = (self.stats.releasedStartsDropped or 0) + 1
+            end
+        end
+    end
+end
+function net:IsReleasedStart(p)
+    if p.kind ~= "ZS" or self.releasedStartCount == 0 then return false end
+    local at = self.releasedStarts[net.StartKey(p) or ""]
+    return at ~= nil and GetTime() - at < net.RELEASED_START_SEC
+end
 function net:Queue(p, immediate)
     if not p or not allowed[p.kind] then return false end
+    if p.kind == "ZR" then
+        self:NoteRelease(p)
+    elseif self:IsReleasedStart(p) then
+        self.stats.releasedStartsDropped = (self.stats.releasedStartsDropped or 0) + 1
+        return true
+    end
     if not p.chainOnly and isZaBatchLost(p) then
         self.stats.zaBatchSkipped = (self.stats.zaBatchSkipped or 0) + 1
         return rejectAdmission(p)
@@ -3000,7 +3092,6 @@ pump = function()
     -- The arena only when nothing else waits at all (see isArena).
     if not index and queuedCount() == queuedArenaCount() then
         index = net._readyIndex(bulkLane, ARENA.isFirst, channelReady, now, criticalReady)
-            or net._readyIndex(bulkLane, ARENA.isLeader, channelReady, now, criticalReady)
             or net._readyIndex(bulkLane, isArena, channelReady, now, criticalReady)
         if index then lane = bulkLane end
     end
@@ -3196,6 +3287,9 @@ function net:Send(kind, payload, target, immediate)
             .. rankToken .. layerToken
             .. "~m" .. base36(stamp) .. "~o" .. base36(sites)
             .. "~z" .. base36(digest, 6) .. base36(sum)
+            -- "~c" (3.0.0): the last step of both continents (Campaign.lua). It is saved, not learnt
+            -- from a map: said while our login map is still awaited too.
+            .. (addon.Campaign and "~c" .. addon.Campaign:Pair() or "")
             -- "~lb" (2.5.2): killing blows ride the ranking pages and the feed (capability 11,
             -- KillingBlows). Before "~la~l9~ld~lr~lp6", which older clients still find.
             .. (addon.KillingBlows and "~lb" or "") .. "~la~l9~ld~lr~lp6"
@@ -3225,7 +3319,7 @@ function net:Send(kind, payload, target, immediate)
 end
 function net:Broadcast(kind, payload, extras)
     local sent = self:Send(kind, payload or "")
-    -- Producers bundle further payloads (victory bonus after TV, resource stocks)
+    -- Producers bundle further payloads (resource stocks)
     -- with the first message. Preserve every payload and their order.
     for _, extra in ipairs(extras or {}) do
         if extra.type and extra.payload then
@@ -3233,6 +3327,33 @@ function net:Broadcast(kind, payload, extras)
         end
     end
     return sent and 1 or 0
+end
+-- The registers a presence says ("~c", Campaign.lua), heard before its map is compared with ours.
+-- enemy: it comes from a friend or a mate of the other faction. What becomes of its map:
+--   "ahead": one of its steps is ours now: what it holds of the new front is worth asking.
+--   "behind": it lacks a step of ours, or the front its step opens cannot hold a capture yet: no map
+--     is asked. (It reads ours in our own presence; nothing is sent for that.)
+--   "same", or nil (no register said): the maps are compared as they are.
+net.STEP_PULL_AFTER = 60
+function net:HearPresenceStep(p, enemy)
+    local campaign = addon.Campaign
+    local e, k = p.payload:match("~c(%w%w%w%w%w%w%w%w%w)(%w%w%w%w%w%w%w%w%w)~")
+    if not campaign or not e or p.payload:match("~t0~y(%w+)~") ~= net.LocalMapLayout() then return nil end
+    local heldE, heldK = campaign:Get("EK"), campaign:Get("K")
+    local ok, said = pcall(campaign.HearPair, campaign, e, k,
+        enemy or (#p.path == 1 and p.payload:find("~b~", 1, true) ~= nil))
+    if not ok then self.stats.lastError = tostring(said); return nil end
+    if said ~= "ahead" then return said end
+    local worthAsking = false
+    for _, c in ipairs(campaign.CONTINENTS) do
+        local state = campaign:State(c)
+        if state and campaign:Get(c) ~= (c == "EK" and heldE or c == "K" and heldK or nil) then
+            if serverNow() - (state.openedAt or state.from) >= self.STEP_PULL_AFTER then worthAsking = true end
+            -- A friend of the other faction told us: our side may have no other way to it.
+            if enemy and sync.SayVictoryNews then pcall(sync.SayVictoryNews, sync, c) end
+        end
+    end
+    return worthAsking and "ahead" or "behind"
 end
 -- seenChecked: ReceiveFragment already ran alreadySeen on this wire (its result).
 function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
@@ -3442,6 +3563,19 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
                     release = p.payload:match("^(%d%d?%d?%.%d%d?%d?%.%d%d?%d?)%f[%D]") }, CAPABILITY_RING)
             if sync.CheckRemoteVersion then sync.CheckRemoteVersion(pagedCapabilities[originKey].release) end
         end
+        -- For a Battle.net friend of the other faction only a map of that faction
+        -- counts: maps of our own side arrive all the time on a busy channel and
+        -- kept the only way to the other faction's map closed.
+        local friendFaction = transport == "BNET" and sync.GetBetaPeerFaction
+            and sync:GetBetaPeerFaction(origin) or nil
+        local enemyFriend = (friendFaction == "Alliance" or friendFaction == "Horde")
+            and (addon.PlayerFaction == "Alliance" or addon.PlayerFaction == "Horde")
+            and friendFaction ~= addon.PlayerFaction
+        -- 2.12.1: a group mate of the other faction is such a friend, reached by the group.
+        local enemyMate = #p.path == 1 and (transport == "RAID" or transport == "PARTY") and self:IsEnemyMate(origin)
+        enemyFriend = enemyFriend or enemyMate
+        -- Before our own map is read below, and before the greeting, whose answer says our registers.
+        local step = self:HearPresenceStep(p, enemyFriend)
         -- 2.2.0: a presence addressed to us alone, whispered by its own author: a player who
         -- found us in the channel's member list, or the answer to our greeting (SyncDirectory.lua),
         -- with its relay session (a new one after a /reload or a relog).
@@ -3463,17 +3597,6 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         -- A complete global map arrived moments ago: another full map pulled just
         -- because a new peer spoke would only repeat it. Periodic and login map
         -- catch-ups are unchanged.
-        -- For a Battle.net friend of the other faction only a map of that faction
-        -- counts: maps of our own side arrive all the time on a busy channel and
-        -- kept the only way to the other faction's map closed.
-        local friendFaction = transport == "BNET" and sync.GetBetaPeerFaction
-            and sync:GetBetaPeerFaction(origin) or nil
-        local enemyFriend = (friendFaction == "Alliance" or friendFaction == "Horde")
-            and (addon.PlayerFaction == "Alliance" or addon.PlayerFaction == "Horde")
-            and friendFaction ~= addon.PlayerFaction
-        -- 2.12.1: a group mate of the other faction is such a friend, reached by the group.
-        local enemyMate = #p.path == 1 and (transport == "RAID" or transport == "PARTY") and self:IsEnemyMate(origin)
-        enemyFriend = enemyFriend or enemyMate
         local lastMapAt = sync._lastFullZaAt
         if enemyFriend then lastMapAt = sync._lastEnemyFullZaAt end
         local recentFullMap = lastMapAt and now - lastMapAt < 45
@@ -3502,7 +3625,9 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         local newerSaid = peerStamp ~= nil and peerStamp > (localMapStamp())
             and addon.ChannelDirectory ~= nil and addon.ChannelDirectory.IsActive ~= nil and addon.ChannelDirectory:IsActive()
         local guildQuiet = transport == "GUILD" and self:GuildPresenceLeavesUsQuiet(origin, now)
-        if peerDigest and peerSum and peerSites ~= nil then
+        if step == "behind" then
+            noNews = true
+        elseif peerDigest and peerSum and peerSites ~= nil then
             local newest, sum, digest = localMapStamp()
             -- An empty stamp (a neighbour still waiting for its own login map) holds
             -- nothing to pull and no difference to keep: no news.
@@ -3520,9 +3645,27 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
                 or (asked ~= nil and now - asked < self.STAMP_ONLY_GAP)
             if not noNews then stampOnly = true end
         end
+        -- 3.0.0: our step came by its short token and we lack its story (the weekly bar): this neighbour
+        -- has it, or repeats a mark it was told: asked for ten minutes at most, or a story nobody holds would
+        -- be asked for without end. The paces of any other request below still hold, and a few guild mates
+        -- ask for all (guildQuiet), not the whole guild the same player at once.
+        if noNews and step == "same" and addon.Campaign and not guildQuiet then
+            local e, k = p.payload:match("~c%w%w%w%w%w%w%w%w(%w)%w%w%w%w%w%w%w%w(%w)~")
+            for c, his in pairs({ EK = e, K = k }) do
+                local held = addon.Campaign:Get(c)
+                if held and not held.path and his ~= "0" then
+                    local lack = self.storyLack or {}
+                    self.storyLack = lack
+                    if lack[c] ~= held then lack[c], lack[c .. "At"] = held, now end
+                    if now - lack[c .. "At"] < 600 and not self:RaidPresenceLeavesUsQuiet(origin, now, transport) then
+                        noNews = false
+                    end
+                end
+            end
+        end
         -- A keep or outpost capture we do not hold (see the "~o" stamp above).
         local forSites = false
-        if noNews and peerSites and sync.GetOutpostMapStamps and not guildQuiet then
+        if noNews and step ~= "behind" and peerSites and sync.GetOutpostMapStamps and not guildQuiet then
             local _, known = sync:GetOutpostMapStamps()
             local asked = self.sitesPull
             if peerSites > known and (not asked or peerSites > asked.stamp or now - asked.at >= 1800
@@ -3552,9 +3695,10 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         -- the captures its side had just made. Retries of one same difference keep their
         -- own schedule (MapDiffDue), and the friend's budget stays one pull a minute.
         -- 2.12.1: likewise a group mate: two players side by side compare their maps.
-        local originGap = (diffRow and (enemyFriend or newerSaid or (#p.path == 1 and sync.IsGroupMember
+        -- 3.0.0: and whoever just told us a step: no map we had before it held the front it opened.
+        local originGap = (diffRow and (enemyFriend or newerSaid or step == "ahead" or (#p.path == 1 and sync.IsGroupMember
             and sync:IsGroupMember(origin)))) and 60 or 300
-        if newerSaid and diffRow then recentFullMap = false end
+        if (newerSaid or step == "ahead") and diffRow then recentFullMap = false end
         if #p.path == 1 and (version < self.MAP_MIN_PROTOCOL
             or p.payload:match("~t0~y(%w+)~") ~= net.LocalMapLayout()
             or (net.MapCutActive() and not p.payload:find("~t0~", 1, true))) then
@@ -3631,9 +3775,13 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
         local ours = type(body) == "string" and sync:GetFrontMark(body:match("^([^:]+)"))
         if ours and ours ~= mark then relayable = false end
     end
+    -- (Nor a victory of other rules. Its step is never compared with ours: another one passes.)
+    if relayable and p.kind == "TV" and addon.Campaign and not net.VictoryOf(p.payload) then relayable = false end
     -- A call for help nobody of our faction would take (malformed, or the other faction's, heard in a
     -- mixed group): it says where a lone player stands.
     if relayable and p.kind == "CH" and not (addon.HelpCall and addon.HelpCall:Valid(p.payload)) then relayable = false end
+    -- (Nor guilds of an assault that no client would take.)
+    if relayable and p.kind == "BC" and not (addon.CityBosses and addon.CityBosses:Valid(p.payload)) then relayable = false end
     -- (Nor the other faction's horn, heard in a mixed group: nobody behind us would show it.)
     if relayable and p.kind == "FC" and p.payload:sub(1, 1) ~= (addon.PlayerFaction == "Horde" and "H" or "A") then relayable = false end
     if p.kind == "GI" then
@@ -3656,8 +3804,9 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
     end
     -- K et EK ne sont jamais retransmis : un avis de mort d'un ancien client ne doit
     -- plus inonder le relais a travers nous (il reste livre localement).
+    if p.kind == "ZR" then self:NoteRelease(p) end
     -- 2.5.0: a capture in progress between the factions (CrossHands).
-    if relayable and p.target == "*" and (p.kind == "ZS" or p.kind == "ZR" or p.kind == "FK" or p.kind == "C") and #p.path > 1 then
+    if relayable and p.target == "*" and (p.kind == "ZS" or p.kind == "ZR" or p.kind == "FK" or p.kind == "C" or p.kind == "TV" or p.kind == "BC") and #p.path > 1 then
         self:CrossHands(p, transport, bnetID, me, retryForward)
     end
     -- 2.12.1: a capture of the other side that came with all its hands used stopped here: only this
@@ -3726,7 +3875,7 @@ function net:Receive(wire, sender, transport, bnetID, decoded, seenChecked)
             end
         end
         local routineBook, routineOrder, routineMax = routineForwarded, routineForwardedOrder, 250
-        if not routineKey and (p.kind == "AC" or p.kind == "BC" or p.kind == "LW") and p.target == "*" then
+        if not routineKey and (p.kind == "AC" or p.kind == "LW") and p.target == "*" then
             local ts, capturer, place = p.payload:match("^1:[^:]*:(%d+):[^:]*:([^:]*):([^:]*)")
             if ts then
                 routineKey, routineWindow = p.kind .. "|" .. ts .. "|" .. capturer:lower(), ARENA.ROUTED_SEC

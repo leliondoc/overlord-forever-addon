@@ -60,18 +60,28 @@ end
 -- The points taken so far, kept with the battle: the map only remembers the last take of each, and
 -- none of them once the front is won. (Read at most every TAKES_SEC: a capture lasts minutes.)
 local TAKES_SEC, TAKES_MAX = 20, 20
-local function KeepTakes(b)
+local function KeepTakes(b, to)
     local FA = Overlord.FrontActivity
-    if not (FA and FA.CapturesBetween) or b.last - (tonumber(b.takesAt) or 0) < TAKES_SEC then return end
-    b.takesAt = b.last
+    if not (FA and FA.CapturesBetween) then return end
     b.takes = type(b.takes) == "table" and b.takes or {}
-    for _, c in ipairs(FA:CapturesBetween(b.key, b.start, b.last)) do
-        local known = c.all
-        for _, t in ipairs(b.takes) do known = known or t.zone == c.zone and t.at == c.at end
-        if not known and #b.takes < TAKES_MAX then
-            b.takes[#b.takes + 1] = { zone = c.zone, faction = c.faction, at = c.at }
+    for _, c in ipairs(FA:CapturesBetween(b.key, b.start, to)) do
+        local known, oldest = c.all, 1
+        for i, t in ipairs(b.takes) do
+            known = known or t.zone == c.zone and t.at == c.at
+            if t.at < b.takes[oldest].at then oldest = i end
         end
+        -- (Full: the oldest gives way, the last takes of a front matter most.)
+        local slot = #b.takes < TAKES_MAX and #b.takes + 1 or c.at > b.takes[oldest].at and oldest
+        if not known and slot then b.takes[slot] = { zone = c.zone, faction = c.faction, at = c.at } end
     end
+end
+
+-- The front of the battle under way is about to be emptied (FrontActivity:KeepClosing): its takes
+-- are read now, whatever the pace, as far as the report of this battle will look.
+function BR:KeepClosingTakes(frontId)
+    local data = type(OverlordCharDB) == "table" and OverlordCharDB.battles
+    local b = data and data.open
+    if type(b) == "table" and b.key == frontId then KeepTakes(b, b.last + self.IDLE_SEC) end
 end
 
 -- The points and sites of this place taken during the battle, latest first.
@@ -220,7 +230,10 @@ function BR:Touch()
         data.open = b
     end
     b.last = at
-    KeepTakes(b)
+    if at - (tonumber(b.takesAt) or 0) >= TAKES_SEC then
+        b.takesAt = at
+        KeepTakes(b, at)
+    end
     Arm(self.IDLE_SEC + 1)
     return b, spot
 end

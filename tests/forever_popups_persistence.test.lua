@@ -33,15 +33,23 @@ end
 -- Battle.net bridges carry the other faction's data since 1.3.
 assert(popups:TryShowNextLoginAnnouncement() == false, "A retired announcement is still registered")
 
--- 2.12.0: the trial of one front per day is explained once, with every front open never.
-Overlord.L.POPUP_ONE_FRONT_TITLE, Overlord.L.POPUP_ONE_FRONT_BODY = "One front", "Trial"
-local realFronts = Overlord.Fronts
-Overlord.Fronts = { ONE_FRONT_PER_DAY = false }
-assert(popups:TryShowNextLoginAnnouncement() == false, "The trial is announced while it is off")
-Overlord.Fronts.ONE_FRONT_PER_DAY = true
-assert(popups:TryShowNextLoginAnnouncement() == true and shown[1].id == "one_front_per_day_1", "The trial is not explained")
-assert(popups:TryShowNextLoginAnnouncement() == false, "The trial is explained twice")
-Overlord.Fronts, shown = realFronts, {}
+-- 3.0.0: the war campaign is announced once, in its own window; never with every front open. Closed, it
+-- lets the next window of the login come.
+local realFronts, opened, after = Overlord.Fronts, 0, nil
+Overlord.CampaignNotice = { Show = function(_, done) opened, after = opened + 1, done return true end, IsShown = function() return after ~= nil end }
+Overlord.Fronts = { CAMPAIGN = false }
+assert(popups:TryShowNextLoginAnnouncement() == false and opened == 0, "The campaign is announced while it is off")
+Overlord.Fronts.CAMPAIGN = true
+assert(popups:TryShowNextLoginAnnouncement() == true and opened == 1 and popups:HasSeen("war_campaign_3"), "The campaign is not announced")
+assert(popups:TryShowNextLoginAnnouncement() == false and popups:TryShowFeaturedFrontOnLogin() == false, "A window opened over the notice")
+after = nil
+assert(popups:TryShowNextLoginAnnouncement() == false and opened == 1, "The campaign is announced twice")
+-- A notice that cannot open never stops the others.
+OverlordDB.config.popupsSeen.war_campaign_3 = nil
+Overlord.CampaignNotice.Show = function() error("broken") end
+popups:RegisterLoginAnnouncement({ id = "fixture_behind", title = "Behind", body = "Body" })
+assert(popups:TryShowNextLoginAnnouncement() == true and shown[1].id == "fixture_behind", "A broken notice stops the chain")
+Overlord.Fronts, Overlord.CampaignNotice, shown = realFronts, nil, {}
 
 popups:RegisterLoginAnnouncement({ id = "fixture_once", title = "Once", body = "Body" })
 assert(popups:TryShowNextLoginAnnouncement() == true, "Saved one-shot announcement was suppressed")
