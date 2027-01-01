@@ -51,7 +51,6 @@ do
         leaderboard = { kills = { Leak = 9 } },
         leaderboardsByPool = { global = pvpLadder, normal = { kills = { Leak = 9 } } },
         worldsByPool = { global = pvpWorld, normal = {} },
-        dominationVictoryEvents = { byPool = { normal = {}, global = { kept = true } } },
         leaderboardSnapshot = { pool = "normal" },
     }
     assert(Overlord:DropRetiredRulesetPools("global"))
@@ -60,8 +59,6 @@ do
     assert(OverlordDB.zones == pvpWorld.zones and OverlordDB.outposts == pvpWorld.outposts,
         "PvP world not brought back after a 1.4.0 Normal alt")
     assert(OverlordDB.worldsByPool.global == nil and OverlordDB.worldsByPool.normal == nil)
-    assert(OverlordDB.dominationVictoryEvents.byPool.normal == nil
-        and OverlordDB.dominationVictoryEvents.byPool.global.kept, "Victory journals wrong")
     assert(OverlordDB.leaderboardSnapshot == nil, "Retired-pool snapshot kept")
     assert(OverlordDB.lastSessionPool == "global")
     assert(not Overlord:DropRetiredRulesetPools("global"), "Retired pools dropped twice")

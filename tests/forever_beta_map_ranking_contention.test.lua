@@ -265,103 +265,11 @@ for i = 1, 16 do
     assert(longRankings[i], "Long-path ranking page expired behind map batch " .. i)
 end
 
--- The state lane carries weekly VB events (DX was removed in 1.2.1). Distinct VB events
--- all survive a saturated relay, and none may displace accepted LK/ZA.
+-- Relayed ranking bursts can borrow beyond their protected sixteen slots. The 24 slots of the
+-- removed victory journal (3.0.0) stay reserved: even 128 attempted LK rows leave them, and one
+-- terminal may reclaim an unprotected borrowed page, not the sixteen protected ranking pages.
 gateway.Relay.peers["reader tester"].at = now
-local stateStart = now
-for i = 1, 84 do
-    assert(gateway.Relay:Send(
-        "ZS", "state" .. i .. ":in_progress:" .. string.rep("u", 120)))
-end
-local stateRankings = {}
-for i = 1, 16 do
-    local row = "6:D:state:" .. i .. ":" .. string.rep("h", 145)
-    stateRankings[#stateRankings + 1] = row
-    assert(gateway.Relay:Send("LK", row, receiver.name))
-end
-local statePages = {}
-for i = 1, 2 do
-    local page = "@G-1790016100-state:" .. i .. ":2|" .. string.rep("z", 170)
-    statePages[#statePages + 1] = page
-    assert(gateway.Relay:Send("ZA", page, receiver.name))
-end
-for i = 1, 14 do
-    assert(gateway.Relay:Send("VB", "1790016000:global:" .. "front" .. i .. ",A,1790016001,1790016001,20,1000", receiver.name))
-end
-local bonus = "1790016000:global:front1,A,1790016001,1790016001,20,1000"
-assert(gateway.Relay:Send("VB", bonus, receiver.name))
-local stateSerial = 0
-local function feedStateUrgent()
-    if now - stateStart >= 100 then return end
-    stateSerial = stateSerial + 1
-    gateway.Relay:Send("ZS", "stateflow" .. stateSerial
-        .. ":in_progress:" .. string.rep("u", 120))
-    C_Timer.After(0.2, feedStateUrgent)
-end
-C_Timer.After(0.2, feedStateUrgent)
-while #pending > 0 do
-    ticks = ticks + 1
-    assert(ticks < 110000, "State relay did not settle")
-    nextTick()
-end
-local stateArrivals = {}
-for _, item in ipairs(receiver.received) do
-    if item.at >= stateStart then stateArrivals[item.message] = item.at end
-end
-for i = 1, 14 do
-    local payload = "1790016000:global:" .. "front" .. i .. ",A,1790016001,1790016001,20,1000"
-    assert(stateArrivals["VB:" .. payload], "Saturated relay lost front " .. i)
-end
-assert(stateArrivals["VB:" .. bonus], "Saturated relay lost a distinct VB event")
-assert(stateArrivals["VB:" .. bonus] - stateStart < 120,
-    "State service missed the relay packet lifetime")
-for _, row in ipairs(stateRankings) do
-    assert(stateArrivals["LK:" .. row], "State lane displaced an accepted ranking page")
-end
-for _, page in ipairs(statePages) do
-    assert(stateArrivals["ZA:" .. page], "State lane displaced an accepted map page")
-end
--- A transport refusal leaves the BF copy unsent. The bounded retry must
--- deliver it without creating a second replicated-state entry or bypassing
--- the shared byte budget.
-gateway.Relay.peers["reader tester"].at = now
-local originalWhisper = gateway.Sync.SendWhisper
-local refusedOnce = false
-gateway.Sync.SendWhisper = function(self, kind, data, target)
-    if kind == "BF" and not refusedOnce and data:find("retryfront", 1, true) then
-        refusedOnce = true
-        return false
-    end
-    return originalWhisper(self, kind, data, target)
-end
-local retryVb = "1790016000:global:" .. "retryfront" .. ",A,1790016001,1790016001,20,1000"
-assert(gateway.Relay:Send("VB", retryVb, receiver.name))
-local retrySiblings = {}
-for i = 1, 23 do
-    local row = "1790016000:global:" .. "retry" .. i .. ",A,1790016001,1790016001,20,1000"
-    retrySiblings[#retrySiblings + 1] = row
-    assert(gateway.Relay:Send("VB", row, receiver.name))
-end
-while #pending > 0 do
-    ticks = ticks + 1
-    assert(ticks < 120000, "Refused state copy never settled")
-    nextTick()
-end
-gateway.Sync.SendWhisper = originalWhisper
-local retryArrivals = {}
-for _, item in ipairs(receiver.received) do retryArrivals[item.message] = true end
-assert(refusedOnce and retryArrivals["VB:" .. retryVb],
-    "A refused VB copy was not retried and delivered")
-for _, row in ipairs(retrySiblings) do
-    assert(retryArrivals["VB:" .. row], "Full state lane lost a distinct VB on retry")
-end
-
--- Relayed ranking bursts can borrow beyond their protected sixteen slots.
--- Even 128 attempted LK rows must leave the global state reservation usable;
--- one terminal may reclaim an unprotected borrowed page, but not VB or the
--- sixteen protected ranking pages.
-gateway.Relay.peers["reader tester"].at = now
-local reserveStart, reserveRankings, reserveState = now, {}, {}
+local reserveStart, reserveRankings = now, {}
 local accepted = 0
 for i = 1, 128 do
     local row = "6:D:reserve:" .. i .. ":" .. string.rep("h", 145)
@@ -370,22 +278,7 @@ for i = 1, 128 do
         if i <= 16 then reserveRankings[#reserveRankings + 1] = row end
     end
 end
-assert(accepted == 100, "Ranking burst consumed the global VB/paged reservation")
-for i = 1, 14 do
-    local row = "1790016000:global:" .. "reservefront" .. i .. ",A,1790016001,1790016001,20,1000"
-    reserveState[#reserveState + 1] = "VB:" .. row
-    assert(gateway.Relay:Send("VB", row, receiver.name),
-        "Full ranking burst refused a reserved VB")
-end
-for i = 1, 10 do
-    local row = "1790016000:global:reserve" .. i .. ",A,1790016001,1790016001,20,1000"
-    reserveState[#reserveState + 1] = "VB:" .. row
-    assert(gateway.Relay:Send("VB", row, receiver.name),
-        "Full ranking burst refused a reserved VB")
-end
-assert(not gateway.Relay:Send("VB",
-    "1790016000:global:overflow,A,1790016001,1790016001,20,1000", receiver.name),
-    "State lane exceeded its twenty-four-slot bound")
+assert(accepted == 100, "Ranking burst consumed the reserved slots")
 assert(gateway.Relay:Queue({
     region = "global", id = "reserved-capture", at = time(),
     target = receiver.name, path = {gateway.name}, kind = "C",
@@ -408,10 +301,6 @@ assert(terminalAt and terminalAt - reserveStart < 2,
 for _, row in ipairs(reserveRankings) do
     assert(reserveArrivals["LK:" .. row], "Protected ranking page was displaced")
 end
-for _, row in ipairs(reserveState) do
-    assert(reserveArrivals[row], "Reserved state packet was displaced or expired: " .. row)
-end
 print(string.format(
-    "Beta map/ranking contention: 32-page multihop ZA %.1fs, final LK %.1fs; state VB %.1fs; global reservations and priorities OK",
-    longArrivals[32] - longStart, longRankings[16] - longStart,
-    stateArrivals["VB:" .. bonus] - stateStart))
+    "Beta map/ranking contention: 32-page multihop ZA %.1fs, final LK %.1fs; global reservations and priorities OK",
+    longArrivals[32] - longStart, longRankings[16] - longStart))

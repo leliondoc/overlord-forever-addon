@@ -38,18 +38,6 @@ assert(OverlordDB.zones.tanaris_watchers == nil, "a point no front has any more 
 assert(OverlordDB.frontVictories.arathi == nil and OverlordDB.frontVictories.elwynn, "victories")
 assert(OverlordDB.lastVictoryFrontId == nil, "the last victory of the former map is kept")
 
--- A victory of the former map stays in the journal: its bonus, and its six hours, the same on every
--- client whenever each one updated (a date of our own made them disagree on the next victory).
-do
-    local real, journal = Overlord.GetLatestDominationVictoryForFront, GetServerTime() - 60
-    Overlord.GetLatestDominationVictoryForFront = function() return journal, "Horde" end
-    assert(not Overlord.Zones:IsFrontVictoryAllowed("arathi", GetServerTime() + 600), "the spacing depends on when this client updated")
-    assert(Overlord.Zones:IsFrontVictoryAllowed("arathi", GetServerTime() + 6 * 3600), "a victory is held back past six hours")
-    assert(OverlordDB.frontLayoutAt == nil, "a date of this client alone is saved")
-    assert(not Overlord.Zones:IsFrontVictoryAllowed("elwynn", GetServerTime() + 600), "the six hours of another front are gone")
-    Overlord.GetLatestDominationVictoryForFront = real
-end
-
 -- Once only: what is captured on the new map survives the next login, whatever wrote the row.
 local taken = zoneOf("refuge")
 taken.owner, taken.status, taken.capturedTime, taken.updatedAt = "Horde", "captured", at + 60, at + 60

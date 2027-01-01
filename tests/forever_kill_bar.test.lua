@@ -1,19 +1,26 @@
--- 2.12.0: the bar of the honorable kills made today on the front of the day (KillBar.lua): what is
+-- 3.0.0: the bar of the honorable kills of the fight of the moment, one per continent (KillBar.lua): what is
 -- counted, what rides on the kill totals, what is refused, the catch-up between neighbours.
 assert(loadfile("tests/forever_beta_integration.test.lua"))()
 assert(loadfile("SideLocales.lua"))()
 assert(loadfile("SideBoards.lua"))()
 assert(loadfile("KillBar.lua"))()
 local bar, SB, sync = Overlord.KillBar, Overlord.SideBoards, Overlord.Sync
-local serial, onFront = 2570, true
+-- serial: the step of the Eastern Kingdoms; kStep: of Kalimdor; here: where we stand.
+local serial, kStep, here, onFront = 10, 3, "EK", true
 Overlord.Fronts = Overlord.Fronts or {}
-Overlord.Fronts.GetDayTurn = function() if serial then return serial, 0 end end
+Overlord.Fronts.CAMPAIGN = true
+Overlord.Campaign = {
+    State = function(_, c) local n = c == "K" and kStep or serial return serial and { n = n, front = "front" } or nil end,
+    Key = function(_, c) return serial and (c == "K" and "k@" .. kStep or "ek@" .. serial) or nil end,
+}
+Overlord.GetPlayerContinent = function() return here end
+local function fights() local data = bar:Data() return bar:AskBody():match("^([^:]+):") end
 Overlord.Fronts.IsFeaturedFrontActive = function() return onFront end
 Overlord.PlayerFaction, Overlord.InstanceSuspended = "Horde", false
 OverlordDB = {}
 local me = sync:GetPlayerFullName()
 local function fresh() OverlordDB, bar.data = {}, nil end
-local function totals() local a, h = bar:Totals() return a, h end
+local function totals(c) local a, h = bar:Totals(c or "EK") return a, h end
 
 -- 1. Our own kills: on the front of the day only, never in an instance nor on an unknown day.
 bar:NoteOwn(1) bar:NoteOwn(2)
@@ -23,12 +30,17 @@ onFront = false bar:NoteOwn(1)
 onFront, Overlord.InstanceSuspended = true, true bar:NoteOwn(1)
 Overlord.InstanceSuspended = false
 assert(select(2, totals()) == 3, "a kill off the front, or in an instance, was counted")
+-- The other continent has its own count, and a place on none of them has none.
+here = "K" bar:NoteOwn(4)
+here = nil bar:NoteOwn(9)
+here = "EK"
+assert(select(2, totals()) == 3 and select(2, totals("K")) == 4, "the two continents are mixed")
 serial = nil
 bar:NoteOwn(1)
-assert(bar:Totals() == nil and bar:AskBody() == nil and bar:AnswerBody("1:2:3") == nil and bar:TakeBody("1:0:") == 300,
+assert(bar:Totals() == nil and bar:AskBody() == nil and bar:AnswerBody("00000000:2:3") == nil and bar:TakeBody("00000000:0:") == 300,
     "an unknown day has a bar")
 assert(bar:Stamp("x:y:5:z") == "x:y:5:z", "an unknown day stamps")
-serial = 2570
+serial = 10
 
 -- 2. The token on our kill total, and what a receiver reads: every kind of place, the limits.
 local WEEK = 1789527600
@@ -47,6 +59,8 @@ do
     -- Too long for the token: the total leaves without it. Never above the total.
     local long = me .. ":" .. string.rep("p", 200) .. ":40:" .. string.rep("q", 30)
     assert(bar:Stamp(long) == long and #long < 250, "a token pushed a kill total past its size")
+    assert(bar:TokenFor(me, "Horde", 9):sub(1, 1) ~= "0", "fixture")
+    bar:NoteOwn(1) -- (the fight he was last in rides)
     local token = bar:TokenFor(me, "Horde", 2)
     fresh()
     assert(bar:TakeToken(token, me, "Horde", 2) and select(2, totals()) == 2, "a count above the total was sent as it is")
@@ -109,15 +123,15 @@ do
     assert(not bar:TakeToken(token, me, "Horde", 49), "a count above the player's total")
     assert(not bar:TakeToken(token, me, "Alliance", 50), "a count of the other side")
     assert(not bar:TakeToken("a!bc", me, "Horde", 50) and not bar:TakeToken("abc", me, "Horde", 50) and not bar:TakeToken(nil, me, "Horde", 50))
-    serial = 2571
-    assert(not bar:TakeToken(token, me, "Horde", 50), "yesterday's count was taken")
-    serial = 2570
+    serial = 11
+    assert(not bar:TakeToken(token, me, "Horde", 50), "a count of the front before was taken")
+    serial = 10
     assert(bar:TakeToken(token, me, "Horde", 50) and not bar:TakeToken(token, me, "Horde", 50), "taken once, taught once")
     -- (In the board's rows: a count out of reach.)
     local before = select(2, totals())
-    bar:TakeBody("2570:0:0001___")
+    bar:TakeBody(fights() .. ":0:0001__X")
     assert(select(2, totals()) == before and bar.stats.refused == 1, "a count out of reach was taken")
-    for _, body in ipairs({ "2570:0:123456", "2570:9:", "2569:0:0001002", "", "x" }) do assert(bar:TakeBody(body) == 300) end
+    for _, body in ipairs({ fights() .. ":0:123456", fights() .. ":9:", "zzzzzzzz:0:0001005", "", "x" }) do assert(bar:TakeBody(body) == 300) end
     assert(select(2, totals()) == before)
 end
 
@@ -125,17 +139,27 @@ end
 do
     local held = select(2, totals())
     assert(held == 50)
-    serial = 2571
-    local ta, th, day = bar:Totals()
-    assert(ta == 0 and th == 0 and day == 2571, "yesterday's kills stayed on the bar")
-    for _, saved in pairs(OverlordDB.killBar) do assert(saved.day == 2571 and next(saved.rows) == nil, "yesterday's rows stay in the save") end
+    here = "K" bar:NoteOwn(6) here = "EK"
+    serial = 11
+    local ta, th, fight = bar:Totals("EK")
+    assert(ta == 0 and th == 0 and fight == "ek@11", "the kills of the front before stayed on the bar")
+    assert(select(2, totals("K")) == 6, "a front that moves emptied the other continent")
+    for _, saved in pairs(OverlordDB.killBar) do
+        local n = 0
+        for _ in pairs(saved.rows) do n = n + 1 end
+        assert(saved.EK == "ek@11" and n == 1, "old rows stay in the save")
+    end
     -- A reload in the same day keeps it; a damaged row goes alone.
     bar:NoteOwn(7)
     local rows = bar:Data().rows
     rows.bad, rows[-3], rows[4.5], rows[12] = 5, 5, 5, "x"
     bar.data = nil
     assert(select(2, totals()) == 7 and rows.bad == nil and rows[12] == nil, "a damaged save")
-    serial = 2570
+    -- The save of 2.12 (one count per day) is not read.
+    bar.data = nil
+    for pool in pairs(OverlordDB.killBar) do OverlordDB.killBar[pool] = { day = 2570, rows = { [6] = 9 } } end
+    assert(select(2, totals()) == 0 and totals() == 0, "the count of a day was read as the one of a front")
+    serial = 10
 end
 
 -- 6. The catch-up: four clients with different tables end equal, whatever pair speaks, answers cut
@@ -147,12 +171,13 @@ do
         local data = bar:Data()
         for i = 1, 600 do if (i * c) % 5 < 2 or i % 4 == c - 1 then
             local side = i % 2
-            data.rows[(i * 9973) % 16777216 * 2 + side] = (i * c) % 40 + 1
+            data.rows[(i * 9973) % 16777216 * 4 + i % 3 % 2 * 2 + side] = (i * c) % 40 + 1
         end end
         bar.data = nil
         clients[c] = { db = OverlordDB }
     end
     local function use(c) OverlordDB, bar.data = clients[c].db, clients[c].data bar:Data() clients[c].data = bar.data end
+    local mine = (function() use(1) return fights() end)()
     local most, cut = 0, 0
     local function pull(from, to)
         local seen
@@ -165,9 +190,9 @@ do
             most = math.max(most, #answer)
             use(from)
             local wait = bar:TakeBody(answer)
-            if answer:match("^%d+:1:") then cut = cut + 1 end
+            if answer:match("^[%w_-]+:1:") then cut = cut + 1 end
             seen = wait
-            if not answer:match("^%d+:1:") then break end
+            if not answer:match("^[%w_-]+:1:") then break end
         end
         return seen
     end
@@ -176,6 +201,8 @@ do
     for c = 1, 4 do
         use(c)
         local ta, th = totals()
+        local ka, kh = totals("K")
+        ta, th = ta + ka * 1e6, th + kh * 1e6
         truthA, truthH = truthA or ta, truthH or th
         assert(ta == truthA and th == truthH, "client " .. c .. " shows another bar")
     end
@@ -183,12 +210,30 @@ do
     use(1)
     local ask = bar:AskBody()
     use(2)
-    assert(bar:AnswerBody(ask) == "2570:0:", "equal tables sent rows")
-    serial = 2571
-    use(3)
-    assert(bar:AnswerBody(ask) == "2571:0:", "another day got rows")
-    serial = 2570
-    assert(bar:AnswerBody("2570:0:" .. string.rep("0", 128)) == nil and bar:AnswerBody("2570:5:00") == nil, "a broken question was answered")
+    assert(bar:AnswerBody(ask) == mine .. ":0:", "equal tables sent rows")
+    -- A neighbour one front behind on one continent still gets the other one, and nothing of the first.
+    do
+        use(3)
+        bar:Data().rows[4 * 77 + 2], bar:Data().rows[4 * 78] = 9, 9
+        serial = 11
+        use(1)
+        bar:AnswerBody(bar:AskBody())
+        local answer = nil
+        local late = bar:AskBody()
+        serial = 10
+        use(3)
+        bar:Data().rows[4 * 77 + 2], bar:Data().rows[4 * 78] = 9, 9
+        answer = bar:AnswerBody(late)
+        assert(answer:sub(1, 8) == mine and #answer > 11, "a neighbour one front behind got nothing")
+        serial = 11
+        use(1)
+        bar:TakeBody(answer)
+        assert(bar:Data().rows[4 * 77 + 2] == 9 and bar:Data().rows[4 * 78] == nil and totals() == 0, "kills of the front before came back")
+        serial, kStep = 12, 4
+        assert(#bar:AnswerBody(ask) == 11, "another fight got rows")
+        serial, kStep = 10, 3
+    end
+    assert(bar:AnswerBody(mine .. ":0:" .. string.rep("0", 128)) == nil and bar:AnswerBody(mine .. ":5:00") == nil, "a broken question was answered")
 end
 
 -- 6b. Its answers are counted apart: a newcomer of the evening does not silence the other boards.
@@ -197,9 +242,9 @@ do
     local sent, clockNow = 0, 5000
     local realTime, realNet = GetTime, SB.Net
     GetTime = function() return clockNow end
-    for i = 1, 500 do bar:Data().rows[i * 2] = 5 end
+    for i = 1, 500 do bar:Data().rows[i * 4] = 5 end
     bar.data = nil
-    local ask = "2570:5:" .. string.rep("0", 128)
+    local ask = fights() .. ":5:" .. string.rep("0", 128)
     SB.Net = function() return { Send = function() sent = sent + 1 return true end } end
     SB.budget, SB.ownBudgets, SB.served = nil, nil, nil
     local board = SB.boards.D
@@ -252,8 +297,46 @@ do
     fresh()
     local keep = bar.ROWS_MAX
     bar.ROWS_MAX = 3
-    for i = 1, 5 do bar:TakeBody("2570:0:000" .. i .. "003") end
+    for i = 1, 5 do bar:TakeBody(fights() .. ":0:000" .. i .. "005") end
     assert(select(4, bar:Totals()) == 3 and bar.stats.refused >= 2, "no bound")
     bar.ROWS_MAX = keep
 end
+-- What the panel shows (UI.lua): the fight of the continent we stand on, its name, the other one in the tooltip.
+do
+    local file = assert(io.open("UI.lua", "rb"))
+    local text = file:read("*a"):gsub("\r\n", "\n")
+    file:close()
+    local from = assert(text:find('local killBarContinent = "EK"', 1, true))
+    local to = assert(text:find("function Overlord.UI:RefreshDomination()", from, true))
+    Overlord.UI = Overlord.UI or {}
+    local shown, lines, clock = {}, {}, 5000
+    local L = { KILLBAR_TITLE = "HK: %s", KILLBAR_TIP_TITLE = "All" }
+    local env = setmetatable({ L = L, GetTime = function() return clock end, GameTooltip = {
+        SetOwner = function() end, Show = function() end, AddLine = function() end,
+        SetText = function(_, t) lines = { t } end,
+        AddDoubleLine = function(_, a, b) lines[#lines + 1] = a .. " " .. b:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") end,
+    } }, { __index = _G })
+    setfenv(assert(loadstring(text:sub(from, to - 1))), env)()
+    local ui = Overlord.UI
+    ui.killBar, ui.killBarTitle = {}, { SetText = function(_, t) shown.title = t end }
+    ui.PaintSplitBar = function(_, b, _, _, label) b._paintKey, shown.label = label, label end
+    Overlord.Campaign.State = function(_, c) return c == "K" and { n = kStep, city = "orgrimmar" } or { n = serial, front = "arathi" } end
+    Overlord.Fronts.GetFeaturedFrontDisplayName = function(_, id) return "Front " .. id end
+    Overlord.CityBosses = { CityName = function(_, id) return "City " .. id end }
+    Overlord.PlayerFaction = "Horde"
+    bar.data, OverlordDB.killBar = nil, nil
+    here = "EK" bar:NoteOwn(3)
+    here = "K" bar:NoteOwn(7)
+    here = "EK" ui:RefreshKillBar()
+    assert(shown.title == "HK: Front arathi" and shown.label == "0 - 3", tostring(shown.title) .. " " .. tostring(shown.label))
+    clock, here = clock + 6, "K" ui:RefreshKillBar()
+    assert(shown.title == "HK: City orgrimmar" and shown.label == "0 - 7", "the bar does not follow the player")
+    clock, here = clock + 6, nil ui:RefreshKillBar()
+    assert(shown.label == "0 - 7", "no place known: the last continent leaves the bar")
+    ui.ShowKillBarTooltip({})
+    assert(lines[1] == "All" and lines[2] == "City orgrimmar 0 - 7" and lines[3] == "Front arathi 0 - 3", table.concat(lines, "/"))
+    clock, here, kStep = clock + 6, "K", kStep + 1 ui:RefreshKillBar()
+    assert(shown.label == "0 - 0", "the kills of the front before stay on the bar")
+end
+
 print("Kill bar: own kills, tokens, merge in any order, refusals, turn, catch-up between neighbours OK")

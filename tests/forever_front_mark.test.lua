@@ -59,7 +59,9 @@ local function set(id, owner, at)
     local zone = zoneOf(id)
     zone.owner, zone.status, zone.capturedTime, zone.updatedAt = owner, owner and "captured" or "locked", at, at
 end
-local function tail(mark) return mark and (":~f" .. mark) or "" end
+-- 3.0.0: behind the mark, the last step of the continent's line (nine zeros: nothing won).
+local ZEROS = "000000000"
+local function tail(mark) return mark and (":~f" .. mark .. ZEROS) or "" end
 local function progress(id, code, who, wave, guid, hold, mark)
     sync:OnReceiveZoneState(table.concat({ id, "in_progress", 0, hold, code, wall, 0, 120, who, 1, wave, guid }, ":")
         .. tail(mark), who, "CHANNEL")
@@ -129,11 +131,14 @@ end
 -- As BroadcastZoneState builds it: 13 fields, the last (final requirement) empty in progress.
 local body = "goshek:in_progress:0:5:H:" .. wall .. ":0:120:Horde Alpha:1:wA:Player-1-0000AAAA:"
 local marked = sync:WithFrontMark("goshek", body)
-assert(marked == body .. ":~f" .. elwynn, "the mark is not the last field")
+assert(marked == body .. tail(elwynn), "the mark and the step are not the last field")
 local back, mark = sync:TakeFrontMark(marked)
 assert(back == body and mark == elwynn, "the mark does not come off whole")
 local plain, none = sync:TakeFrontMark(body)
 assert(plain == body and none == nil, "an unmarked payload was changed")
+-- No tolerance for the 2.12 tail (a mark without a step): another version, never read.
+assert(select(2, sync:TakeFrontMark(body .. ":~f" .. elwynn)) == nil, "a mark without its step was read")
+assert(select(3, sync:TakeFrontMark(marked)) == ZEROS, "the step does not come off")
 assert(sync:WithFrontMark("goshek", body, #body + 3) == nil, "a copy whose mark does not fit is still sent")
 assert(sync:WithFrontMark("unknown_zone_id", body) == nil, "a zone on no front still gets a copy")
 -- After the witness fields (W slot, route), as the heartbeat sends it.
@@ -142,7 +147,7 @@ back, mark = sync:TakeFrontMark(witness)
 assert(back == body .. ":W2:r1" and mark == elwynn, "a witness heartbeat lost its W fields")
 -- An older reader (2.0.7) reads at most 17 ZS fields: the mark lands in a slot it ignores.
 local fields = { strsplit(":", marked) }
-assert(fields[14] == "~f" .. elwynn and not fields[14]:match("^Q([0-9a-f]+)$")
+assert(fields[14] == "~f" .. elwynn .. ZEROS and not fields[14]:match("^Q([0-9a-f]+)$")
     and not fields[14]:match("^W[1-5]$") and tonumber(fields[14]) == nil,
     "an older reader could take the mark for a probe, a witness or a number")
 
@@ -261,8 +266,9 @@ local worst = {
 }
 for kind, payload in pairs(worst) do
     local wire = sync:WithFrontMark(longestZone, payload)
-    assert(wire and #wire <= 240, kind .. ": the longest payload does not keep a 10-byte margin with its mark: "
-        .. tostring(wire and #wire or #payload + 7))
+    -- (3.0.0: the step takes nine of the ten bytes of margin; 250 is the limit of WithFrontMark.)
+    assert(wire and #wire <= 250, kind .. ": the longest payload does not fit with its mark and step: "
+        .. tostring(wire and #wire or #payload + 16))
 end
 -- Relay fragments (200 bytes since 2.0.8): "BF:<id>:<part>:<count>:" + 200 stays under the
 -- 255 bytes of an addon message, the session id being 11 characters and the serial 7 digits.
@@ -274,35 +280,26 @@ assert(#("BF:" .. string.rep("z", 11) .. "-9999999" .. ":18:18:" .. string.rep("
 -- only move together with the map layout "~y" (Relay LocalMapLayout: MAP_LAYOUT_SALT
 -- or the zone ids), in the same change, never alone (FRONT_RULES included).
 sync._frontMarks = {}
--- 2.12.0: a front also says the rules of the day (Fronts DAY_TOKEN, ten per rule set in its
--- layoutRev): one front open per day (1), or every front open (2). Whatever the switch says when
--- this test runs, the marks of both rule sets are checked.
-local GOLDEN = {
-    [1] = { layout = "o5xx", arathi = "h4cv", ashenvale = "cui4", durotar = "wohw", elwynn = "fhxl",
-        hillsbrad = "mkzw", loch_modan = "5bhs", redridge = "ipys", tanaris = "dnwq", riverglades = "9h0p" },
-    [2] = { layout = "o666", arathi = "h4ds", ashenvale = "cuj1", durotar = "woit", elwynn = "fhyi",
-        hillsbrad = "ml0t", loch_modan = "5bip", redridge = "ipzp", tanaris = "dnxn", riverglades = "9h1m" },
-}
+-- 3.0.0: a front also says the rules of the campaign (Fronts DAY_TOKEN, and in its layoutRev a
+-- hash of the lines and delays of Campaign.lua, loaded here as the game does).
+local GOLDEN = { layout = "g9tg", arathi = "pf4n", ashenvale = "s7li", barrens = "3nk8", darkshore = "itew", dun_morogh = "qsy9",
+    durotar = "vy3v", elwynn = "6o1a", hillsbrad = "wjre", loch_modan = "w53i", redridge = "b8i0", riverglades = "1wzt",
+    stonetalon = "pa1y", tanaris = "khra", tirisfal = "qf0x" }
 assert(sync.FRONT_RULES == 1, "FRONT_RULES moved: every front mark moves, and \"~y\" must move with it")
+assert(Overlord.Fronts.DAY_TOKEN == 3, "DAY_TOKEN moved: update the golden marks with \"~y\"")
+assert(loadfile("Campaign.lua"))()
 assert(loadfile("SyncRelay.lua"))()
-local realRevs = {}
-for id, front in pairs(Overlord.Fronts.Registry) do realRevs[id] = front.layoutRev end
-for token, golden in ipairs(GOLDEN) do
-    sync._frontMarks, Overlord.Relay.mapLayout = {}, nil
-    local frontCount = 0
-    for id, front in pairs(Overlord.Fronts.Registry) do
-        frontCount = frontCount + 1
-        front.layoutRev = realRevs[id] % 10 + 10 * token
-        assert(golden[id], "new front " .. tostring(id) .. ": add its marks here, together with a \"~y\" change")
-        local m = sync:GetFrontMark(front.zones[1].id)
-        assert(m == golden[id], "the mark of " .. id .. " moved (" .. tostring(m) .. "): live captures would be cut "
-            .. "between versions; move \"~y\" in the same change and update both golden values")
-    end
-    assert(frontCount == 9, "a front left the registry: update the golden marks with \"~y\"")
-    assert(Overlord.Relay.LocalMapLayout() == golden.layout,
-        "the map layout \"~y\" moved (" .. tostring(Overlord.Relay.LocalMapLayout()) .. "): update the golden front marks in the same change")
+sync._frontMarks, Overlord.Relay.mapLayout = {}, nil
+local frontCount = 0
+for id, front in pairs(Overlord.Fronts.Registry) do
+    frontCount = frontCount + 1
+    local m = sync:GetFrontMark(front.zones[1].id)
+    assert(m == GOLDEN[id], "the mark of " .. id .. " moved (" .. tostring(m) .. "): live captures would be cut "
+        .. "between versions; move \"~y\" in the same change and update both golden values")
 end
-for id, front in pairs(Overlord.Fronts.Registry) do front.layoutRev = realRevs[id] end
+assert(frontCount == 14, "a front left the registry: update the golden marks with \"~y\"")
+assert(Overlord.Relay.LocalMapLayout() == GOLDEN.layout,
+    "the map layout \"~y\" moved (" .. tostring(Overlord.Relay.LocalMapLayout()) .. "): update the golden front marks in the same change")
 sync._frontMarks, Overlord.Relay.mapLayout = {}, nil
 
 -- 2.3.0: no table built for every ZS received (each copy, refused ones included, reached the

@@ -1078,7 +1078,7 @@ function Overlord.UI:CreateMainFrame()
         end
         if Overlord.UI:IsFrontPanelReadOnly() then
             local closed = Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(Overlord.UI:GetPanelViewFrontId())
-            GameTooltip:AddLine(closed and L.UI_CAPTURE_CLOSED or L.UI_FRONT_READONLY_TOOLTIP, 0.9, 0.75, 0.45, true)
+            GameTooltip:AddLine(closed and Overlord:GetClosedFrontText(Overlord.UI:GetPanelViewFrontId()) or L.UI_FRONT_READONLY_TOOLTIP, 0.9, 0.75, 0.45, true)
         end
         GameTooltip:Show()
     end)
@@ -1290,6 +1290,26 @@ local function FrontPickerDropdownLabel(front)
     return (front and (front.dropdownLabel or front.mapName)) or "?"
 end
 
+-- The siege under way on the player's continent: the city (its map), its side, the second it ends
+-- and the front at its gates, just won. nil: none.
+function Overlord.UI.SiegeHere()
+    local C = Overlord.Fronts and Overlord.Fronts.CAMPAIGN and Overlord.Campaign
+    if not C then return nil end
+    local c = Overlord:GetPlayerContinent() or "EK"
+    local city, side, _, ends = C:Siege(c)
+    if not city then return nil end
+    local _, number = C:Week()
+    local fronts = C:Line(c, number).fronts
+    return city, side, ends, fronts[side == "Alliance" and #fronts or 1]
+end
+
+-- Where the line of a front's continent stands; nil: front on no line, or not known.
+local function PanelFrontStamp(frontId)
+    local C = Overlord.Fronts.CAMPAIGN and Overlord.Campaign
+    local continent = C and C:ContinentOf(frontId)
+    return continent and C:Key(continent) or nil
+end
+
 -- Front affiche dans le panneau (consultation d'un autre front possible).
 function Overlord.UI:GetPanelViewFrontId()
     if not Overlord.Fronts then return nil end
@@ -1298,12 +1318,15 @@ function Overlord.UI:GetPanelViewFrontId()
     end
     local cfg = OverlordDB and OverlordDB.config
     local sel = cfg and cfg.uiPanelFrontId
-    -- (One front per day: a choice made another day no longer holds.)
-    local day = Overlord.Fronts.GetDayTurn and Overlord.Fronts:GetDayTurn()
-    if sel and Overlord.Fronts:GetFront(sel) and (not day or cfg.uiPanelFrontDay == day) then
+    -- (The moving front: a choice made before the line moved no longer holds.)
+    if sel and Overlord.Fronts:GetFront(sel) and cfg.uiPanelFrontKey == PanelFrontStamp(sel) then
         return sel
     end
-    if day and not Overlord.InActiveFront then return Overlord.Fronts:GetDayFrontId() end
+    -- Away from a front: the one open on this continent, or the one at the gates of the besieged city.
+    if Overlord.Fronts.CAMPAIGN and not Overlord.InActiveFront then
+        local frontId = Overlord.Fronts:GetOpenFrontId() or select(4, Overlord.UI.SiegeHere())
+        if frontId then return frontId end
+    end
     return Overlord.Fronts.activeFrontId
 end
 
@@ -1312,7 +1335,7 @@ function Overlord.UI:PickPanelFront(frontId)
     if not OverlordDB then return end
     OverlordDB.config = OverlordDB.config or {}
     OverlordDB.config.uiPanelFrontId = frontId
-    OverlordDB.config.uiPanelFrontDay = Overlord.Fronts.GetDayTurn and Overlord.Fronts:GetDayTurn() or nil
+    OverlordDB.config.uiPanelFrontKey = PanelFrontStamp(frontId)
 end
 
 -- Lecture seule : carte liste != carte de combat, ou hors front (pas de capture).
@@ -1337,7 +1360,7 @@ function Overlord.UI:SyncFrontPickerButtonText()
     local syncKey = tostring(fid) .. "|" .. label .. "|" .. orderCount .. "|" .. (readonly and 1 or 0) .. closed
     if btn._pickerSyncKey == syncKey and btn:IsShown() == shouldShow then return end
     btn._pickerSyncKey = syncKey
-    -- (A closed front picked in the menu: its name and "(closed)" head the list.)
+    -- (A closed front picked in the menu: its name and who holds it head the list.)
     if zoneListFrame and zoneListFrame.zoneListHeader then zoneListFrame.zoneListHeader:SetText(closed ~= "" and label .. closed or L.CONTROL_ZONES) end
     btn._fullLabel = label
     if shouldShow then
@@ -1554,7 +1577,7 @@ function Overlord.UI.ShowDominationTooltip(owner)
 end
 
 -- A bar split between the two factions, its title above it: the weekly domination, and the
--- honorable kills of the front of the day (KillBar.lua). Its painting: PaintSplitBar.
+-- honorable kills of the open front (KillBar.lua). Its painting: PaintSplitBar.
 function Overlord.UI:CreateSplitBar(parent, titleText, tooltip)
     local domBar = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     domBar:SetSize(256, 16)
@@ -1838,12 +1861,13 @@ function Overlord.UI:CreateZoneListSection(parent)
     zoneListFrame.domTitleLabel = domTitle
     zoneListFrame.domBarFrame = domBar
 
-    -- 2.12.0: under it, the honorable kills made on the front of the day.
-    if Overlord.KillBar and Overlord.Fronts and Overlord.Fronts.ONE_FRONT_PER_DAY then
-        local killBar, killTitle = self:CreateSplitBar(zoneListFrame, "",
+    -- 2.12.0: under it, the honorable kills of the open front.
+    if Overlord.KillBar and Overlord.Fronts and Overlord.Fronts.CAMPAIGN then
+        local killBar, killTitle = self:CreateSplitBar(zoneListFrame,
+            "",
             function(bar) Overlord.UI.ShowKillBarTooltip(bar) end)
         killBar:SetPoint("TOP", domBar, "BOTTOM", 0, -20)
-        -- (Wider than its bar, on one line: 270 in French and Portuguese for Hillsbrad.)
+        -- (Wider than its bar, on one line.)
         killTitle:ClearAllPoints()
         killTitle:SetPoint("BOTTOM", killBar, "TOP", 0, 1)
         killTitle:SetWidth(312)
@@ -2066,7 +2090,7 @@ function Overlord.UI:CreateZoneLine(parent, zone)
         if Overlord.UI:IsFrontPanelReadOnly() then
             if z.status == "available" then
                 local closed = Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(viewFront)
-                Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (closed and L.UI_CAPTURE_CLOSED or L.UI_CAPTURE_READONLY))
+                Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (closed and Overlord:GetClosedFrontText(viewFront) or L.UI_CAPTURE_READONLY))
             end
             return
         end
@@ -2953,39 +2977,45 @@ local function GlideDomination(bar, elapsed)
     PaintDominationSplit(bar, innerWidth, current + (target > current and step or -step))
 end
 
--- 2.12.0: the honorable kills made today on the front of the day, per faction (KillBar.lua).
+-- The fight the bar shows: the continent we stand on, else the last one seen.
+local killBarContinent = "EK"
+local function KillBarPlace(c)
+    local state = Overlord.Campaign and Overlord.Campaign:State(c)
+    if not state then return "" end
+    if state.city then return Overlord.CityBosses and Overlord.CityBosses:CityName(state.city) or "" end
+    return Overlord.Fronts:GetFeaturedFrontDisplayName(state.front) or state.front
+end
+
+-- 2.12.0: the honorable kills of the open front, per faction (KillBar.lua).
 -- Looked at every 5 s at most, painted when the counts moved: no kill ever asks for it.
 function Overlord.UI:RefreshKillBar()
     local bar, now = self.killBar, GetTime()
     if not bar or (bar._lookedAt and now - bar._lookedAt < 5 and now >= bar._lookedAt) then return end
     bar._lookedAt = now
-    local ally, horde, day = Overlord.KillBar:Totals()
+    killBarContinent = Overlord:GetPlayerContinent() or killBarContinent
+    local ally, horde, fight = Overlord.KillBar:Totals(killBarContinent)
     local revision = Overlord.KillBar.revision
-    if bar._day == day and bar._revision == revision and bar._paintKey then return end
-    local frontId = Overlord.Fronts:GetDayFrontId()
-    if bar._day ~= day or not bar._paintKey then
-        self.killBarTitle:SetText(string.format(L.KILLBAR_TITLE or "Honorable kills today: %s",
-            frontId and Overlord.Fronts:GetFeaturedFrontDisplayName(frontId) or "..."))
+    if bar._fight == fight and bar._revision == revision and bar._paintKey then return end
+    if bar._fight ~= fight or not bar._paintKey then
+        self.killBarTitle:SetText(string.format(L.KILLBAR_TITLE or "%s", KillBarPlace(killBarContinent)))
     end
-    bar._day, bar._revision = day, revision
+    bar._fight, bar._revision = fight, revision
     ally, horde = ally or 0, horde or 0
     self:PaintSplitBar(bar, ally + horde > 0 and ally / (ally + horde) or 0.5, 250,
         string.format("%d - %d", ally, horde))
 end
 
 function Overlord.UI.ShowKillBarTooltip(owner)
-    local bar, serial, ends = Overlord.UI.killBar, Overlord.Fronts:GetDayTurn()
-    local ally, horde = Overlord.KillBar:Totals()
+    local bar = Overlord.UI.killBar
     GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
-    GameTooltip:SetText(Overlord.UI.killBarTitle:GetText() or "", 1, 0.82, 0)
-    GameTooltip:AddLine(string.format("|cFF4D9EFF%d|r - |cFFFF4D4D%d|r", ally or 0, horde or 0), 1, 1, 1)
+    GameTooltip:SetText(L.KILLBAR_TIP_TITLE or "", 1, 0.82, 0)
+    -- (Ours first, then the other continent's.)
+    for _, c in ipairs({ killBarContinent, killBarContinent == "EK" and "K" or "EK" }) do
+        local ally, horde = Overlord.KillBar:Totals(c)
+        GameTooltip:AddDoubleLine(KillBarPlace(c), string.format("|cFF4D9EFF%d|r - |cFFFF4D4D%d|r", ally or 0, horde or 0), 1, 1, 1, 1, 1, 1)
+    end
     GameTooltip:AddLine(L.KILLBAR_TIP_RULE or "", 1, 1, 1, true)
     GameTooltip:AddLine(L.KILLBAR_TIP_SHOW or "", 0.7, 0.7, 0.7, true)
-    if serial and ends then
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(string.format(L.KILLBAR_TIP_NEXT or "%s",
-            Overlord.Zones:FormatDuration(ends - Overlord.ServerNow())), 0.7, 0.7, 0.7, true)
-    end
     GameTooltip:Show()
     if bar then bar._lookedAt = nil end
 end
@@ -3094,7 +3124,7 @@ end
 function Overlord.UI:RefreshForces()
     if not self.forcesText then return end
     if not Overlord.InActiveFront then
-        -- (On the map of a front that is closed today: say so, and which one is open.)
+        -- (On the map of a closed front: say so, and which one is open on this continent.)
         local text = Overlord.ClosedFrontHere and Overlord.GetDayFrontClosedText and Overlord:GetDayFrontClosedText(true)
             or L.NOT_IN_WARZONE
         if lastForcesOffZone ~= text then
@@ -3495,17 +3525,20 @@ end
 -- Alerte raid au milieu de l'ecran (1.3.1) : l'ancien cadre plein ecran avec les
 -- statistiques genait les joueurs encore en combat sur le front. Sans musique ni son
 -- depuis la 2.0.4.
-local lastVictoryAlertFaction, lastVictoryAlertAt = nil, 0
+local lastVictoryAlertKey, lastVictoryAlertAt = nil, 0
 
-function Overlord.UI:ShowVictoryScreen(factionName)
-    if Overlord.InstanceSuspended or not factionName then return end
-    -- Une meme victoire arrive par plusieurs chemins (local, TV, replay SR) : une alerte.
-    local now = GetTime()
-    if lastVictoryAlertFaction == factionName and now - lastVictoryAlertAt < 30 then return end
-    lastVictoryAlertFaction, lastVictoryAlertAt = factionName, now
-    local front = Overlord.Fronts and Overlord.Fronts.GetCurrentFront and Overlord.Fronts:GetCurrentFront()
+-- faction: "Alliance" or "Horde". frontId: the front it won.
+function Overlord.UI:ShowVictoryScreen(faction, frontId)
+    if Overlord.InstanceSuspended or not faction then return end
+    -- One alert per step of the line: its first 8 characters (the ninth only tells the story), not
+    -- the winner, who may win on both continents in the same minute.
+    local now, C = GetTime(), Overlord.Campaign
+    local key = frontId and C and C:Token(frontId):sub(1, 8) or faction
+    if lastVictoryAlertKey == key and now - lastVictoryAlertAt < 30 then return end
+    lastVictoryAlertKey, lastVictoryAlertAt = key, now
+    local factionName = L["VICTORY_FACTION_" .. faction:upper()] or faction
     local text = Overlord.Sync and Overlord.Sync.FormatTotalVictoryMessage
-        and Overlord.Sync:FormatTotalVictoryMessage(factionName, front and front.id)
+        and Overlord.Sync:FormatTotalVictoryMessage(factionName, frontId)
         or string.format(L.TOTAL_VICTORY_MSG, factionName)
     text = text:match("^%s*(.-)%s*$")
     -- 2.9.1 : meme ligne rouge que les autres alertes, sans son ; jamais le cadre d'avertissement
@@ -3582,7 +3615,7 @@ function Overlord.UI:StartSpectatorMode(noAsk)
         if Overlord.Sync and not quiet and not noAsk then
             Overlord.Sync:SendSyncRequest()
         end
-        -- (At the turn of the day every panel left open starts here in the same second: a period
+        -- (When the front moves every panel left open starts here in the same second: a period
         -- of its own for each, or they would all ask together every two minutes.)
         spectatorSyncTicker = C_Timer.NewTicker(quiet and 120 + math.random() * 120 or 120, function()
             if Overlord.InActiveFront or Overlord.InstanceSuspended or not Overlord.UI or not Overlord.UI:IsVisible() then
@@ -3746,4 +3779,4 @@ end
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["UI.lua"] = function() return { mainFrame = mainFrame, mainFrameShell = mainFrameShell, zoneListFrame = zoneListFrame, activeZoneFrame = activeZoneFrame, lastPanelLayoutKey = lastPanelLayoutKey, lastForcesOffZone = lastForcesOffZone, lastForcesDisplayKey = lastForcesDisplayKey, lastHeaderBandHeight = lastHeaderBandHeight, C_ALLIANCE = C_ALLIANCE, C_HORDE = C_HORDE, C = C, PANEL_LINK = PANEL_LINK, SCROLL_IND_UP = SCROLL_IND_UP, SCROLL_IND_DOWN = SCROLL_IND_DOWN, ZONE_LINE_ICON = ZONE_LINE_ICON, ZONE_LINE_NORMAL_H = ZONE_LINE_NORMAL_H, ZONE_LINE_ROW_GAP = ZONE_LINE_ROW_GAP, ZONES_PANEL_W = ZONES_PANEL_W, ZONES_COL_PAD = ZONES_COL_PAD, ZONES_COL_GAP = ZONES_COL_GAP, ZONE_LINE_NAME_GAP = ZONE_LINE_NAME_GAP, ZONE_LINE_STATUS_GAP = ZONE_LINE_STATUS_GAP, ZONES_CONTENT_TOP = ZONES_CONTENT_TOP, ZONES_TRUCE_CONTENT_TOP = ZONES_TRUCE_CONTENT_TOP, FRONT_PICKER_PAD_LEFT = FRONT_PICKER_PAD_LEFT, FRONT_PICKER_PAD_RIGHT = FRONT_PICKER_PAD_RIGHT, FRONT_PICKER_CHEVRON = FRONT_PICKER_CHEVRON, FRONT_PICKER_TEXT_GAP = FRONT_PICKER_TEXT_GAP, FRONT_PICKER_MIN_W = FRONT_PICKER_MIN_W, FRONT_PICKER_SINGLE_H = FRONT_PICKER_SINGLE_H, FRONT_PICKER_TEXT_MIN_W = FRONT_PICKER_TEXT_MIN_W, FRONT_ART_DISPLAY_ASPECT = FRONT_ART_DISPLAY_ASPECT, userMovedPanel = userMovedPanel, UI_SCALE_MIN = UI_SCALE_MIN, UI_SCALE_MAX = UI_SCALE_MAX, worldMapPanelRetryFrame = worldMapPanelRetryFrame, worldMapPanelFrameHooked = worldMapPanelFrameHooked, worldMapMaximizeHooked = worldMapMaximizeHooked, worldMapMinimizeHooked = worldMapMinimizeHooked, lastMainFrameHeight = lastMainFrameHeight, lastForcesAnchorMode = lastForcesAnchorMode, lastFrontEmblemKey = lastFrontEmblemKey, lastActiveZoneStatusKey = lastActiveZoneStatusKey, lastActiveZoneTimerAt = lastActiveZoneTimerAt, ACTIVE_ZONE_TIMER_INTERVAL = ACTIVE_ZONE_TIMER_INTERVAL, cachedRefreshActiveZone = cachedRefreshActiveZone, cachedRefreshActiveZoneAt = cachedRefreshActiveZoneAt, REFRESH_ACTIVE_ZONE_LOOKUP_SEC = REFRESH_ACTIVE_ZONE_LOOKUP_SEC, lastShardScanFromUiAt = lastShardScanFromUiAt } end
-Overlord.MemoryParts["UI.lua#2"] = function() return { SHARD_UI_SCAN_INTERVAL = SHARD_UI_SCAN_INTERVAL, lastActiveZoneTagText = lastActiveZoneTagText, lastActiveZoneFrameHeight = lastActiveZoneFrameHeight, lastActiveZoneIdle = lastActiveZoneIdle, discordPopupFrame = discordPopupFrame, linkPopupKind = linkPopupKind, lastPanelStateKey = lastPanelStateKey, lastShardBadgeID = lastShardBadgeID,lastZoneListRefreshAt = lastZoneListRefreshAt, ZONE_LIST_REFRESH_INTERVAL = ZONE_LIST_REFRESH_INTERVAL, ZONE_LIST_SYNC_INTERVAL = ZONE_LIST_SYNC_INTERVAL, lastZoneListSyncRefreshAt = lastZoneListSyncRefreshAt, zoneListRefreshForced = zoneListRefreshForced, uiRefreshPending = uiRefreshPending, uiRefreshLastAt = uiRefreshLastAt, UI_REFRESH_MIN_INTERVAL = UI_REFRESH_MIN_INTERVAL, actionGridRefreshPending = actionGridRefreshPending, lastIndicatorInvalidateAt = lastIndicatorInvalidateAt, INDICATOR_INVALIDATE_INTERVAL = INDICATOR_INVALIDATE_INTERVAL, mapOverlayRefreshPending = mapOverlayRefreshPending, mapOverlayRefreshLastAt = mapOverlayRefreshLastAt, MAP_OVERLAY_REFRESH_MIN_INTERVAL = MAP_OVERLAY_REFRESH_MIN_INTERVAL, DOMINATION_GLIDE_SPEED = DOMINATION_GLIDE_SPEED, FORCES_SCAN_INTERVAL = FORCES_SCAN_INTERVAL, lastForcesDisplayScan = lastForcesDisplayScan, cachedDisplayEnemyCount = cachedDisplayEnemyCount, lastForcesButtonRefreshCount = lastForcesButtonRefreshCount, lastVictoryAlertFaction = lastVictoryAlertFaction, lastVictoryAlertAt = lastVictoryAlertAt, spectatorRefreshTicker = spectatorRefreshTicker, spectatorSyncTicker = spectatorSyncTicker, SPECTATOR_TIMER_INTERVAL = SPECTATOR_TIMER_INTERVAL, SPECTATOR_FULL_REFRESH_INTERVAL = SPECTATOR_FULL_REFRESH_INTERVAL, spectatorLastFullRefresh = spectatorLastFullRefresh, spectatorLastTimerTick = spectatorLastTimerTick, hiddenByCombat = hiddenByCombat, combatFrame = combatFrame } end
+Overlord.MemoryParts["UI.lua#2"] = function() return { SHARD_UI_SCAN_INTERVAL = SHARD_UI_SCAN_INTERVAL, lastActiveZoneTagText = lastActiveZoneTagText, lastActiveZoneFrameHeight = lastActiveZoneFrameHeight, lastActiveZoneIdle = lastActiveZoneIdle, discordPopupFrame = discordPopupFrame, linkPopupKind = linkPopupKind, lastPanelStateKey = lastPanelStateKey, lastShardBadgeID = lastShardBadgeID,lastZoneListRefreshAt = lastZoneListRefreshAt, ZONE_LIST_REFRESH_INTERVAL = ZONE_LIST_REFRESH_INTERVAL, ZONE_LIST_SYNC_INTERVAL = ZONE_LIST_SYNC_INTERVAL, lastZoneListSyncRefreshAt = lastZoneListSyncRefreshAt, zoneListRefreshForced = zoneListRefreshForced, uiRefreshPending = uiRefreshPending, uiRefreshLastAt = uiRefreshLastAt, UI_REFRESH_MIN_INTERVAL = UI_REFRESH_MIN_INTERVAL, actionGridRefreshPending = actionGridRefreshPending, lastIndicatorInvalidateAt = lastIndicatorInvalidateAt, INDICATOR_INVALIDATE_INTERVAL = INDICATOR_INVALIDATE_INTERVAL, mapOverlayRefreshPending = mapOverlayRefreshPending, mapOverlayRefreshLastAt = mapOverlayRefreshLastAt, MAP_OVERLAY_REFRESH_MIN_INTERVAL = MAP_OVERLAY_REFRESH_MIN_INTERVAL, DOMINATION_GLIDE_SPEED = DOMINATION_GLIDE_SPEED, FORCES_SCAN_INTERVAL = FORCES_SCAN_INTERVAL, lastForcesDisplayScan = lastForcesDisplayScan, cachedDisplayEnemyCount = cachedDisplayEnemyCount, lastForcesButtonRefreshCount = lastForcesButtonRefreshCount, lastVictoryAlertKey = lastVictoryAlertKey, lastVictoryAlertAt = lastVictoryAlertAt, spectatorRefreshTicker = spectatorRefreshTicker, spectatorSyncTicker = spectatorSyncTicker, SPECTATOR_TIMER_INTERVAL = SPECTATOR_TIMER_INTERVAL, SPECTATOR_FULL_REFRESH_INTERVAL = SPECTATOR_FULL_REFRESH_INTERVAL, spectatorLastFullRefresh = spectatorLastFullRefresh, spectatorLastTimerTick = spectatorLastTimerTick, hiddenByCombat = hiddenByCombat, combatFrame = combatFrame } end

@@ -1,3 +1,4 @@
+date = os.date
 -- Tests for #6 (War Room), #9 (My Guild & Site Watchlist), and #10 (Sealed Personal PvP Feats in Hall of Fame).
 local now = 1000
 function GetTime() return now end
@@ -132,6 +133,7 @@ assert(#filtered.rows >= 1, "search inside lifetime must find French Personal Fe
 -- 2. War Room: threats, openings, this week's victories (real Outpost/Zones API shapes)
 -- ============================================================
 Overlord.L = {
+    CAMPAIGN_UI_PROTECT = "Protect %s!", CAMPAIGN_UI_SLAY = "Slay %s!", CAMPAIGN_UI_LEADER_SIEGE = "Siege: %s",
     GUILD_KEEP_WETLANDS = "Donjon de Menethil",
     OUTPOST_ARATHI_NAME = "Avant-poste d'Arathi",
     OUTPOST_SILVERPINE_NAME = "Avant-poste des Pins-Argent",
@@ -171,16 +173,10 @@ Overlord.Fronts = {
         for _, z in ipairs(zonesByFront[fid] or {}) do if z.id == zid then return z end end
     end,
 }
-local victoryAllowedFrom = {}
 Overlord.Zones = {
     GetInterruptedCaptureRevertOwner = function(_, z) return z.previousOwner end,
     IsZoneAttackable = function(_, z) return z.attackable == true end,
     GetBaseZoneFixedOwner = function(_, zid) return capitals[zid] end,
-    IsFrontVictoryAllowed = function(_, fid, ts)
-        local from = victoryAllowedFrom[fid]
-        if from and from > ts then return false, from end
-        return true
-    end,
 }
 local activity = { { frontId = "arathi", active = true, kills = 200, captures = 2, ageSeconds = 10 } }
 Overlord.FrontActivity = { GetActivityRows = function() return activity end }
@@ -194,7 +190,7 @@ Overlord.GetDominationVictoryList = function() return victories end
 Overlord.OutpostSites = {
     wetlands = { id = "wetlands_guild_keep", siteKey = "wetlands", displayNameKey = "GUILD_KEEP_WETLANDS", isFortress = true, mapID = 1437 },
     arathi = { id = "arathi_outpost", siteKey = "arathi", displayNameKey = "OUTPOST_ARATHI_NAME", frontId = "arathi", mapID = 1417 },
-    silverpine = { id = "silverpine_outpost", siteKey = "silverpine", displayNameKey = "OUTPOST_SILVERPINE_NAME", standaloneOpenWorld = true, mapID = 1421 },
+    silverpine = { id = "silverpine_outpost", siteKey = "silverpine", displayNameKey = "OUTPOST_SILVERPINE_NAME", standaloneOpenWorld = true, mapID = 1421, center = { 50, 50 } },
 }
 local opStates = {
     wetlands = { status = "held", ownerGuild = "Iron Vanguard", ownerFaction = "Alliance", heldCapturerName = "Troma Hero" },
@@ -317,7 +313,11 @@ activity = { { frontId = "arathi", active = true, kills = 200, captures = 2, age
 now = now + 1
 
 -- 2b. Victories: a point under capture counts for its defender; points before the assault.
-victoryAllowedFrom.arathi = time() + 3600
+-- 3.0.0: the capital waits for its hour (Campaign.AssaultHour); a closed front has a holder.
+local assaultFrom = time() + 3600
+local closedArathi = false -- (as the real one: a closed front waits for no hour)
+Overlord.Campaign = { AssaultHour = function(_, id) return not closedArathi and id == "arathi" and assaultFrom or nil end,
+    Holder = function() end }
 local vic = WR:BuildVictoryRows()
 assert(#vic == 2, "one row per front")
 local ar, hb = vic[1], vic[2]
@@ -325,14 +325,22 @@ assert(ar.alliance == 3 and ar.horde == 1 and ar.total == 4, "the mine counts fo
 assert(ar.missing.Alliance == 0 and ar.missing.Horde == 2, "points before the assault: " .. ar.missing.Horde)
 assert(ar.open and ar.open.faction == "Alliance" and ar.open.capital == "Hammerfall" and not ar.assault,
     "the Alliance may assault Hammerfall")
-assert(ar.wins.Alliance == 1 and ar.wins.Horde == 1 and ar.nextWinIn == 3600, "wins and the 6 h spacing")
+assert(ar.wins.Alliance == 1 and ar.wins.Horde == 1, "wins of the week on the front")
+assert(ar.assaultFrom == assaultFrom and hb.assaultFrom == nil, "the hour of the assault")
 Overlord.Fronts.GetClosedTag = function(_, id) return id == "arathi" and " (closed)" or "" end
+closedArathi = true
 local shut = WR:BuildVictoryRows()
-assert(shut[1].closedTag == " (closed)" and shut[1].nextWinIn == nil and shut[2].closedTag == nil,
+assert(shut[1].closedTag == " (closed)" and shut[1].assaultFrom == nil and shut[2].closedTag == nil,
     "a closed front reads as one in play, or promises a victory")
+local wasClosed = Overlord.Fronts.IsFrontClosed
+Overlord.Fronts.IsFrontClosed = function(_, id) return id == "arathi" end
+shut = WR:BuildVictoryRows()
+assert(shut[1].frontId == "hillsbrad" and shut[2].frontId == "arathi", "the open front is not on top")
+Overlord.Fronts.IsFrontClosed = wasClosed
 Overlord.Fronts.GetClosedTag = nil
+closedArathi = false
 assert(ar.activity and ar.activity.kills == 200, "the front's fighting")
-assert(hb.featured and hb.wins.Alliance == 2 and hb.wins.Horde == 0 and hb.nextWinIn == nil,
+assert(hb.featured and hb.wins.Alliance == 2 and hb.wins.Horde == 0,
     "Hillsbrad: featured, two Alliance wins, a neutral entry ignored")
 assert(hb.alliance == 1 and hb.horde == 3, "Durnholde counts for the Horde while the Alliance takes it")
 zonesByFront.arathi[4].status, zonesByFront.arathi[4].owner = "in_progress", "Alliance"
@@ -470,6 +478,7 @@ local function NewObject(kind, parent)
     return o
 end
 function Frame:CreateTexture() return NewObject("Texture", self) end
+function Frame:CreateMaskTexture() return NewObject("MaskTexture", self) end
 function Frame:CreateFontString() return NewObject("FontString", self) end
 function CreateFrame(kind, _, parent) local f = NewObject(kind, parent); f.shown = true; return f end
 UIParent = NewObject("Frame")
@@ -524,7 +533,7 @@ local known = {
     Overlord = true, OverlordDB = true, OverlordCharDB = true, CreateFrame = true, UIParent = true,
     UISpecialFrames = true, tinsert = true, BreakUpLargeNumbers = true, InCombatLockdown = true,
     RAID_CLASS_COLORS = true, C_Timer = true, GameTooltip = true, GetTime = true,
-    time = true, GetLocale = true, IsInInstance = true, IsInGuild = true, GetGuildInfo = true,
+    date = true, time = true, GetLocale = true, IsInInstance = true, IsInGuild = true, GetGuildInfo = true,
     C_Texture = true, Fancy24Font = true, C_Map = true, UiMapPoint = true, C_SuperTrack = true,
     FACTION_ALLIANCE = true, FACTION_HORDE = true, geterrorhandler = true, CreateColor = true,
     GetGameTime = true, GameFontNormal = true, CLASS_ICON_TCOORDS = true,
@@ -540,16 +549,42 @@ end })
 -- City leaders slain (CityBosses.lua): a tab of their own.
 do
     local LIST = {}
-    for i = 1, 8 do LIST[i] = { id = i, side = i <= 4 and "Alliance" or "Horde" } end
-    local thrall = { { guild = "Iron Vanguard", faction = "Alliance", ts = time() - 100 }, { guild = "Blood Oath", faction = "Alliance", ts = time() - 900 } }
-    local ranking, falls = {}, { { boss = 5, guild = "Iron Vanguard", faction = "Alliance", ts = time() - 7200 } }
-    for i = 1, 20 do ranking[i] = { guild = i == 1 and "Iron Vanguard" or "Guild " .. i, faction = i % 2 == 1 and "Alliance" or "Horde", kills = 21 - i } end
-    Overlord.CityBosses = { LIST = LIST, Name = function(_, id) return "Leader " .. id end,
+    local keys = { "BOLVAR", "MAGNI", "MEKKATORQUE", "TYRANDE", "THRALL", "VOLJIN", "CAIRNE", "SYLVANAS" }
+    for i = 1, 8 do LIST[i] = { id = i, key = keys[i], side = i <= 4 and "Alliance" or "Horde", maps = { 1452 + i }, main = true } end
+    local thrall = { { names = { "Iron Vanguard" }, faction = "Alliance", ts = time() - 100 }, { names = { "Blood Oath", "Lone Wolf" }, faction = "Alliance", ts = time() - 900 } }
+    local ranking, falls = {}, { { boss = 5, names = { "Iron Vanguard", "Lone Wolf" }, faction = "Alliance", ts = time() - 7200 } }
+    for i = 1, 20 do ranking[i] = { place = i == 2 and 1 or i, guild = i == 1 and "Iron Vanguard" or "Guild " .. i, faction = i % 2 == 1 and "Alliance" or "Horde", kills = 21 - i } end
+    Overlord.CityBosses = { LIST = LIST, byId = LIST, HEADS = { THRALL = "Thrall's head" }, Name = function(_, id) return "Leader " .. id end,
+        CityName = function(_, map) return "City " .. map end, LeaderName = function(_, map) return "Leader of " .. map end,
+        ByText = function(_, kill) return kill.names[2] and #kill.names .. " guilds" or kill.names[1] end,
+        AddKills = function(_, tip, kills) for _, k in ipairs(kills) do tip:AddLine(table.concat(k.names, " + ")) end end,
         Fold = function() return { byBoss = { [5] = thrall }, ranking = ranking, list = falls } end }
     Overlord.SideBoards = { ServerNow = function() return time() end, Opened = noop }
 end
+-- The table of the War Room (WarTable.lua): Arathi open, Hillsbrad held by the Horde.
+local siege
+do
+    assert(loadfile("WarTable.lua"))()
+    local C = Overlord.Campaign
+    C.CONTINENTS = { "EK", "K" }
+    function C:Week() return 0, 2 end
+    function C:Key() return siege and "s" or "a" end
+    function C:State(c) return c == "EK" and (siege or { front = "arathi" }) or nil end
+    local road = { Horde = 1458, Alliance = 1455, fronts = { "hillsbrad", "arathi" } }
+    function C:Line(c) return c == "EK" and road or nil end
+    function C:Holder(id) return id == "hillsbrad" and "Horde" or nil end
+    function C:FallenCity() return nil end
+    Overlord.CampaignUI = { HEAD_ART = {}, Clock = function(sec) return sec .. " s" end, FallenText = function() return "fallen" end }
+    Overlord.ServerNow = function() return time() end
+    Overlord.Fronts.GetFeaturedFrontArtPath = function() return "art" end
+    Overlord.MapMarkers.CampaignRect = function() return 0.4, 0.5, 0.4, 0.5 end
+    Overlord.MapMarkers.CampaignShape = function(_, id) return id == "hillsbrad" and { file = 1, pctX = 1, pctY = 0.66, left = 0.4, top = 0.3, w = 0.1, h = 0.1 } or nil end
+    C_Map.GetMapArtLayers = function() return { { layerWidth = 1002, layerHeight = 668, tileWidth = 256, tileHeight = 256 } } end
+    C_Map.GetMapArtLayerTextures = function() local t = {} for i = 1, 12 do t[i] = i end return t end
+end
+function Frame:SetVertexColor(r, g, b) self.rgb = { r, g, b } end
 WR._loadAt = now - WR.QUIET_SEC - 1
-victoryAllowedFrom.arathi = time() + 3600
+assaultFrom = time() + 3600
 WR:Show("warroom")
 local f = WR.frame
 assert(f and f.shown and #tickers == 1, "the window opens with its 2 s ticker")
@@ -562,12 +597,26 @@ end
 local pane = f.warPane
 assert(rowsShown(pane.threats.rows) == 2 and not pane.threats.empty.shown, "two threats painted")
 assert(pane.threats.rows[1].cells[2].text == "90%  0:10", "the besieged outpost at 90 %: " .. tostring(pane.threats.rows[1].cells[2].text))
-local vic = pane.victories.rows
-assert(rowsShown(vic) == 2, "one victory row per front")
+local east = pane.sheets[2]
+local vic = { east.pins.arathi, east.pins.hillsbrad }
+assert(east.o.c == "EK" and vic[1].shown and vic[2].shown and not east.pins.elwynn.shown and not pane.sheets[1].pins.tanaris.shown,
+    "a place per front of the week")
+assert(vic[1].art.shown and vic[1].title.text == "Arathi" and vic[1].count.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") == "3 - 1"
+    and vic[1].wins.text:find("1", 1, true) and not vic[1].banner.shown, "the open front in full light")
+assert(vic[2].banner.shown and not vic[2].art.shown and vic[2].name.text == "Hillsbrad" and east.tints.hillsbrad[1].shown
+    and east.tints.hillsbrad[1].rgb[1] > east.tints.hillsbrad[1].rgb[3], "a held front: its banner, its land in red")
+assert(east.pins[1455].shown and east.pins[1458].name.text == "City 1458" and not east.pins[1453].shown, "the two cities of the road alone")
+assert(#east.dots > 0 and east.dots[1][1].shown, "the road is drawn")
+assert(pane.marks[1].shown and pane.marks[1].pct.text == "90%" and not pane.marks[2].shown, "the besieged outpost on the table")
+pane.marks[1].scripts.OnEnter(pane.marks[1])
+east.pins[1455].scripts.OnEnter(east.pins[1455])
 tipLines = {}
 vic[1].scripts.OnEnter(vic[1])
-assert(table.concat(tipLines, "\n"):find("1h00", 1, true), "the next win in 1h00: " .. table.concat(tipLines, " / "))
+assert(table.concat(tipLines, "\n"):find(date("%H:%M", assaultFrom), 1, true), "the assault hour: " .. table.concat(tipLines, " / "))
 pane.threats.rows[1].scripts.OnEnter(pane.threats.rows[1])
+assert(pane.pointer.shown, "a line pointed at lights its place")
+pane.threats.rows[1].scripts.OnLeave(pane.threats.rows[1])
+assert(not pane.pointer.shown, "the light stays after the pointer left")
 do
     -- A row of the recent activity: a front as here, "#mapID" its map, said when combat forbids it.
     local opened, said, asked = {}, 0, {}
@@ -595,6 +644,53 @@ vic[2].scripts.OnClick(vic[2], "LeftButton")
 assert(mapOpened[#mapOpened] == 1424, "a click on a front shows it on the map")
 for _, t in ipairs(tickers) do t.fn() end
 assert(#frames == built, "a refresh makes no frame")
+do
+    -- A beat that brings nothing new writes nothing on the table: no text, no place.
+    local writes, text, point = 0, Frame.SetText, rawget(Frame, "SetPoint")
+    local function OnTable(o)
+        while o do
+            if o == pane.threats.panel or o == pane.chances.panel then return false end
+            if o == pane then return true end
+            o = o.parent
+        end
+        return false
+    end
+    function Frame:SetText(t) if OnTable(self) then writes = writes + 1 end text(self, t) end
+    function Frame:SetPoint() if OnTable(self) then writes = writes + 1 end end
+    pane.threats.empty.parent, pane.chances.empty.parent = nil, nil
+    WR:RefreshUI()
+    assert(writes == 0, "a beat with nothing new wrote " .. writes .. " times on the table")
+    Frame.SetText, Frame.SetPoint = text, point
+end
+-- A siege: the city takes the light, its clock moves every second.
+siege = { city = 1455, side = "Alliance", from = time(), to = time() + 2100 }
+WR:RefreshUI()
+do
+    local city = east.pins[1455]
+    assert(city.halo.shown and city.count.text == "2100 s" and city.swords.shown and not vic[1].art.shown, "the besieged city")
+    assert(city.state.text == "Protect Leader of 1455!", "the word to its defenders: " .. tostring(city.state.text))
+    now = now + 1
+    tickers[#tickers].fn()
+    assert(city.count.text == "2099 s", "the clock of the siege: " .. city.count.text)
+    now = now - 1
+end
+-- Its leader on his banner: in orange, with the same clock.
+WR:SelectTab("leaders")
+do
+    local stand, other = f.bossPane.leaders.Alliance[3], f.bossPane.leaders.Alliance[1]
+    assert(stand.cells[3].text:find("2100 s", 1, true) and not other.to, "the besieged leader: " .. tostring(stand.cells[3].text))
+    now = now + 1
+    tickers[#tickers].fn()
+    assert(stand.cells[3].text:find("2099 s", 1, true), "the clock of his siege: " .. stand.cells[3].text)
+    now = now - 1
+end
+WR:SelectTab("warroom")
+siege = nil
+WR:RefreshUI()
+assert(vic[1].art.shown and not east.pins[1455].halo.shown, "the siege is over")
+built = #frames -- (a longer road made its dots: kept for good)
+WR:RefreshUI()
+assert(#frames == built, "the road makes its dots again")
 -- City leaders: the eight cells, every guild reached with the wheel, the last to fall.
 f.tabBosses = f.tabBosses or error("no City leaders tab")
 WR:SelectTab("leaders")
@@ -602,26 +698,31 @@ do
     local bp = f.bossPane
     assert(bp.shown and not pane.shown, "one tab at a time")
     assert(f.tabGuild == nil and f.guildPane == nil, "2.9.2: no My Guild tab in the War Room (the guild window has it)")
-    local slain, safe = bp.leaders.Horde.rows[1], bp.leaders.Alliance.rows[1]
-    assert(slain.cells[1].text == "Leader 5 (2)" and slain.cells[2].text == "Iron Vanguard" and slain.cells[3].text == "0h01"
-        and safe.cells[1].text == "Leader 1" and safe.cells[2].text == Overlord.L.CITYBOSS_STANDING and safe.cells[3].text == "",
-        "a leader's row is wrong")
+    local slain, safe = bp.leaders.Horde[1], bp.leaders.Alliance[1]
+    assert(slain.cells[1].text == "Leader 5 (2)" and slain.cells[3].text == "Iron Vanguard" and slain.cells[4].text == "0h01"
+        and safe.cells[1].text == "Leader 1" and safe.cells[3].text == Overlord.L.CITYBOSS_STANDING and safe.cells[4].text == "",
+        "a leader's banner is wrong")
     local rank = bp.ranking
-    assert(rowsShown(rank.rows) == 11 and rank.rows[1].cells[1].text == 1 and rank.rows[1].cells[2].text == "Iron Vanguard"
+    assert(rowsShown(rank.rows) == 12 and rank.rows[1].cells[1].text == 1 and rank.rows[2].cells[1].text == 1 and rank.rows[3].cells[1].text == 3 and rank.rows[1].cells[2].text == "Iron Vanguard"
         and rank.rows[1].cells[3].text == 20 and not rank.empty.shown, "the guilds that slew leaders are not ranked")
     assert(rank.rows[1].glow.shown and not rank.rows[5].glow.shown, "our guild is not marked")
     assert(rank.down.shown and not rank.up.shown, "nothing says that the list goes on")
     for _ = 1, 6 do rank.panel.scripts.OnMouseWheel(rank.panel, -1) end
     assert(rank.up.shown and not rank.down.shown, "the end of the list is not told")
-    assert(rank.rows[11].cells[2].text == "Guild 20" and rank.rows[11].cells[1].text == 20 and rowsShown(rank.rows) == 11,
+    assert(rank.rows[12].cells[2].text == "Guild 20" and rank.rows[12].cells[1].text == 20 and rowsShown(rank.rows) == 12,
         "the wheel does not reach the last guild")
     assert(not rank.rows[1].glow.shown, "a reused row keeps our guild's mark")
     for _ = 1, 9 do rank.panel.scripts.OnMouseWheel(rank.panel, 1) end
     assert(rank.rows[1].cells[2].text == "Iron Vanguard", "the wheel does not come back to the top")
     local falls = bp.falls
     assert(rowsShown(falls.rows) == 1 and falls.rows[1].cells[1].text == "2h00" and falls.rows[1].cells[2].text == "Leader 5"
-        and falls.rows[1].cells[3].text == "Iron Vanguard", "the last to fall are wrong")
+        and falls.rows[1].cells[3].text == "2 guilds", "the last to fall are wrong")
+    tipLines = {}
     slain.scripts.OnEnter(slain)
+    assert(table.concat(tipLines, "|"):find("Iron Vanguard|Blood Oath + Lone Wolf", 1, true), "the guilds of a leader: " .. table.concat(tipLines, "|"))
+    tipLines = {}
+    falls.rows[1].scripts.OnEnter(falls.rows[1])
+    assert(table.concat(tipLines, "|"):find("Iron Vanguard + Lone Wolf", 1, true), "the guilds of a kill: " .. table.concat(tipLines, "|"))
     safe.scripts.OnEnter(safe)
     bp.ranking.title.scripts.OnEnter(bp.ranking.title)
     for _, t in ipairs(tickers) do t.fn() end

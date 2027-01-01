@@ -3,9 +3,7 @@
 --   (2) a broadcast received over Battle.net waits before its channel copy and a copy heard on
 --       the channel cancels it; without one it is forwarded after the hold;
 --   (3) class requests heard on the channel are answered with probability ~3/N (N direct peers),
---       requests addressed to this client always;
---   (4) a TV without the capital's capture is deferred and applied once the proof appears; a TV
---       whose proof never comes is dropped.
+--       requests addressed to this client always.
 math.randomseed(7)
 assert(loadfile("tests/forever_world_kills.test.lua"))()
 function GetChannelName() return 5 end
@@ -235,13 +233,13 @@ end
 -- ===== (2) bridge hold on Battle.net broadcasts
 net.BridgeChannelHold = { 2, 15 }
 local before = net:GetQueueSummary().total
-local wire1 = "global|c-1|" .. time() .. "|*|Horde Origin,Friend Seven|FR|f1:Horde:" .. time()
+local wire1 = "global|c-1|" .. time() .. "|*|Horde Origin,Friend Seven|GE|f1:Horde:" .. time()
 assert(net:Receive(wire1, "Friend Seven", "BNET", 7) ~= nil)
 assert((net.stats.bridgeForwardsHeld or 0) == 1, "Battle.net broadcast was not held")
 assert(net:GetQueueSummary().total == before, "held broadcast was queued at once")
 -- The same packet heard on the channel, as the fragments WoW really delivers:
 -- another bridge did it, our channel copy is dropped.
-local copy = "global|c-1|" .. time() .. "|*|Horde Origin,Other Hearer|FR|f1:Horde:" .. time()
+local copy = "global|c-1|" .. time() .. "|*|Horde Origin,Other Hearer|GE|f1:Horde:" .. time()
 local chunks = math.ceil(#copy / 170)
 for i = 1, chunks do
     net:ReceiveFragment("c-1:" .. i .. ":" .. chunks .. ":" .. copy:sub((i - 1) * 170 + 1, i * 170), "Other Hearer", "CHANNEL")
@@ -250,7 +248,7 @@ assert((net.stats.bridgeForwardsCancelled or 0) == 1, "channel copy did not canc
 advance(16)
 assert(channelSendsOf("c-1") == 0, "cancelled forward still went on the channel")
 -- Without a channel copy the forward leaves after the hold.
-local wire2 = "global|c-2|" .. time() .. "|*|Horde Origin,Friend Seven|FR|f1:Horde:" .. (time() + 1)
+local wire2 = "global|c-2|" .. time() .. "|*|Horde Origin,Friend Seven|GE|f1:Horde:" .. (time() + 1)
 net:Receive(wire2, "Friend Seven", "BNET", 7)
 assert((net.stats.bridgeForwardsHeld or 0) == 2)
 advance(1)
@@ -264,14 +262,14 @@ IsInGroup = function() return true end
 local groupSends = 0
 local realSendToGroup = s.SendToGroup
 s.SendToGroup = function() groupSends = groupSends + 1; return true end
-local wire3 = "global|c-3|" .. time() .. "|*|Horde Origin,Mate One|FR|f1:Horde:" .. (time() + 2)
+local wire3 = "global|c-3|" .. time() .. "|*|Horde Origin,Mate One|GE|f1:Horde:" .. (time() + 2)
 net:Receive(wire3, "Mate One", "CHANNEL")
 assert((net.stats.groupCopiesHeld or 0) == 1, "group copy of a channel packet was not held")
-net:Receive("global|c-3|" .. time() .. "|*|Horde Origin,Mate Two|FR|f1:Horde:" .. (time() + 2), "Mate Two", "RAID")
+net:Receive("global|c-3|" .. time() .. "|*|Horde Origin,Mate Two|GE|f1:Horde:" .. (time() + 2), "Mate Two", "RAID")
 assert((net.stats.groupCopiesCancelled or 0) == 1, "a mate's raid copy did not cancel the held group copy")
 advance(16)
 assert(groupSends == 0, "cancelled group copy was still sent")
-local wire4 = "global|c-4|" .. time() .. "|*|Horde Origin,Mate One|FR|f1:Horde:" .. (time() + 3)
+local wire4 = "global|c-4|" .. time() .. "|*|Horde Origin,Mate One|GE|f1:Horde:" .. (time() + 3)
 -- 2.6.0: the group-only copy is made when the hold fires (most holds are cancelled): one copy,
 -- marked as before, with the transport it was heard on.
 local groupCopies, realQueue = {}, net.Queue
@@ -284,16 +282,16 @@ assert(#groupCopies == 0, "the group copy was queued before its hold")
 advance(16)
 assert(groupSends >= 1, "group copy never sent when no mate carried it")
 assert(#groupCopies == 1 and groupCopies[1].skipChannel == true and groupCopies[1].heardOn == "CHANNEL"
-    and groupCopies[1].kind == "FR" and groupCopies[1].path[1] == "Horde Origin",
+    and groupCopies[1].kind == "GE" and groupCopies[1].path[1] == "Horde Origin",
     "the held group copy was not the one made on arrival: " .. #groupCopies)
 net.Queue = realQueue
 -- 2.2.2: a broadcast whispered to us (the chain) is held the same way: every raid member it
 -- was whispered to re-sent it to the raid at once before.
 local heldBefore, cancelledBefore, sendsBefore = net.stats.groupCopiesHeld or 0, net.stats.groupCopiesCancelled or 0, groupSends
-net:Receive("global|c-5|" .. time() .. "|*|Horde Origin,Mate One|FR|f1:Horde:" .. (time() + 4), "Mate One", "WHISPER")
+net:Receive("global|c-5|" .. time() .. "|*|Horde Origin,Mate One|GE|f1:Horde:" .. (time() + 4), "Mate One", "WHISPER")
 assert((net.stats.groupCopiesHeld or 0) == heldBefore + 1, "group copy of a whispered packet was not held")
 assert(groupSends == sendsBefore, "a whispered packet went to the group at once")
-net:Receive("global|c-5|" .. time() .. "|*|Horde Origin,Mate Two|FR|f1:Horde:" .. (time() + 4), "Mate Two", "RAID")
+net:Receive("global|c-5|" .. time() .. "|*|Horde Origin,Mate Two|GE|f1:Horde:" .. (time() + 4), "Mate Two", "RAID")
 assert((net.stats.groupCopiesCancelled or 0) == cancelledBefore + 1, "a mate's raid copy did not cancel the whispered hold")
 advance(16)
 assert(groupSends == sendsBefore, "cancelled whispered group copy was still sent")
@@ -304,11 +302,11 @@ IsInGroup = function() return false end
 do
     local at6 = time()
     local heldBefore, cancelledBefore = net.stats.bridgeForwardsHeld or 0, net.stats.bridgeForwardsCancelled or 0
-    net:Receive("global|c-6|" .. at6 .. "|*|Horde Origin,Chain Hand|FR|f1:Horde:" .. (at6 + 5), "Chain Hand", "WHISPER")
+    net:Receive("global|c-6|" .. at6 .. "|*|Horde Origin,Chain Hand|GE|f1:Horde:" .. (at6 + 5), "Chain Hand", "WHISPER")
     assert((net.stats.bridgeForwardsHeld or 0) == heldBefore + 1, "whispered broadcast was not held before the channel")
     advance(1)
     assert(channelSendsOf("c-6") == 0, "whispered broadcast went on the channel at once")
-    local heard = "global|c-6|" .. at6 .. "|*|Horde Origin,Other Hand|FR|f1:Horde:" .. (at6 + 5)
+    local heard = "global|c-6|" .. at6 .. "|*|Horde Origin,Other Hand|GE|f1:Horde:" .. (at6 + 5)
     net:ReceiveFragment("c-6:1:1:" .. heard, "Other Hand", "CHANNEL")
     assert((net.stats.bridgeForwardsCancelled or 0) == cancelledBefore + 1, "a channel copy did not cancel the whispered hold")
     advance(16)
@@ -348,36 +346,6 @@ s:OnReceiveClassRequest("Known Player", "Asker Three", "WHISPER")
 advance(3)
 assert(#answers == 2 and answers[2] == "Asker Three", "whispered request was not answered")
 math.random = realRandom
-
--- ===== (4) TV needs the capital's capture
-local capitals, victories, capitalCaptured = {}, {}, false
-s.VictoryFrontField = function(_, id) return id .. "~f1f1" end -- 2.12.0: the front with its mark
-Overlord.Fronts.GetFront = function(_, id) return id == "f1" and { id = "f1", zones = {} } or nil end
-Overlord.Fronts.GetCurrentFront = function() return nil end
-Overlord.Fronts.GetEnemyCapitalId = function(_, _, frontId) return frontId .. "-capital" end
-Overlord.Fronts.GetZone = function(_, zoneId) return capitals[zoneId] end
-Overlord.Zones.LocalStateSupportsVictoryTruce = function() return capitalCaptured end
-Overlord.Zones.SetVictoryCooldown = function(_, frontId, faction, ts) victories[frontId] = { faction = faction, timestamp = ts } end
-Overlord.Zones.ForceSyncFrontToWinner = function() end
-Overlord.L.TOTAL_VICTORY_MSG = Overlord.L.TOTAL_VICTORY_MSG or "%s won a front"
-Overlord.L.VICTORY_FACTION_ALLIANCE, Overlord.L.VICTORY_FACTION_HORDE = "Alliance", "Horde"
-OverlordDB.frontVictories = OverlordDB.frontVictories or {}
-local vts = time() - 60
-local pendingBefore = #timers
-s:OnReceiveTotalVictory("Horde:" .. vts .. ":0:0:f1~f1f1", "Far Peer", "BETA")
-assert(victories.f1 == nil, "a TV without local proof was applied")
-assert(#timers == pendingBefore + 1, "a TV without proof was dropped instead of deferred")
--- The capital's capture arrives (relayed C): the retry applies the TV.
-capitalCaptured = true
-capitals["f1-capital"] = { capturedTime = vts }
-advance(6)
-assert(victories.f1 and victories.f1.faction == "Horde", "deferred TV was not applied once the proof arrived")
--- A forged TV (no capital capture ever) expires without effect.
-capitalCaptured = false
-local forgedTs = vts + 100
-s:OnReceiveTotalVictory("Alliance:" .. forgedTs .. ":0:0:f1~f1f1", "Forger", "BETA")
-advance(1200)
-assert(victories.f1.faction == "Horde" and victories.f1.timestamp == vts, "a TV without proof repainted the front")
 
 -- ===== (5) capture finals: one per capturer per 45 s across zones (packet timestamp)
 local t0 = time()
@@ -510,4 +478,4 @@ do
     assert(held, "the friend's reply left the guard open for the next map")
 end
 
-print("1.4.2 trust and relay: LK bound, bridge hold, 3/N class answers, TV proof, final rate, ZA flips OK")
+print("1.4.2 trust and relay: LK bound, bridge hold, 3/N class answers, final rate, ZA flips OK")

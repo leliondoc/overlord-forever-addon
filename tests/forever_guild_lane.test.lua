@@ -751,7 +751,8 @@ assert(count("GUILD", "pushed") == 0, "what the guild heard from others must tak
 advance(lane.RELAYED_SEC * 2)
 assert(pushed(2))
 advance(9)
-assert(count("GUILD", "pushed") == 1, "the share must come back")
+-- (3.0.0: a relayed TV carries the front line: it waits for the share instead of being dropped.)
+assert(count("GUILD", "pushed") == 2, "the share must come back")
 -- What a guild mate says of their own takes nothing from it, and our own needs nothing of it.
 resetLane()
 refused()

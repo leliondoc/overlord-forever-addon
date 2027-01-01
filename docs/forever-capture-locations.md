@@ -49,7 +49,7 @@ Les identifiants, prérequis, rayons et scores ne changent pas. Les sauvegardes 
 | `durotar_spirit_rock` | 44.63, 68.65 | Foreman Thazz'ril (11378), 44.63 / 68.65 |
 | `durotar_thunder_ridge` | 39.20, 25.40 | Lightning Hide (3131), 38.88 / 25.27 |
 | `durotar_drygulch_ravine` | 49.10, 29.10 | Dustwind Harpy (3115), 49.96 / 27.56 |
-| `durotar_dranosh_blockade` | 46.10, 13.77 | Javnir Nashak (15012), 46.10 / 13.77 |
+| `durotar_dranosh_blockade` | 46.1, 16.0 | 3.0.0 : au sud de Javnir Nashak (15012), hors de la zone d'Orgrimmar |
 | `ash_astranaar` | 35.00, 49.00 | Shindrell Swiftfire (3845), 34.67 / 48.84 |
 | `ash_maestra` | 26.00, 38.50 | Poste de Maestra (1.7.1, carte Classic) |
 | `ash_zoram_strand` | 16.00, 23.50 | Milieu du rivage de Zoram, sur la terre (1.7.1) |
@@ -136,3 +136,88 @@ Carte 2548 (zone propre à Forever). Points placés sur le terrain du client, at
 | `riverglades_rogmar` (capitale Horde, rayon 4.5) | 59.0, 46.4 |
 
 Avant-poste : camp de bûcherons de Turner (39.8, 63.8). Aucune image de la zone dans le client : celle de la Marche de l'Ouest la remplace. Positions non relevées en jeu ; le fort d'ogres de Krol'dok est à vérifier en premier.
+
+## Dun Morogh (3.0.0)
+
+Carte Classic 1426 (alias 27). Points placés sur le terrain du client Forever ; rayons 3 et 4. Aucun avant-poste. Positions non relevées en jeu : à confirmer sur place, d'abord les deux portes entre Loch Modan et le lac.
+
+| Objectif | Centre (%) |
+| --- | --- |
+| `dm_gates` (capitale Alliance, rayon 4) | 48.2, 44.6 |
+| `dm_iceflow` | 33.4, 40.0 |
+| `dm_grizzled` | 42.5, 56.6 |
+| `dm_tundrid` | 58.0, 58.6 |
+| `dm_golbolar` | 69.4, 57.6 |
+| `dm_ironband` | 77.0, 60.8 |
+| `dm_misty` | 56.8, 45.2 |
+| `dm_amberstill` | 64.3, 50.8 |
+| `dm_north_pass` | 79.8, 45.2 |
+| `dm_helmsbed` (capitale Horde, rayon 4) | 77.1, 52.8 |
+
+## Clairières de Tirisfal (3.0.0)
+
+Carte Classic 1420 (alias 18). Points placés sur le terrain du client Forever ; rayons 3.5 et 4.5. Aucun avant-poste. Positions non relevées en jeu : à confirmer sur place.
+
+| Objectif | Centre (%) |
+| --- | --- |
+| `tir_crusader` (capitale Alliance, rayon 4.5) | 79.0, 57.8 |
+| `tir_north_coast` | 68.5, 29.0 |
+| `tir_garren` | 59.1, 33.8 |
+| `tir_agamand` | 48.0, 34.0 |
+| `tir_solliden` | 37.7, 49.6 |
+| `tir_nightmare` | 46.0, 65.0 |
+| `tir_brightwater` | 69.5, 55.3 |
+| `tir_brill` | 57.9, 51.6 |
+| `tir_cold_hearth` | 51.0, 57.1 |
+| `tir_lordaeron` (capitale Horde, rayon 4.5) | 61.9, 63.7 |
+
+## Sombrivage (3.0.0)
+
+Carte Classic 1439 (alias 62). Points placés sur le terrain du client Forever, chaque cercle mesuré : part du sol atteinte à pied par les deux camps, eau, bâtiments, gardes. Jamais parcourus en jeu.
+
+| Point | Centre | Rayon |
+|---|---|---|
+| `dks_auberdine` (capitale Alliance) | 41.0, 54.7 | 3 |
+| `dks_amethara` | 43.4, 60.2 | 2.4 |
+| `dks_vale` | 41.7, 68.6 | 2.4 |
+| `dks_grove` | 41.6, 79.4 | 2.4 |
+| `dks_blackwood` | 42.8, 85.7 | 2.4 |
+| `dks_wash` | 36.8, 54.0 | 2.4 |
+| `dks_shore` | 37.7, 61.6 | 2.4 |
+| `dks_wildbend` | 38.3, 75.7 | 2.4 |
+| `dks_remtravel` | 36.3, 81.8 | 2.4 |
+| `dks_glaive` (capitale Horde) | 40.0, 91.2 | 3 |
+
+## Les Serres-Rocheuses (3.0.0)
+
+Carte Classic 1442 (alias 65). Points placés sur le terrain du client Forever, chaque cercle mesuré : part du sol atteinte à pied par les deux camps, eau, bâtiments, gardes. Jamais parcourus en jeu.
+
+| Point | Centre | Rayon |
+|---|---|---|
+| `stm_talondeep` (capitale Alliance) | 74.2, 45.8 | 3 |
+| `stm_blackwolf` | 61.3, 52.2 | 3 |
+| `stm_mirkfallon` | 48.8, 45.9 | 3 |
+| `stm_charred` | 35.0, 64.9 | 3 |
+| `stm_sun_rock_road` | 53.25, 61.5 | 2.5 |
+| `stm_webwinder` | 59.7, 71.9 | 3 |
+| `stm_mine` | 75.6, 55.0 | 3 |
+| `stm_crag` | 61.8, 62.5 | 3 |
+| `stm_greatwood` | 82.3, 86.6 | 3 |
+| `stm_aparaje` (capitale Horde) | 76.75, 91.25 | 3 |
+
+## Les Tarides (3.0.0)
+
+Carte Classic 1413 (alias 10). Points placés sur le terrain du client Forever, chaque cercle mesuré : part du sol atteinte à pied par les deux camps, eau, bâtiments, gardes. Jamais parcourus en jeu.
+
+| Point | Centre | Rayon |
+|---|---|---|
+| `bar_honors_stand` (capitale Alliance) | 37.0, 27.2 | 2 |
+| `bar_forgotten_pools` | 46.0, 24.4 | 1.5 |
+| `bar_lushwater` | 45.3, 41.6 | 1.5 |
+| `bar_stagnant` | 55.9, 39.6 | 1.5 |
+| `bar_thorn_hill` | 60.2, 29.0 | 1.5 |
+| `bar_dry_hills` | 44.7, 14.6 | 1.5 |
+| `bar_gold_road` | 49.6, 13.6 | 1.5 |
+| `bar_sludge_fen` | 55.2, 9.0 | 1.5 |
+| `bar_groldom` | 55.5, 21.3 | 1.5 |
+| `bar_far_watch` (capitale Horde) | 59.9, 21.2 | 2 |

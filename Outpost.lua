@@ -445,20 +445,20 @@ function Overlord.Outpost:IsStandaloneOpenWorldDisplayMap(mapID)
     for _, site in pairs(standaloneSites) do
         if not site.isFortress and standaloneSiteMatchesDisplayMap(site, mapID) then return true end
     end
-    -- (2.12.1: a front closed today is not drawn, its outpost is.)
+    -- (A closed front is not drawn, its outpost is.)
     local front = Overlord.Fronts and Overlord.Fronts.ResolveFrontByOverlayMapID
         and Overlord.Fronts:ResolveFrontByOverlayMapID(mapID)
     if not front or not Overlord.Fronts.IsFrontClosed or not Overlord.Fronts:IsFrontClosed(front.id) then return false end
     return next(self:GetSitesForFront(front.id)) ~= nil
 end
 
--- 2.12.1: with one front open per day, the fronts' outposts do not close with their front (the
--- author, 2026-12-31): they are taken and held on any day, by where the player stands, like the
+-- 2.12.1: with one front open at a time, the fronts' outposts do not close with their front (the
+-- author, 2026-12-31): they are taken and held at any time, by where the player stands, like the
 -- outposts outside the fronts.
 function Overlord.Outpost:ActsAlone(site)
     if not site then return false end
     return site.standaloneOpenWorld == true
-        or (site.frontId ~= nil and Overlord.Fronts ~= nil and Overlord.Fronts.ONE_FRONT_PER_DAY == true)
+        or (site.frontId ~= nil and Overlord.Fronts ~= nil and Overlord.Fronts.CAMPAIGN == true)
 end
 
 function Overlord.Outpost:GetSitesOnMap(mapID, frontId)
@@ -489,7 +489,7 @@ function Overlord.Outpost:ResolveSiteByMapID(mapID)
     if not Overlord.Fronts then return nil end
     -- The front of this map (the active one stays the last front entered while its front is closed).
     local frontId = Overlord.Fronts.activeFrontId
-    if Overlord.Fronts.ONE_FRONT_PER_DAY then
+    if Overlord.Fronts.CAMPAIGN then
         local here = Overlord.Fronts:ResolveFrontByMapID(mapID)
         frontId = here and here.id
     end

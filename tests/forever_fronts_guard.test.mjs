@@ -6,8 +6,8 @@ const fronts = readFileSync(new URL("../Fronts.lua", import.meta.url), "utf8");
 const toc = readFileSync(new URL("../Overlord.toc", import.meta.url), "utf8");
 const outpost = readFileSync(new URL("../Outpost.lua", import.meta.url), "utf8");
 
-test("Forever fronts: eight Classic map campaigns", () => {
-    assert.match(fronts, /Overlord\.Fronts\.Order = \{"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades"\}/);
+test("Forever fronts: eleven Classic map campaigns", () => {
+    assert.match(fronts, /Overlord\.Fronts\.Order = \{"arathi", "loch_modan", "durotar", "ashenvale", "elwynn", "redridge", "hillsbrad", "tanaris", "riverglades", "dun_morogh", "tirisfal", "darkshore", "stonetalon", "barrens"\}/);
     // Tanaris: 10 points on the Classic map 1446, Gnome against Goblin, both capitals on
     // the reachable desert floor (nothing on the southern mountains or Land's End Beach).
     assert.match(fronts, /id = "tanaris",\s+(?:--[^\n]*\n\s+)*layoutRev = 2,\s+preferredMapID = 1446,/);

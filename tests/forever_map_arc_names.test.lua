@@ -138,6 +138,12 @@ assert(#shown(reserve) == 8, "a mine's reserve left the circles-only map")
 OverlordDB.config.mapCircleNamesHidden = nil
 markers.LayoutZoneArcName(point, 90, 150, true)
 assert(#shown(point) == 6, "the curved name did not come back in compact")
+-- 3.0.0, the campaign mode changes nothing on a front.
+OverlordDB.config.mapStaff = true
+assert(markers:GetWorldMapDisplayMode() == "compact")
+markers.LayoutZoneArcName(point, 90, 150, true)
+assert(#shown(point) == 6, "the campaign mode changed the map of a front")
+OverlordDB.config.mapStaff = nil
 markers.HideZoneArcName(point)
 assert(#shown(point) == 0)
 

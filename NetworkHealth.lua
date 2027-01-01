@@ -240,7 +240,7 @@ function NH:Compute()
                     "; sent last by the relay: %d refused on a busy queue, %d given up for other packets, %d expired",
                     relayRefused, relayDropped, relayExpired) or ""))
     end
-    -- 2.9.0: the two boards of SideBoards.lua (their packets leave with the arena's, counted there).
+    -- 2.9.0: the two boards of SideBoards.lua (their catch-up leaves with the arena's, counted there).
     local side, bosses, lifetime = Overlord.SideBoards, Overlord.CityBosses, Overlord.Lifetime
     if side and bosses and lifetime then
         local function causes(refused)
@@ -249,28 +249,48 @@ function NH:Compute()
             table.sort(parts)
             return #parts > 0 and ("; refused: " .. table.concat(parts, ", ")) or ""
         end
-        local kills, waitingKills, killRefused, killEvicted, hidden, trimmed = bosses:GetStats()
-        add("cityBosses", killEvicted > 0 and "warn" or "ok", "City leaders slain",
-            string.format("%d this week (%d waiting to be judged)%s%s%s%s", kills, waitingKills,
-                killEvicted > 0 and string.format(", %d pushed out of the full list", killEvicted) or "",
-                trimmed > 0 and string.format(", %d waiting or repeated tellings pushed out", trimmed) or "",
-                hidden > 0 and string.format(", %d deaths hidden by the game", hidden) or "", causes(killRefused)))
+        local kills, b = bosses:GetStats()
+        add("cityBosses", (b.evicted > 0 or b.trimmed > 0) and "warn" or "ok", "City leaders slain",
+            string.format("%d this week, %d seen here%s%s%s%s", kills, b.deaths,
+                b.evicted > 0 and string.format(", %d kills pushed out of the full list", b.evicted) or "",
+                b.trimmed > 0 and string.format(", %d guilds pushed out of a full kill", b.trimmed) or "",
+                b.hidden > 0 and string.format(", %d deaths hidden by the game", b.hidden) or "", causes(b.refused)))
+        -- (What this client could read of an assault: the game may hide some of it from addons.)
+        if b.seen + b.meterRead + b.meterSecret > 0 then
+            add("cityAssault", "ok", "City assaults seen here",
+                string.format("leader seen %d times; threat read %d times, hidden %d; fighters proven %d by threat, %d as his target, %d by the damage meter; "
+                    .. "meter read %d, hidden %d, empty %d; %d times by who stood near; %d guilds unreadable",
+                    b.seen, b.plain, b.secret, b.p1, b.p2, b.p3, b.meterRead, b.meterSecret, b.meterEmpty, b.near, b.unread))
+        end
         local rows, rowRefused, rowEvicted = lifetime:GetStats()
         add("lifetime", "ok", "All-time kills",
             string.format("%d players of %d at most%s%s", rows, lifetime.ROWS_MAX,
                 rowEvicted > 0 and string.format(", %d left for a higher total", rowEvicted) or "", causes(rowRefused)))
         local killBar = Overlord.KillBar
-        local ally, horde, _, players = nil, nil, nil, nil
-        if killBar then ally, horde, _, players = killBar:Totals() end
+        local ally, horde, fight, players, ally2, horde2, fight2 = nil, nil, nil, nil, nil, nil, nil
+        if killBar then ally, horde, fight, players = killBar:Totals("EK") end
         if ally then
-            add("killBar", "ok", "Kills on the front of the day",
-                string.format("%d - %d, %d players counted%s", ally, horde, players,
+            ally2, horde2, fight2 = killBar:Totals("K")
+            add("killBar", "ok", "Kills in the fights of the moment",
+                string.format("%s %d - %d, %s %d - %d, %d players counted%s", fight, ally, horde, fight2, ally2, horde2, players,
                     killBar.stats.refused > 0 and string.format(", %d rows refused", killBar.stats.refused) or ""))
         end
         local st = side.stats
         add("sideBoards", "ok", "Side boards catch-up",
             string.format("%d pages asked, %d given, %d asks unanswered%s", st.asked, st.answered, st.silent,
                 causes(st.refused)))
+    end
+    -- 3.0.0: the front line of each continent as we hold it. Two players who read the same two lines
+    -- have the same fronts open (hours in UTC, the same text in every time zone).
+    local line = Overlord.Fronts and Overlord.Fronts.CAMPAIGN and Overlord.Campaign
+    for _, c in ipairs(line and line.CONTINENTS or {}) do
+        local state = line:State(c)
+        add("line" .. c, "ok", c == "K" and "Front line, Kalimdor" or "Front line, Eastern Kingdoms",
+            state and string.format(state.front and "%s, open since %s UTC; step %d of the week, register %s"
+                or "%s, besieged until %s UTC; step %d of the week, register %s",
+                state.front or "city " .. state.city, date("!%d/%m %H:%M:%S", state.openedAt or state.to),
+                state.n, line:Full(c))
+                or "not known yet (the week or the ruleset is still a guess)")
     end
     if net and net.GetQueueSummary then
         local q = net:GetQueueSummary()

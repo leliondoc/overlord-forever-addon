@@ -148,7 +148,7 @@ function Overlord.Popups:PersistSeenFlags()
     end
 end
 
--- The day of the war fronts when it is known (it turns at the region's reset hour), else the PC's.
+-- The calendar day when the week is known (it turns at the region's reset hour), else the PC's.
 local function FeaturedDayKey()
     local fronts = Overlord.Fronts
     local day = fronts and fronts.GetDayTurn and fronts:GetDayTurn()
@@ -589,12 +589,10 @@ local function BuildQuickGuidePageBody(page)
         local goldBody = FormatGuideResourceBody(L.GUIDE_GOLD_BODY, Overlord.MineDatabase, GUIDE_MINE_ATLAS)
         return JoinGuideSections(
             -- Attaquer (bouton de la carte Prochain objectif), capitale de la carte, coin,
-            -- etoile du front du jour.
+            -- etoile des fronts ouverts.
             FormatGuideSection(L.GUIDE_SECTION_CONTEST, L.GUIDE_CONTEST_BODY,
                 "Interface\\Icons\\Ability_Warrior_OffensiveStance"),
-            -- (2.0.2: without the truce once it is retired, see Zones.TRUCELESS_FROM.)
-            FormatGuideSection(L.GUIDE_SECTION_SIEGE, (Overlord.Zones and Overlord.Zones.IsTruceRetired
-                and Overlord.Zones:IsTruceRetired() and L.GUIDE_SIEGE_BODY_NOTRUCE) or L.GUIDE_SIEGE_BODY,
+            FormatGuideSection(L.GUIDE_SECTION_SIEGE, L.GUIDE_SIEGE_BODY,
                 FactionGuideIcon("Warfronts-BaseMapIcons-Alliance-MainHall", "Warfronts-BaseMapIcons-Horde-MainHall")),
             FormatGuideSection(L.GUIDE_SECTION_GOLD, goldBody, "Interface\\Icons\\INV_Ingot_Platinum"),
             FormatGuideSection(L.GUIDE_SECTION_FEATURED, L.GUIDE_FEATURED_BODY, "QuestDailyIcon")
@@ -891,15 +889,28 @@ function Overlord.Popups:RegisterLoginAnnouncement(entry)
     loginAnnouncements[#loginAnnouncements + 1] = entry
 end
 
+-- After a window of the login: the next one, and the daily panel after the last.
+local function NextAnnouncement()
+    C_Timer.After(0.05, function()
+        if not Overlord.Popups:TryShowNextLoginAnnouncement() then Overlord.Popups:TryShowFeaturedFrontOnLogin() end
+    end)
+end
+
 function Overlord.Popups:TryShowNextLoginAnnouncement()
     if not CanAutoShowPersistentPopup() then return false end
     if Overlord.InstanceSuspended or not Overlord.IsInitialized then return false end
     if dialogFrame and dialogFrame:IsShown() then return false end
+    if Overlord.CampaignNotice and Overlord.CampaignNotice:IsShown() then return false end
     MigrateLegacyPopupFlags()
 
     for _, ann in ipairs(loginAnnouncements) do
         if not self:HasSeen(ann.id) then
-            if not ann.when or ann.when() then
+            if ann.show and ann.when() then
+                -- (Seen as soon as it opens: a /reload does not bring it back.)
+                self:MarkSeen(ann.id)
+                local ok, opened = pcall(ann.show, NextAnnouncement)
+                if ok and opened then return true end
+            elseif not ann.show and (not ann.when or ann.when()) then
                 local title = type(ann.title) == "function" and ann.title() or ann.title
                 local body  = type(ann.body)  == "function" and ann.body()  or ann.body
                 if type(title) == "string" and title ~= "" and type(body) == "string" and body ~= "" then
@@ -982,11 +993,41 @@ local function GetObjectiveFrontId()
     return front and front.id
 end
 
--- Outside the fronts: the front of the day, the only one open (nil: every front open, week unknown).
+-- Outside the fronts: the one open on this continent (nil: a city is besieged, or week unknown).
 local function ResolveObjectiveFrontId()
     local fronts = Overlord.Fronts
-    return GetObjectiveFrontId() or not Overlord.InstanceSuspended and fronts and fronts.GetDayFrontId
-        and fronts:GetDayFrontId() or nil
+    return GetObjectiveFrontId() or not Overlord.InstanceSuspended and fronts and fronts.GetOpenFrontId
+        and fronts:GetOpenFrontId() or nil
+end
+
+-- "Kill Magni in Ironforge" or "Protect": the city, this text and the front at its gates; nil: no
+-- siege on this continent. By the clock alone: the kill may never be heard.
+local function GetSiegeObjective()
+    local siegeHere = Overlord.UI and Overlord.UI.SiegeHere
+    if not siegeHere or Overlord.InstanceSuspended then return nil end
+    local city, side, ends, gateFrontId = siegeHere()
+    if not city then return nil end
+    local leader, name = Overlord.CityBosses:LeaderName(city), Overlord.CityBosses:CityName(city)
+    local text = side == Overlord.PlayerFaction and (L.CAMPAIGN_CITY_GOAL_DEFEND or "Protect %s in %s: %d min left")
+        or L.CAMPAIGN_CITY_GOAL_ATTACK or "Kill %s in %s: %d min left"
+    return name, string.format(text, leader, name, math.max(1, math.ceil((ends - Overlord.ServerNow()) / 60))), gateFrontId
+end
+
+-- One side holds every point it needs, but the front opened less than an hour ago: the second
+-- from which the other side's capital can be assaulted, and who waits for it. nil otherwise.
+local function GetPendingAssault(frontId)
+    local C = Overlord.Campaign
+    local from = C and C:AssaultFrom(frontId)
+    if not from or from <= Overlord.ServerNow() then return nil end
+    local front = Overlord.Fronts:GetFront(frontId)
+    local side
+    for _, zone in ipairs(front.zones) do
+        if zone.id ~= front.allianceCapitalId and zone.id ~= front.hordeCapitalId then
+            if not zone.owner or zone.status == "in_progress" or (side and side ~= zone.owner) then return nil end
+            side = zone.owner
+        end
+    end
+    return from, side
 end
 
 local function GetMainPanelFrame()
@@ -1666,7 +1707,7 @@ ApplyFeaturedFrontActivity = function(f)
     end
 
     local rows = fa:GetActivityRows()
-    local featuredId = Overlord.Fronts and Overlord.Fronts.GetFeaturedFrontId and Overlord.Fronts:GetFeaturedFrontId()
+    local fronts = Overlord.Fronts
     local anyActive = false
     for _, row in ipairs(rows) do
         if row.active then anyActive = true break end
@@ -1709,7 +1750,7 @@ ApplyFeaturedFrontActivity = function(f)
                 data.label,
                 data.active,
                 data.ageSeconds,
-                featuredId and data.frontId == featuredId,
+                fronts and fronts.IsFrontClosed and not fronts:IsFrontClosed(data.frontId), -- a star: open
                 data.kills,
                 data.captures,
                 slot, data.join, data.allies, f.activityRows
@@ -1910,16 +1951,31 @@ end
 
 ApplyFeaturedFrontContent = function(f, frontId)
     if not f or not Overlord.Fronts then return false end
-    local art = frontId and Overlord.Fronts:GetFeaturedFrontArtPath(frontId)
-    if not frontId and Overlord.Fronts.GetHomeArtPath then
+    local city, siegeText, gateFrontId
+    if not frontId then city, siegeText, gateFrontId = GetSiegeObjective() end
+    local artFrontId = frontId or gateFrontId
+    local art = artFrontId and Overlord.Fronts:GetFeaturedFrontArtPath(artFrontId)
+    if not artFrontId and Overlord.Fronts.GetHomeArtPath then
         art = Overlord.Fronts:GetHomeArtPath()
     end
-    local name = frontId and Overlord.Fronts:GetFeaturedFrontDisplayName(frontId)
-    -- (Not there yet: which front is open today, and no point of it.)
+    local name = city or frontId and Overlord.Fronts:GetFeaturedFrontDisplayName(frontId)
+    -- (Not there yet: which front is open, and no point of it.)
     local away = frontId and GetObjectiveFrontId() ~= frontId
     local zone = frontId and not away and Overlord.Zones and Overlord.Zones.GetNextObjectiveZone
         and Overlord.Zones:GetNextObjectiveZone(frontId)
-    local text = zone and zone.name or away and L.NEXT_OBJECTIVE_DAY_FRONT or (frontId and (L.NEXT_OBJECTIVE_NONE or "No objective available")
+    local assaultFrom, assaultSide
+    if frontId and not away then assaultFrom, assaultSide = GetPendingAssault(frontId) end
+    -- (Every point is ours: the capital is next, as soon as its hour comes.)
+    if assaultFrom and assaultSide == Overlord.PlayerFaction then
+        zone = Overlord.Fronts:GetZone(Overlord.Fronts:GetEnemyCapitalId(assaultSide, frontId), frontId)
+    end
+    -- (Our own capital under assault locks all the rest: it is the place to be.)
+    if not zone and frontId and not away then
+        local own = Overlord.Fronts:GetZone(Overlord.Fronts:GetCapitalId(Overlord.PlayerFaction, frontId), frontId)
+        if own and own.status == "in_progress" and own.owner ~= Overlord.PlayerFaction then zone = own end
+    end
+    local text = zone and zone.name or siegeText or away and L.NEXT_OBJECTIVE_DAY_FRONT
+        or (frontId and (L.NEXT_OBJECTIVE_NONE or "No objective available")
         or (L.NEXT_OBJECTIVE_OUTSIDE_FRONT or "Enter a war front to see your next objective."))
     local pendingSync = zone and Overlord.IsLoginZoneDisplayPending and Overlord:IsLoginZoneDisplayPending(zone)
     if pendingSync then
@@ -1929,12 +1985,9 @@ ApplyFeaturedFrontContent = function(f, frontId)
     if zone and not pendingSync and Overlord.ZoneIndicator and Overlord.ZoneIndicator.GetObjectiveDetails then
         details = Overlord.ZoneIndicator:GetObjectiveDetails(zone)
     end
-    -- The last hour of the front of the day.
-    local day, ends = nil, nil
-    if frontId and Overlord.Fronts.GetDayTurn then day, ends = Overlord.Fronts:GetDayTurn() end
-    local left = day and frontId == Overlord.Fronts:GetDayFrontId() and ends - Overlord.ServerNow() or 0
-    if left > 0 and left < 3600 and L.DAY_FRONT_ENDS_IN then
-        details = (details ~= "" and details .. "\n" or "") .. string.format(L.DAY_FRONT_ENDS_IN, math.ceil(left / 60))
+    if assaultFrom then
+        details = (details ~= "" and details .. "\n" or "")
+            .. string.format(L.CAMPAIGN_ASSAULT_AT or "Capital assault possible at %s", date("%H:%M", assaultFrom))
     end
     if not name and not frontId and Overlord.Fronts.GetHomeMotto then
         name = Overlord.Fronts:GetHomeMotto()
@@ -2043,6 +2096,7 @@ function Overlord.Popups:TryShowFeaturedFrontOnLogin()
     if not CanAutoShowPersistentPopup() then return false end
     if Overlord.InstanceSuspended or not Overlord.IsInitialized then return false end
     if dialogFrame and dialogFrame:IsShown() then return false end
+    if Overlord.CampaignNotice and Overlord.CampaignNotice:IsShown() then return false end
     -- The player closed the panel: the daily front stays on its arrow and never reopens
     -- the panel (Show used to flip the saved choice back to open every new day).
     if OverlordDB and type(OverlordDB.config) == "table"
@@ -2077,16 +2131,16 @@ Overlord.Popups:RegisterLoginAnnouncement({
     body = function()
         return L.POPUP_UPDATE_FOREVER_1000_BODY
     end,
+    -- (3.0.0: the notice of the moving front takes its place.)
+    when = function() return not (Overlord.Fronts and Overlord.Fronts.CAMPAIGN) end,
     opts = { showFactionSeal = true, addonSoundKey = "faction_call", dialogLayout = "patchNotes" },
 })
 
--- 2.12.0: one front per day, on trial (Fronts.ONE_FRONT_PER_DAY). It names no front: true whatever the day.
+-- 3.0.0: the war campaign, in a window of its own (CampaignNotice.lua).
 Overlord.Popups:RegisterLoginAnnouncement({
-    id = "one_front_per_day_1",
-    title = function() return L.POPUP_ONE_FRONT_TITLE end,
-    body = function() return FormatGuideBody(L.POPUP_ONE_FRONT_BODY) end,
-    when = function() return Overlord.Fronts ~= nil and Overlord.Fronts.ONE_FRONT_PER_DAY == true end,
-    opts = { showFactionSeal = true, dialogLayout = "patchNotes" },
+    id = "war_campaign_3",
+    when = function() return Overlord.Fronts ~= nil and Overlord.Fronts.CAMPAIGN == true and Overlord.CampaignNotice ~= nil end,
+    show = function(after) return Overlord.CampaignNotice:Show(after) end,
 })
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)

@@ -763,7 +763,7 @@ do
 end
 -- 2.12.0: the count of the day rides behind a short row, toward those who read it, known total or not.
 do
-    local E, F, G = client("Erin Bar", "2.12.0"), client("Finn Bar", "2.12.0"), client("Gale Older", "2.11.0")
+    local E, F, G = client("Erin Bar", "3.0.0"), client("Finn Bar", "3.0.0"), client("Gale Older", "2.12.0")
     for _, e in ipairs({ E, F, G }) do
         e.took = {}
         e.Overlord.KillBar = {

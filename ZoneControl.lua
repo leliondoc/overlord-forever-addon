@@ -1010,6 +1010,8 @@ function Overlord.ZoneControl:Update(deltaTime)
             if not zoneOk and OverlordDB and OverlordDB.config and OverlordDB.config.debug then
                 print("|cFFFF4444[Overlord:dbg]|r ZoneTick " .. tostring(zone.id) .. ": " .. tostring(zoneErr))
             end
+        elseif zone._restoredInProgress and zone.owner == Overlord.PlayerFaction then
+            pcall(Overlord.Zones.FinalizeRestoredInProgressAfterReload, Overlord.Zones)
         end
     end
     -- 2.4.0: standing on a point of ours that the other faction is capturing, we say so, seen
@@ -1932,12 +1934,18 @@ end
 
 -- Capture une zone (objectif atteint)
 function Overlord.ZoneControl:CaptureZone(zone)
-    -- One front per day: a hold that ends at or after the turn is no capture. The clock is read
-    -- once, before the test, and that second dates the capture and the victory it may be.
+    -- The moving front: a hold that ends after its front closed is no capture, nor the capital of the
+    -- other side before its hour. The clock is read once, before the test, and that second dates the
+    -- capture and the step of the front line it may be.
     local now = Overlord.ServerNow and Overlord.ServerNow() or time()
-    local fronts = Overlord.Fronts
-    local ownFront = fronts and fronts.IsFrontClosed and select(2, fronts:GetZone(zone.id))
-    if ownFront and fronts:IsFrontClosed(ownFront.id) then
+    local fronts, campaign = Overlord.Fronts, Overlord.Campaign
+    local ownFront = fronts and fronts.CAMPAIGN and select(2, fronts:GetZone(zone.id))
+    local wins = ownFront and zone.id == fronts:GetEnemyCapitalId(Overlord.PlayerFaction, ownFront.id)
+    -- The capital of the other side: this capture IS the next step of the line. Kept first, so that
+    -- every message below carries it, and nothing is half done when it cannot be made.
+    if Overlord.CampaignLog then pcall(Overlord.CampaignLog.NoteHonor, Overlord.CampaignLog, 0) end
+    local step = wins and campaign and campaign:Win(ownFront.id, Overlord.PlayerFaction, now) or nil
+    if wins and not step or ownFront and not wins and fronts:IsFrontClosed(ownFront.id) then
         Overlord.Zones:RevertInterruptedCapture(zone, false)
         return
     end
@@ -2043,26 +2051,10 @@ function Overlord.ZoneControl:CaptureZone(zone)
     -- Debloque les zones suivantes (UpdateAvailableZones affiche deja les notifications)
     Overlord.Zones:UpdateAvailableZones()
 
-    -- Victoire totale : uniquement en capturant la capitale ennemie.
-    -- NE PAS utiliser GetCapturedCount() == GetTotalCount() : les SavedVariables d'une session
-    -- precedente peuvent conserver owner=PlayerFaction sur toutes les zones, ce qui ferait
-    -- declencher OnTotalVictory() des la premiere capture de la nouvelle campagne (faux positif
-    -- qui pose une treve de 2h sur la capitale ennemie et affiche l'ecran de victoire a tort).
-    local enemyBaseId = Overlord.Fronts and Overlord.Fronts:GetEnemyCapitalId(Overlord.PlayerFaction)
-    if zone.id == enemyBaseId then
-        -- Regle (b), 1.7 : une autre victoire sur ce front ne compte que 6 h apres la
-        -- precedente. La capitale est prise (le combat continue), sans bonus ni treve.
-        local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-        local allowed, allowedFrom = true, 0
-        if front and Overlord.Zones.IsFrontVictoryAllowed then
-            allowed, allowedFrom = Overlord.Zones:IsFrontVictoryAllowed(front.id, capTs)
-        end
-        if allowed then
-            self:OnTotalVictory(capTs)
-        elseif L.FRONT_VICTORY_TOO_SOON then
-            Overlord:PrintNotification(string.format("|cFFFFD100[Overlord]|r " .. L.FRONT_VICTORY_TOO_SOON,
-                Overlord.Zones:GetFrontMapDisplayName(front.id) or front.id, date("%H:%M", allowedFrom)))
-        end
+    if step then
+        self:OnTotalVictory(ownFront.id, step)
+        -- The front closes here as for everybody: its points go back to base, the news are told.
+        Overlord:CheckCampaignTurn()
     end
     
     -- Sauvegarde et refresh
@@ -2135,7 +2127,7 @@ function Overlord.ZoneControl:BuildCampaignKillSnapshot(factionUpper)
     return snapshot
 end
 
--- Met a jour lastCampaignStats depuis l'etat courant des zones (victoire detectee par sync avant TV).
+-- Met a jour lastCampaignStats depuis l'etat courant des zones (kills du front au moment de la victoire).
 function Overlord.ZoneControl:WriteLastCampaignStatsFromCurrentZones(factionUpper)
     local snap = self:BuildCampaignKillSnapshot(factionUpper)
     if snap and OverlordDB then
@@ -2143,65 +2135,17 @@ function Overlord.ZoneControl:WriteLastCampaignStatsFromCurrentZones(factionUppe
     end
 end
 
--- Victoire totale (toutes les zones capturees)
--- capturedAt: the second the capital was taken, the victory's own date.
-function Overlord.ZoneControl:OnTotalVictory(capturedAt)
+-- Front won by our own capture of its capital (CaptureZone only). step: the register of the front
+-- line it made, which every message about it carries. The screen and the chat line come from the turn.
+function Overlord.ZoneControl:OnTotalVictory(frontId, step)
     local factionUpper = (Overlord.PlayerFaction == "Horde") and L.VICTORY_FACTION_HORDE or L.VICTORY_FACTION_ALLIANCE
-    local victoryTs = capturedAt or (Overlord.ServerNow and Overlord.ServerNow()) or time()
-    local front = Overlord.Fronts and Overlord.Fronts:GetCurrentFront()
-    local frontId = front and front.id
-    local victoryBonusGranted = false
-
-    -- Enregistre le timestamp et la faction gagnante pour la treve post-victoire (front entier, 15 min).
-    -- OnTotalVictory est uniquement declenche localement (le joueur vient de capturer
-    -- la capitale ennemie lui-meme) : c'est une source de verite absolue, jamais stale.
-    if OverlordDB then
-        if Overlord.Zones and Overlord.Zones.SetVictoryCooldown then
-            Overlord.Zones:SetVictoryCooldown(frontId, Overlord.PlayerFaction, victoryTs)
-        end
-        if Overlord.TryGrantVictoryDominationBonus then
-            victoryBonusGranted = Overlord:TryGrantVictoryDominationBonus(
-                frontId, Overlord.PlayerFaction, victoryTs, true) == true
-        end
-        if Overlord.Sync and Overlord.Sync.MarkPostVictorySyncGuard then
-            Overlord.Sync:MarkPostVictorySyncGuard(frontId)
-        end
-    end
-
-    -- Snapshot des kills sur ce front avant le reset immediat des compteurs de zone.
-    if OverlordDB and Overlord.ZoneDatabase then
-        local snapshot = self:BuildCampaignKillSnapshot(factionUpper)
-        if snapshot then
-            OverlordDB.lastCampaignStats = snapshot
-        end
-    end
-
-    -- Meme force-sync que les recepteurs du TV : une victoire totale fige toute la carte
-    -- au gagnant avant que d'anciens C/ZS/ZA puissent repeindre quelques zones.
-    if Overlord.Zones and Overlord.Zones.ForceSyncFrontToWinner then
-        Overlord.Zones:ForceSyncFrontToWinner(frontId, Overlord.PlayerFaction, victoryTs, true)
-    end
-
+    -- Snapshot des kills sur ce front avant la remise a zero des compteurs de zone.
+    self:WriteLastCampaignStatsFromCurrentZones(factionUpper)
     if Overlord.LifetimeStats and Overlord.LifetimeStats.AddTotalVictory then
         Overlord.LifetimeStats:AddTotalVictory(frontId)
     end
-
-    -- Ecran de victoire (totaux = snapshot zone, pas le classement hebdo multi-fronts)
-    if Overlord.UI then
-        Overlord.UI:ShowVictoryScreen(factionUpper)
-    end
-
     -- Broadcast a TOUS les joueurs addon (meme hors front)
-    if Overlord.Sync then
-        -- TV precede toujours VB : les recepteurs peuvent valider le bonus contre
-        -- la victoire correspondante avant de persister l'evenement hebdomadaire.
-        local victoryBonusPayload
-        if victoryBonusGranted and Overlord.Sync.BuildVictoryBonusPayloadForVictory then
-            victoryBonusPayload = Overlord.Sync:BuildVictoryBonusPayloadForVictory(
-                frontId, Overlord.PlayerFaction, victoryTs)
-        end
-        Overlord.Sync:BroadcastTotalVictory(victoryTs, victoryBonusPayload)
-    end
+    if Overlord.Sync then Overlord.Sync:BroadcastTotalVictory(frontId, step) end
 end
 
 -- WoW 12.0.5 : Suspend/Resume pour eviter le taint en instance

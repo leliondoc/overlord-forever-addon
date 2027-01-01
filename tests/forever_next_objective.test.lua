@@ -18,6 +18,7 @@ setmetatable(methods, { __index = function(_, key)
     end
 end })
 function CreateFrame() return widget() end
+date = os.date
 function GetTime() return 100 end
 function InCombatLockdown() return false end
 C_Timer = { After = function() timers = timers + 1 end, NewTicker = function() timers = timers + 1 end }
@@ -40,7 +41,7 @@ Overlord = {
     InActiveFront = true, PlayerFaction = 'Alliance',
     IsPlayerDeadOrGhost = function() return dead end,
     IsLoginZoneDisplayPending = function() return pendingSync end,
-    Fronts = {
+    Fronts = { GetCapitalId = function() return 'home' end, GetZone = function() end,
         GetCurrentFront = function() return front end,
         GetFeaturedFrontId = function() error('Objective panel used the daily featured front') end,
         GetFeaturedFrontArtPath = function(_, id) return id .. '.blp' end,
@@ -161,25 +162,71 @@ Overlord.InActiveFront = false
 popups:RefreshNextObjective()
 assert(panel.vignette.texture == 'home.blp' and panel.bodyFs.text == 'Enter a war front', 'Leaving a front did not show the homeland art')
 assert(panel.frontNameFs.text == "Lok'tar ogar!", 'Leaving a front did not show the race motto')
--- 2.12.0, one front per day: outside the fronts the panel names the only one open, says so instead
--- of a point nobody there can take, and its last hour; no point is looked for.
+-- 3.0.0, the moving front: outside the fronts the panel names the one open on this continent and says
+-- so instead of a point nobody there can take; no point is looked for.
 do
-    local day, ends, now = 'elwynn', 100000, 90000
-    Overlord.Fronts.GetDayFrontId = function() return day end
-    Overlord.Fronts.GetDayTurn = function() if day then return 7, ends end end
+    local open, now = 'elwynn', 90000
+    Overlord.Fronts.GetOpenFrontId = function() return open end
     Overlord.ServerNow = function() return now end
-    Overlord.L.NEXT_OBJECTIVE_DAY_FRONT, Overlord.L.DAY_FRONT_ENDS_IN = 'Open today', 'Closes in %d min'
+    Overlord.L.NEXT_OBJECTIVE_DAY_FRONT = 'Open now'
     local scansBefore = scans
     popups:RefreshNextObjective()
-    assert(panel.vignette.texture == 'elwynn.blp' and panel.frontNameFs.text == 'Elwynn Forest' and panel.bodyFs.text == 'Open today'
-        and not panel.objectiveDetailsFs:IsShown() and scans == scansBefore, 'The front of the day is not named')
-    now = ends - 601
-    popups:RefreshNextObjective()
-    assert(panel.objectiveDetailsFs.text == 'Closes in 11 min', 'The last hour is not said')
-    day = nil
+    assert(panel.vignette.texture == 'elwynn.blp' and panel.frontNameFs.text == 'Elwynn Forest' and panel.bodyFs.text == 'Open now'
+        and not panel.objectiveDetailsFs:IsShown() and scans == scansBefore, 'The open front is not named')
+    open = nil
     popups:RefreshNextObjective()
     assert(panel.vignette.texture == 'home.blp' and not panel.objectiveDetailsFs:IsShown(), 'A week not known yet named a front')
-    Overlord.Fronts.GetDayFrontId, Overlord.Fronts.GetDayTurn = nil, nil
+    -- A besieged city: kill or protect its leader, the minutes left, on the art of the front at its gates.
+    local realUI, side = Overlord.UI, 'Horde'
+    Overlord.UI = { SiegeHere = function() return 1455, side, now + 125, 'loch_modan' end }
+    Overlord.CityBosses = { LeaderName = function() return 'Magni' end, CityName = function() return 'Ironforge' end }
+    Overlord.Campaign = { ContinentOf = function() return 'EK' end, AssaultFrom = function() end }
+    Overlord.L.CAMPAIGN_CITY_GOAL_ATTACK, Overlord.L.CAMPAIGN_CITY_GOAL_DEFEND = 'Kill %s in %s: %d', 'Protect %s in %s: %d'
+    popups:RefreshNextObjective()
+    assert(panel.vignette.texture == 'loch_modan.blp' and panel.frontNameFs.text == 'Ironforge'
+        and panel.bodyFs.text == 'Kill Magni in Ironforge: 3' and scans == scansBefore, 'Siege, attacker: ' .. tostring(panel.bodyFs.text))
+    side = 'Alliance'
+    popups:RefreshNextObjective()
+    assert(panel.bodyFs.text == 'Protect Magni in Ironforge: 3', 'Siege, defender: ' .. tostring(panel.bodyFs.text))
+    Overlord.Campaign = nil
+    Overlord.UI, Overlord.CityBosses, Overlord.Fronts.GetOpenFrontId = realUI, nil, nil
+end
+
+-- 3.0.0: every point held before the front has been open an hour: the hour of the assault is said, and
+-- the side that holds them gets the enemy capital as its objective.
+do
+    local now = 90000
+    Overlord.InActiveFront = true
+    local capital = { id = 'capital', name = 'Rog capital', status = 'locked', center = { 1, 1 }, radius = 10 }
+    local zones = { { id = 'a', owner = 'Alliance', status = 'captured' }, { id = 'b', owner = 'Alliance', status = 'captured' } }
+    local kept = target
+    target = nil
+    Overlord.ServerNow = function() return now end
+    Overlord.Campaign = { AssaultFrom = function(_, id) assert(id == front.id) return now + 600 end }
+    Overlord.Fronts.GetFront = function() return { zones = zones, allianceCapitalId = 'x', hordeCapitalId = 'y' } end
+    Overlord.Fronts.GetEnemyCapitalId = function() return capital.id end
+    Overlord.Fronts.GetZone = function(_, id) return id == capital.id and capital or nil end
+    Overlord.L.CAMPAIGN_ASSAULT_AT = 'Assault at %s'
+    local said = 'Assault at ' .. os.date('%H:%M', now + 600)
+    popups:RefreshNextObjective()
+    assert(panel.bodyFs.text == capital.name and detailsContain(said), 'Our assault hour: ' .. tostring(panel.bodyFs.text))
+    zones[1].owner, zones[2].owner = 'Horde', 'Horde'
+    popups:RefreshNextObjective()
+    assert(panel.bodyFs.text == 'No objective available' and detailsContain(said), 'The defenders are not told the hour')
+    zones[1].owner = 'Alliance'
+    popups:RefreshNextObjective()
+    assert(not detailsContain('Assault'), 'The hour is said while a point is still disputed')
+    target, Overlord.InActiveFront = kept, false
+    Overlord.Campaign, Overlord.Fronts.GetFront, Overlord.Fronts.GetEnemyCapitalId = nil
+    -- (Our own capital under assault: the place to be, when nothing else can be taken.)
+    target, Overlord.InActiveFront = nil, true
+    local observe = Overlord.Zones.GetObserverHoldTimeElapsed
+    Overlord.Zones.GetObserverHoldTimeElapsed = function() return 30 end
+    Overlord.Fronts.GetZone = function(_, id) return id == 'home' and { id = 'home', name = 'Refuge', status = 'in_progress', owner = 'Horde', center = { 1, 1 }, radius = 10, holdTimeRequired = 480 } or nil end
+    popups:RefreshNextObjective()
+    assert(panel.bodyFs.text == 'Refuge', 'The last stand is not an objective: ' .. tostring(panel.bodyFs.text))
+    target, Overlord.InActiveFront, Overlord.Fronts.GetZone = kept, false, function() end
+    Overlord.Zones.GetObserverHoldTimeElapsed = observe
 end
 
 -- Both guidance and regular capture progress belong to the side panel. Keep

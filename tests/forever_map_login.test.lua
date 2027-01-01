@@ -25,7 +25,7 @@ local function assertGlobalMap()
     assert(count > 0 and pages[1]:match("^@[GQ]%-"), "Login did not produce a complete map")
     local capitals = 0
     for _, page in ipairs(pages) do
-        for entry in page:match("|(.*)$"):gmatch("[^,]+") do
+        for entry in sync:UnfoldMap(page:match("|(.*)$")):gmatch("[^,]+") do
             local id, owner, ts, ct = strsplit(":", entry)
             local fixed = Overlord.Zones:GetBaseZoneFixedOwner(id)
             if fixed then
@@ -35,7 +35,7 @@ local function assertGlobalMap()
             end
         end
     end
-    assert(capitals == 18, "Global snapshot omitted a front's capitals")
+    assert(capitals == 28, "Global snapshot omitted a front's capitals")
     return pages
 end
 assertGlobalMap()

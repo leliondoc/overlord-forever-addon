@@ -108,7 +108,7 @@ end
 -- (1) Our own row to a group mate.
 heard("Reqa Mate", "PARTY")
 assert(net:IsDirectPeer("Reqa Mate"), "The group mate is not a direct peer (vacuous case)")
-assert(net:Send("VF", "1790017900:A:elwynn:OWNMARK", "Reqa Mate"), "The addressed row was refused")
+assert(net:Send("MS", "1790017900:A:elwynn:OWNMARK", "Reqa Mate"), "The addressed row was refused")
 advance(5)
 local own, ownTotal = copies("OWNMARK")
 assert(own.CHANNEL == nil, "A row addressed to a group mate was put on the faction channel")
@@ -120,7 +120,7 @@ print("Addressed route: a row for a group mate leaves once, by whisper")
 -- (2) Passed to us over Battle.net, addressed to a player we hold no route to.
 sent = {}
 local before = net.stats.dropped
-net:Receive(wire("TV", "Horde:1790017900:1:2:elwynn:FARMARK", "Hugo Capturer", "Hoda Bridger"), "Hoda Bridger", "BNET", 777)
+net:Receive(wire("GE", "Horde:1790017900:1:2:elwynn:FARMARK", "Hugo Capturer", "Hoda Bridger"), "Hoda Bridger", "BNET", 777)
 advance(5)
 local far, farTotal = copies("FARMARK")
 assert(farTotal == 0, "A row addressed to a player we cannot reach was fanned out ("
@@ -131,8 +131,8 @@ print("Addressed route: a row for a player we cannot reach is not put on our cha
 
 -- (3) Heard on the channel or in the group, addressed to a neighbour we could reach.
 heard("Chan Mate", "CHANNEL")
-net:Receive(wire("TV", "Alliance:1790017900:1:2:elwynn:LEAKMARK", "Chan Mate", "Alda Capturer"), "Alda Capturer", "CHANNEL")
-net:Receive(wire("VF", "1790017900:A:elwynn:LEAKMARK2", "Chan Mate", "Reqa Mate"), "Reqa Mate", "PARTY")
+net:Receive(wire("GE", "Alliance:1790017900:1:2:elwynn:LEAKMARK", "Chan Mate", "Alda Capturer"), "Alda Capturer", "CHANNEL")
+net:Receive(wire("MS", "1790017900:A:elwynn:LEAKMARK2", "Chan Mate", "Reqa Mate"), "Reqa Mate", "PARTY")
 advance(5)
 local _, leakTotal = copies("LEAKMARK")
 assert(leakTotal == 0, "A row addressed to somebody else, heard on a shared transport, was passed on: " .. leakTotal)
@@ -150,7 +150,7 @@ print("Addressed route: the next hop still delivers")
 
 -- (5) A broadcast keeps its fan-out (channel, group, the bridge).
 sent = {}
-assert(net:Send("TV", "Alliance:1790017900:1:2:elwynn:ALLMARK"))
+assert(net:Send("GE", "Alliance:1790017900:1:2:elwynn:ALLMARK"))
 advance(5)
 local all = copies("ALLMARK")
 assert(all.CHANNEL == 1 and all.BNET == 1 and all.PARTY == 1, "A broadcast lost a copy")
@@ -166,8 +166,8 @@ for i = 1, 200 do if net:Send("MS", "fill" .. i .. ":1") then accepted = accepte
 assert(accepted < 200, "Test setup: the queue never filled")
 local refusedBefore, rowsBefore, retriedBefore = net.stats.localRejected or 0, net.stats.localRowsRefused or 0,
     net.stats.localRetried or 0
-assert(not net:Send("VF", "1790017900:A:elwynn:REFUSED", "Chan Mate"), "Test setup: the row was admitted")
-assert(not net:Send("VF", "1790017900:A:elwynn:REFUSED", "Chan Mate"), "Test setup: the row was admitted")
+assert(not net:Send("MS", "1790017900:A:elwynn:REFUSED", "Chan Mate"), "Test setup: the row was admitted")
+assert(not net:Send("MS", "1790017900:A:elwynn:REFUSED", "Chan Mate"), "Test setup: the row was admitted")
 assert((net.stats.localRejected or 0) == refusedBefore + 2 and (net.stats.localRowsRefused or 0) == rowsBefore + 2,
     "The two refusals of an own row were not counted")
 assert((net.stats.localRetried or 0) == retriedBefore, "A refused row counted as offered again by itself")

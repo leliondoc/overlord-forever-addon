@@ -9,6 +9,8 @@ Overlord.L.ZONE_NAMES = {}
 setmetatable(Overlord.L, { __index = function(_, key) return tostring(key) end })
 Overlord.PlayerFaction = "Alliance"
 assert(loadfile("Fronts.lua"))()
+-- (Every point held at once, as no campaign allows: a map of fourteen such fronts is not built.)
+for _, id in ipairs({ "darkshore", "stonetalon", "barrens" }) do Overlord.Fronts.Registry[id] = nil end
 assert(loadfile("Zones.lua"))()
 local sync = Overlord.Sync
 OverlordDB.zones, OverlordDB.frontVictories, OverlordDB.frontTruceResetEpoch = {}, {}, {}
@@ -74,7 +76,7 @@ end
 local function state(id) local z = zoneOf(id); return (z.owner or "N") .. "@" .. tostring(z.capturedTime or 0) end
 local function snapshot()
     local pages, count = sync:BuildZoneAllSnapshotPages(zones, "G")
-    assert(count > 1 and pages[1]:match("^@G%-"), "not a complete global snapshot")
+    assert(count > 0 and pages[1]:match("^@G%-"), "not a complete global snapshot")
     return pages
 end
 local senders = 0

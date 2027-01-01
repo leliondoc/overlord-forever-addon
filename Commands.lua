@@ -448,6 +448,8 @@ local PERF_MODULES = {
     "Arena", "ZoneDefense", "MapWorldEmblems", "CornerWidget", "KillingBlows", "WarRoom", "PersonalFeats",
     -- 2.9.0: city leaders slain, all-time honorable kills and the catch-up they share.
     "CityBosses", "Lifetime", "SideBoards",
+    -- 3.0.0: the moving front and what the map draws of it.
+    "Campaign", "MapCampaign", "CampaignLog", "CampaignUI",
 }
 local PERF_SPIKE_MS = 50
 local perfState = nil
@@ -1144,6 +1146,9 @@ local function CommandHandler(msg)
     elseif cmd == "tools" or cmd == "outils" then
         if Overlord.ToolsUI then Overlord.ToolsUI:Toggle() end
 
+    elseif cmd == "campaign" or cmd == "campagne" then
+        if Overlord.CampaignUI then Overlord.CampaignUI:Toggle() end
+
     elseif cmd == "battles" or cmd == "battle" then
         if Overlord.BattleReportUI then Overlord.BattleReportUI:Toggle() end
 
@@ -1193,6 +1198,7 @@ local function CommandHandler(msg)
     elseif cmd == "map" or cmd == "carte" then
         -- /ov map : mode suivant (complet, compact, cercles seuls, masque) ;
         -- /ov map compact|full|circles|off : ce mode.
+        -- /ov map war : le mode campagne des deux continents (3.0.0).
         -- /ov map button : affiche ou masque le bouton du coin de la carte (2.3.2).
         local mm = Overlord.MapMarkers
         local sub = string.lower(args[2] or "")
@@ -1201,6 +1207,11 @@ local function CommandHandler(msg)
             mm:SetMapModeButtonShown(shown)
             Overlord:PrintNotification("[Overlord] " .. (shown and (L.MAP_BUTTON_SHOWN or "Map button shown.")
                 or (L.MAP_BUTTON_HIDDEN or "Map button hidden. To bring it back: the map's Filters menu, the options or /ov map button.")))
+        elseif (sub == "war" or sub == "guerre") and mm and mm.SetCampaignMapOn then
+            local on = not mm:IsCampaignMapOn()
+            mm:SetCampaignMapOn(on)
+            Overlord:PrintNotification(string.format("[Overlord] %s: %s", L.TOOLS_MAP or "Campaign mode on the map",
+                on and (L.TOOLS_ON or "On") or (L.TOOLS_OFF or "Off")))
         elseif mm and mm.SetWorldMapDisplayMode then
             local named = ({ full = "full", on = "full", complet = "full", compact = "compact",
                 circles = "circles", cercles = "circles",

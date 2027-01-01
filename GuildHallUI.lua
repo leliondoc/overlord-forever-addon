@@ -1,7 +1,9 @@
 -- GuildHallUI.lua: the guild window (2.9.2), opened by the panel's Guild button (/ov myguild).
--- Fortress tab: the guild on its faction's cloth with the officers' order, the next muster and who
--- comes, the month's calendar, the guild war, the week's challenge and who is online.
+-- Fortress tab, the home page: the guild on its faction's cloth with the officers' order; our kills by
+-- enemy guild (GuildKillsUI.lua), the guild war, the week's challenge and who is online; the next
+-- muster and who comes, the month's calendar and its musters.
 -- This week tab: the War Room's former My Guild (WarRoom.lua builds and paints it).
+-- Enemy guilds tab: the whole list of our kills by enemy guild, open without a guild too.
 --   * Frames made once, no OnUpdate, a 2 s ticker only while shown, closed in instances.
 --   * Officers (the guild's first two ranks) write through a small form; the notes travel in
 --     GuildHall.lua.
@@ -10,11 +12,10 @@ local UI = Overlord.GuildHallUI or {}
 Overlord.GuildHallUI = UI
 
 UI.REFRESH_SEC = 2
-UI.ONLINE_FACES = 16
--- Past 16 Overlord users online, the card counts them by class instead (a fixed set of frames).
+UI.ONLINE_NAMES = 16
+-- Past 16 Overlord users online, the row counts them by class instead (a fixed set of frames).
 UI.CLASS_ORDER = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
 UI.CLASS_TIP_MAX = 30
-UI.GOING_FACES = 6
 
 local function T(key)
     local L = Overlord.L
@@ -28,17 +29,21 @@ local PANE_W = FRAME_W - 2 * PAD
 local TAB_W, TAB_H = 164, 26
 local HEADER_H = 44 + 28 + 8 + TAB_H + 8
 
-local CIRCLE_MASK = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMaskSmall"
-local WHITE8 = "Interface\\Buttons\\WHITE8x8"
-local PARCHMENT = { 0.93, 0.89, 0.80 }
-local DARK = { 0.10, 0.08, 0.06 }
+local NIGHT = { 0.045, 0.040, 0.036 }
+local FAINT = { 0.45, 0.43, 0.40 }
 local RED = { 0.86, 0.20, 0.16 }
 
-local GAP = 10
-local HERO_H, MID_H, LOW_H = 150, 256, 144
-local NEXT_W = 600
-local CAL_COL, CAL_ROW = 53, 24
-local LOW_W = math.floor((PANE_W - 2 * GAP) / 3)
+-- The home page: a banner, then two columns that end together at the foot of the window.
+-- TITLE_H, BAND_H: the title and the column heads of every table (WarRoom.lua, LeaderboardUI.lua).
+local TITLE_H, BAND_H = 32, 24
+local HEAD_H, GUT = 96, 12
+local TOP_Y = -(HEAD_H + 8)
+local NAME_W, ORDER_X = 330, 480
+local LEFT_W = 440
+local RIGHT_X, RIGHT_W = LEFT_W + GUT, PANE_W - LEFT_W - GUT
+local ENEMY_H, DEED_H = 250, 59
+local CARD_H = 176
+local CAL_COL, CAL_ROW, CAL_W = 36, 32, 7 * 36 + 8
 
 local function Kit() return Overlord.WarRoom and Overlord.WarRoom.Kit end
 local function GH() return Overlord.GuildHall end
@@ -107,379 +112,369 @@ local function Solid(parent, c, a, layer, sub)
     return t
 end
 
--- A small heading on the quest tracker's header art (Objective-Header), greyed then tinted to its colour.
--- (The art is 297 x 86: its band sits in rows 12 to 38, a soft shadow fades below.)
-local HEADER_ATLAS = "Objective-Header"
--- band = the band only, without the art's soft shadow under it (on the banner's cloth it showed
--- as a dark stain).
-local function Pill(parent, text, c, w, band)
-    local p = CreateFrame("Frame", nil, parent)
-    local aw = math.max(w + 40, 200)
-    local ah = math.floor(aw * 86 / 297 + 0.5)
-    p:SetSize(aw, 22)
-    local art = p:CreateTexture(nil, "BACKGROUND")
-    local info = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(HEADER_ATLAS)
-    if info and band and info.file and info.topTexCoord and info.bottomTexCoord then
-        art:SetTexture(info.file)
-        local top, bottom = info.topTexCoord, info.bottomTexCoord
-        art:SetTexCoord(info.leftTexCoord, info.rightTexCoord, top, top + (bottom - top) * 40 / 86)
-        if art.SetDesaturated then art:SetDesaturated(true) end
-        art:SetVertexColor(math.min(1, c[1] * 1.25), math.min(1, c[2] * 1.25), math.min(1, c[3] * 1.25), 1)
-        art:SetSize(aw, math.floor(ah * 40 / 86 + 0.5))
-        art:SetPoint("TOPLEFT", p, "TOPLEFT", -6, math.floor(ah * 25 / 86 - 11 + 0.5))
-    elseif info then
-        art:SetAtlas(HEADER_ATLAS)
-        if art.SetDesaturated then art:SetDesaturated(true) end
-        art:SetVertexColor(math.min(1, c[1] * 1.25), math.min(1, c[2] * 1.25), math.min(1, c[3] * 1.25), 1)
-        art:SetSize(aw, ah)
-        art:SetPoint("TOPLEFT", p, "TOPLEFT", -6, math.floor(ah * 25 / 86 - 11 + 0.5))
-    else
-        art:SetColorTexture(c[1], c[2], c[3], 0.16)
-        art:SetAllPoints()
+-- A button of the window. SetLabel: its text, hidden without one.
+local function Btn(parent, w, h, text, onClick)
+    local b = Kit().MakeTabBtn(parent, w, h, text or "", nil, onClick)
+    function b:SetLabel(label)
+        self.label:SetText(label or "")
+        self:SetShown(label ~= nil)
     end
-    p.art = art
-    p.text = Text(p, 11, false, c, "LEFT")
-    p.text:SetPoint("LEFT", p, "LEFT", 10, 0)
-    p.text:SetText(text)
-    return p
+    return b
 end
 
-local function Circle(parent, tex)
-    local mask = parent:CreateMaskTexture()
-    mask:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    mask:SetAllPoints(tex)
-    tex:AddMaskTexture(mask)
+-- The whole width of a text, even where its line cuts it.
+local function Wide(fs)
+    return fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth() or 0
 end
 
-local function ShowNameTip(owner)
-    if not (GameTooltip and owner.member) then return end
-    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
-    local m = owner.member
-    local c = m.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
-    GameTooltip:AddLine(m.name, c and c.r or 1, c and c.g or 1, c and c.b or 1)
-    if m.rank then GameTooltip:AddLine(m.rank, 0.62, 0.62, 0.62) end
-    GameTooltip:Show()
+-- The largest size a line fits in: a long guild name grows smaller, it is never cut short.
+local function SetFitted(fs, text, size, least, fancy)
+    fs:SetText(text)
+    while size > least do
+        SetFont(fs, size, fancy)
+        if Wide(fs) <= fs:GetWidth() then return end
+        size = size - 1
+    end
+    SetFont(fs, least, fancy)
 end
 
--- A member's face: the class icon in a ring of the class colour.
-local function Portrait(parent, size)
-    local f = CreateFrame("Frame", nil, parent)
-    f:SetSize(size, size)
-    f.ring = f:CreateTexture(nil, "ARTWORK", nil, 1)
-    f.ring:SetAllPoints()
-    f.ring:SetTexture(WHITE8)
-    Circle(f, f.ring)
-    f.face = f:CreateTexture(nil, "ARTWORK", nil, 2)
-    f.face:SetPoint("CENTER")
-    f.face:SetSize(size - 4, size - 4)
-    Circle(f, f.face)
-    f:EnableMouse(true)
-    f:SetScript("OnEnter", ShowNameTip)
-    f:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+UI.SetFitted = SetFitted
+
+local function ClassHex(class)
+    local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    return Kit().Hex(c and { c.r, c.g, c.b } or Kit().WHITE)
+end
+
+-- Names in their class colours after a first text, as many as the line holds, then how many are left.
+local function SetNames(fs, first, members, room)
+    local text = first
+    for i, m in ipairs(members) do
+        local longer = text .. (i > 1 and ", " or "") .. ClassHex(m.class) .. m.name .. "|r"
+        local more = #members - i
+        fs:SetText(longer .. (more > 0 and "  +" .. more or ""))
+        if i > 1 and Wide(fs) > room then
+            fs:SetText(text .. "  +" .. (more + 1))
+            return
+        end
+        text = longer
+    end
+    fs:SetText(text)
+end
+
+local function HideTip() if GameTooltip then GameTooltip:Hide() end end
+
+local function Title(anchor, text)
+    return Overlord.LeaderboardUI.AddTableTitle(anchor, text, Overlord.LeaderboardUI.Kit.Palette())
+end
+
+-- The ground of a table without its rows, as light as the tables around it.
+local function Ground(pane, x, y, w, h, header)
+    local LK = Overlord.LeaderboardUI.Kit
+    local P = LK.Palette()
+    local c = header and P.header or P.panel
+    local f = LK.SubPanel(pane, w, h, P, { header = header })
+    f:SetPoint("TOPLEFT", pane, "TOPLEFT", x, y)
+    f:SetBackdropColor(c[1], c[2], c[3], Kit().AIR)
     return f
 end
 
-local function PaintPortrait(f, m)
-    f.member = m
-    local c = m.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
-    f.ring:SetVertexColor(c and c.r or 0.6, c and c.g or 0.6, c and c.b or 0.6, 1)
-    if m.class and Overlord.UI and Overlord.UI.SetClassIcon then
-        f.face:SetVertexColor(1, 1, 1, 1)
-        Overlord.UI.SetClassIcon(f.face, m.class)
-        -- (GetTexCoord gives the four corners: ULx, ULy, LLx, LLy, URx, URy, LRx, LRy.)
-        local ulx, uly, _, lly, urx = f.face:GetTexCoord()
-        local l, r, t, b = ulx, urx, uly, lly
-        if l and r and t and b then
-            local dx, dy = (r - l) * 0.07, (b - t) * 0.07
-            f.face:SetTexCoord(l + dx, r - dx, t + dy, b - dy)
-        end
-    else
-        f.face:SetTexture(WHITE8)
-        f.face:SetVertexColor(0.2, 0.2, 0.2, 1)
-    end
+-- The thin border of the muster shown and of the officers' form.
+local function GoldEdge(card)
+    local edge = CreateFrame("Frame", nil, card, "BackdropTemplate")
+    -- (The line of this border runs three pixels inside its frame.)
+    edge:SetPoint("TOPLEFT", -3, 3)
+    edge:SetPoint("BOTTOMRIGHT", 3, -3)
+    edge:SetBackdrop({ edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12 })
+    edge:SetBackdropBorderColor(0.62, 0.48, 0.22, 1)
 end
 
-local function Card(parent, w, h)
-    local K = Overlord.LeaderboardUI.Kit
-    return K.SubPanel(parent, w, h, K.Palette())
-end
-
--- A line of text that is a button (officers' actions: "New order", "Clear"...).
-local function Link(parent, size, onClick, justify)
-    local K = Kit()
-    local b = CreateFrame("Button", nil, parent)
-    b:SetSize(120, size + 6)
-    b.text = Text(b, size, false, K.GOLD, justify or "LEFT")
-    b.text:SetPoint(justify == "RIGHT" and "RIGHT" or "LEFT", b, justify == "RIGHT" and "RIGHT" or "LEFT", 0, 0)
-    b:SetScript("OnClick", function(self) if self:IsShown() then onClick(self) end end)
-    b:SetScript("OnEnter", function(self) self.text:SetTextColor(1, 1, 1) end)
-    b:SetScript("OnLeave", function(self) self.text:SetTextColor(K.GOLD[1], K.GOLD[2], K.GOLD[3]) end)
-    function b:SetLabel(text)
-        self.text:SetText(text or "")
-        self:SetShown(text ~= nil and text ~= "")
-        local w = self.text.GetStringWidth and self.text:GetStringWidth() or 0
-        self:SetWidth(math.max(20, math.ceil(w) + 4))
+-- One colour that runs out: from a full side to a clear one.
+local function Fade(tex, way, c, a, b)
+    if CreateColor and tex.SetGradient then
+        tex:SetColorTexture(1, 1, 1, 1)
+        if pcall(tex.SetGradient, tex, way, CreateColor(c[1], c[2], c[3], a), CreateColor(c[1], c[2], c[3], b)) then return end
     end
-    return b
+    tex:SetColorTexture(c[1], c[2], c[3], 0.55)
 end
 
 -- ---------------------------------------------------------------------------
 -- The Fortress tab
 -- ---------------------------------------------------------------------------
 
-local function BuildHero(pane)
+-- The banner: on the left who we are, on the right the officers' order.
+local function BuildBanner(pane)
     local K = Kit()
-    local hero = Card(pane, PANE_W, HERO_H)
-    hero:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, 0)
-    local cloth = K.ResolveClothFile()
-    local left = 22
-    if cloth then
-        local embW = math.floor(K.CLOTH_EMB_PX * ((HERO_H - 6) / K.CLOTH_H_PX) + 0.5)
-        local emb = hero:CreateTexture(nil, "BORDER", nil, 1)
-        emb:SetPoint("TOPLEFT", 3, -3)
-        emb:SetPoint("BOTTOMLEFT", 3, 3)
-        emb:SetWidth(embW)
-        emb:SetTexture(cloth)
-        -- (The plain cloth at the emblem's own scale, in pieces turned back to back: one piece
-        -- stretched across the banner smeared its weave into streaks.)
-        local segW = math.floor(embW * 135 / 90 + 0.5)
-        local plainW = PANE_W - 6 - embW
-        hero.plains = {}
-        local x = 0
-        while x < plainW do
-            local w = math.min(segW, plainW - x)
-            local seg = hero:CreateTexture(nil, "BORDER", nil, 1)
-            seg:SetPoint("TOPLEFT", emb, "TOPRIGHT", x, 0)
-            seg:SetPoint("BOTTOMLEFT", emb, "BOTTOMRIGHT", x, 0)
-            seg:SetWidth(w)
-            seg:SetTexture(cloth)
-            seg.frac = w / segW
-            hero.plains[#hero.plains + 1] = seg
-            x = x + w
-        end
-        hero.emb = emb
-        left = embW + 18
-    end
-    hero.name = Text(hero, 32, true, K.WHITE)
-    hero.name:SetPoint("TOPLEFT", hero, "TOPLEFT", left, -18)
-    hero.name:SetWidth(PANE_W - left - 220)
-    hero.stats = Text(hero, 13, false, K.SOFT)
-    hero.stats:SetPoint("TOPLEFT", hero, "TOPLEFT", left, -56)
-    hero.quote = Text(hero, 16, false, K.WHITE)
-    hero.quote:SetPoint("TOPLEFT", hero, "TOPLEFT", left, -86)
-    hero.quote:SetWidth(PANE_W - left - 220)
-    hero.by = Text(hero, 12, false, K.MUTED)
-    hero.by:SetPoint("TOPLEFT", hero, "TOPLEFT", left, -114)
-    hero.newOrder = Link(hero, 12, function() UI:OpenEditor("order") end)
-    hero.newOrder:SetPoint("LEFT", hero.by, "RIGHT", 14, 0)
-    hero.clearOrder = Link(hero, 12, function() GH():SetOrder("", 1) end)
-    -- (Next to the text itself: the button is only as wide as its text once painted.)
-    hero.clearOrder:SetPoint("LEFT", hero.newOrder.text, "RIGHT", 14, 0)
-    hero.rankPill = Pill(hero, "", K.GOLD, 120, true)
-    hero.rankPill:SetPoint("TOPRIGHT", hero, "TOPRIGHT", -18, -16)
-    hero.place = Text(hero, 54, true, K.GOLD, "RIGHT")
-    hero.place:SetPoint("TOPRIGHT", hero, "TOPRIGHT", -22, -40)
-    hero.placeLine = Text(hero, 11, false, K.SOFT, "RIGHT")
-    hero.placeLine:SetPoint("TOPRIGHT", hero, "TOPRIGHT", -20, -106)
-    hero.placeSub = Text(hero, 11, false, K.MUTED, "RIGHT")
-    hero.placeSub:SetPoint("TOPRIGHT", hero, "TOPRIGHT", -20, -124)
-    pane.hero = hero
-end
-
-local function BuildNext(pane)
-    local K = Kit()
-    local card = Card(pane, NEXT_W, MID_H)
-    card:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -(HERO_H + GAP))
-    card.pill = Pill(card, T("GH_NEXT_PILL"), K.ORANGE, 210)
-    card.pill:SetPoint("TOPLEFT", card, "TOPLEFT", 18, -18)
-    card.inLabel = Text(card, 12, false, K.MUTED, "RIGHT")
-    card.inLabel:SetPoint("TOPRIGHT", card, "TOPRIGHT", -138, -26)
-    card.count = Text(card, 24, false, K.GOLD, "RIGHT")
-    card.count:SetPoint("TOPRIGHT", card, "TOPRIGHT", -20, -18)
-    card.title = Text(card, 30, true, K.WHITE)
-    card.title:SetPoint("TOPLEFT", card, "TOPLEFT", 18, -58)
-    card.title:SetWidth(NEXT_W - 36)
-    card.line = Text(card, 14, false, K.SOFT)
-    card.line:SetPoint("TOPLEFT", card, "TOPLEFT", 18, -102)
-    card.line:SetWidth(NEXT_W - 36)
-    card.note = Text(card, 13, false, K.MUTED)
-    card.note:SetPoint("TOPLEFT", card, "TOPLEFT", 18, -128)
-    card.note:SetWidth(NEXT_W - 36)
-    card.going = K.MakeTabBtn(card, 150, 36, T("GH_GOING_BTN"), nil, function() UI:ToggleGoing() end)
-    card.going:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 18, 22)
-    card.faces = {}
-    for i = 1, UI.GOING_FACES do
-        local p = Portrait(card, 38)
-        p:SetPoint("LEFT", card.going, "RIGHT", 20 + (i - 1) * 44, 0)
-        if p.SetFrameLevel then p:SetFrameLevel(card:GetFrameLevel() + i) end
-        card.faces[i] = p
-    end
-    card.goingText = Text(card, 14, false, K.WHITE)
-    -- The whole list of who comes, on hover.
-    card.goingHover = CreateFrame("Frame", nil, card)
-    card.goingHover:SetSize(120, 24)
-    card.goingHover:EnableMouse(true)
-    card.goingHover:SetScript("OnEnter", function(self) UI:ShowGoingTip(self) end)
-    card.goingHover:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    card.edit = Link(card, 12, function() UI:OpenEditor("event", UI._shownEvent) end, "RIGHT")
-    card.edit:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -18, 8)
-    card.delete = Link(card, 12, function()
-        if UI._shownEvent then GH():DeleteEvent(UI._shownEvent) end
-    end, "RIGHT")
-    card.delete:SetPoint("RIGHT", card.edit.text, "LEFT", -14, 0)
-    pane.nextCard = card
-end
-
-local function BuildCalendar(pane)
-    local K = Kit()
-    local w = PANE_W - NEXT_W - GAP
-    local card = Card(pane, w, MID_H)
-    card:SetPoint("TOPLEFT", pane, "TOPLEFT", NEXT_W + GAP, -(HERO_H + GAP))
-    -- The day's tile: the month on a red band over the day.
-    local tile = CreateFrame("Frame", nil, card)
-    tile:SetSize(46, 50)
-    tile:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -14)
-    local body = Solid(tile, PARCHMENT, 1, "ARTWORK")
-    body:SetAllPoints()
-    local band = Solid(tile, RED, 1, "ARTWORK", 1)
-    band:SetPoint("TOPLEFT")
-    band:SetPoint("TOPRIGHT")
-    band:SetHeight(15)
-    card.tileMonth = Text(tile, 9, false, K.WHITE, "CENTER")
-    card.tileMonth:SetPoint("CENTER", band, "CENTER", 0, 0)
-    card.tileDay = Text(tile, 22, false, DARK, "CENTER")
-    card.tileDay:SetShadowOffset(0, 0)
-    card.tileDay:SetPoint("CENTER", tile, "CENTER", 0, -7)
-    card.head = Text(card, 22, true, K.WHITE)
-    card.head:SetPoint("TOPLEFT", card, "TOPLEFT", 74, -16)
-    card.sub = Text(card, 12, false, K.MUTED)
-    card.sub:SetPoint("TOPLEFT", card, "TOPLEFT", 74, -44)
-    card.newBtn = K.MakeTabBtn(card, 92, 22, "+ " .. T("GH_NEW_EVENT"), nil, function()
-        UI:OpenEditor("event", nil, UI._selectedDay)
-    end)
-    card.newBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -16)
-    card.prev = Link(card, 16, function() UI:ShiftMonth(-1) end, "RIGHT")
-    card.prev:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14 - 92 - 34, -16)
-    card.prev:SetLabel("<")
-    card.next = Link(card, 16, function() UI:ShiftMonth(1) end, "RIGHT")
-    card.next:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14 - 92 - 12, -16)
-    card.next:SetLabel(">")
-    local x0 = math.floor((w - 7 * CAL_COL) / 2)
-    local names = Split(T("GH_WEEKDAYS"))
-    for i = 1, 7 do
-        local fs = Text(card, 10, false, i >= 6 and RED or K.MUTED, "CENTER")
-        fs:SetPoint("TOPLEFT", card, "TOPLEFT", x0 + (i - 1) * CAL_COL, -76)
-        fs:SetSize(CAL_COL, 14)
-        fs:SetText(names[i])
-    end
-    card.cells = {}
-    for i = 1, 42 do
-        local col, line = (i - 1) % 7, math.floor((i - 1) / 7)
-        local cell = CreateFrame("Button", nil, card)
-        cell:SetSize(CAL_COL, CAL_ROW)
-        cell:SetPoint("TOPLEFT", card, "TOPLEFT", x0 + col * CAL_COL, -94 - line * CAL_ROW)
-        cell.sel = Solid(cell, K.GOLD, 0.25)
-        cell.sel:SetPoint("CENTER")
-        cell.sel:SetSize(34, 24)
-        cell.today = Solid(cell, K.GOLD, 1, "BACKGROUND", 1)
-        cell.today:SetPoint("CENTER")
-        cell.today:SetSize(30, 22)
-        cell.day = Text(cell, 13, false, K.WHITE, "CENTER")
-        cell.day:SetPoint("CENTER", cell, "CENTER", 0, 1)
-        cell.dot = cell:CreateTexture(nil, "OVERLAY")
-        cell.dot:SetSize(5, 5)
-        cell.dot:SetPoint("BOTTOM", cell, "BOTTOM", 0, 0)
-        cell.dot:SetTexture(WHITE8)
-        cell.dot:SetVertexColor(K.ORANGE[1], K.ORANGE[2], K.ORANGE[3], 1)
-        Circle(cell, cell.dot)
-        cell:SetScript("OnClick", function(self) UI:ClickDay(self.date) end)
-        cell:SetScript("OnEnter", function(self) UI:ShowDayTip(self) end)
-        cell:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-        card.cells[i] = cell
-    end
-    pane.calCard = card
-end
-
-local function LowCard(pane, i, pill, color, pillW)
-    local card = Card(pane, LOW_W, LOW_H)
-    card:SetPoint("TOPLEFT", pane, "TOPLEFT", (i - 1) * (LOW_W + GAP), -(HERO_H + MID_H + 2 * GAP))
-    Pill(card, pill, color, pillW):SetPoint("TOPLEFT", card, "TOPLEFT", 16, -16)
-    return card
-end
-
-local function BuildLow(pane)
-    local K = Kit()
-    local war = LowCard(pane, 1, T("GH_WAR_PILL"), RED, 150)
-    war.action = Link(war, 12, function() UI:WarAction() end, "RIGHT")
-    war.action:SetPoint("TOPRIGHT", war, "TOPRIGHT", -16, -16)
-    war.logo = war:CreateTexture(nil, "ARTWORK")
-    war.logo:SetSize(42, 42)
-    war.logo:SetPoint("TOPLEFT", war, "TOPLEFT", 14, -48)
-    war.enemy = Text(war, 20, true, K.HORDE)
-    war.enemy:SetPoint("TOPLEFT", war, "TOPLEFT", 62, -52)
-    war.enemy:SetWidth(LOW_W - 80)
-    war.since = Text(war, 11, false, K.MUTED)
-    war.since:SetPoint("TOPLEFT", war, "TOPLEFT", 62, -76)
-    war.since:SetWidth(LOW_W - 80)
-    war.score = Text(war, 30, true, K.WHITE)
-    war.score:SetPoint("BOTTOMLEFT", war, "BOTTOMLEFT", 16, 14)
-    war.scoreLabel = Text(war, 12, false, K.SOFT)
-    war.scoreLabel:SetPoint("BOTTOMLEFT", war.score, "BOTTOMRIGHT", 8, 4)
-    war.sites = Text(war, 11, false, K.MUTED, "RIGHT")
-    -- (A row above the score: a long score label never runs into it.)
-    war.sites:SetPoint("BOTTOMRIGHT", war, "BOTTOMRIGHT", -16, 52)
-    war.tipZone = CreateFrame("Frame", nil, war)
-    war.tipZone:SetPoint("TOPLEFT", war, "TOPLEFT", 0, -40)
-    war.tipZone:SetPoint("BOTTOMRIGHT", war, "BOTTOMRIGHT", 0, 0)
-    war.tipZone:EnableMouse(true)
-    war.tipZone:SetScript("OnEnter", function(self)
-        if not GameTooltip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine(T("GH_WAR_PILL"), 1, 0.82, 0)
-        GameTooltip:AddLine(T("GH_WAR_TIP"), 1, 1, 1, true)
+    K.BuildHead(pane, PANE_W, HEAD_H)
+    local head = pane.head
+    pane.titleFS:SetWidth(NAME_W)
+    for _, fs in ipairs(pane.lines) do fs:SetWidth(NAME_W) end
+    local o = CreateFrame("Frame", nil, head)
+    o:SetPoint("TOPLEFT", head, "TOPLEFT", ORDER_X, 0)
+    o:SetPoint("BOTTOMRIGHT", head, "BOTTOMRIGHT", -14, 0)
+    o.label = Text(o, 11, false, K.GOLD)
+    o.label:SetPoint("TOPLEFT", o, "TOPLEFT", 0, -13)
+    o.label:SetText(T("GH_ED_ORDER"))
+    o.quote = Text(o, 14, false, K.WHITE)
+    o.quote:SetPoint("TOPLEFT", o, "TOPLEFT", 0, -32)
+    o.quote:SetSize(PANE_W - ORDER_X - 14, 36)
+    o.quote:SetWordWrap(true)
+    o.quote:SetJustifyV("MIDDLE")
+    if o.quote.SetMaxLines then o.quote:SetMaxLines(2) end
+    o.by = Text(o, 11, false, K.SOFT)
+    o.by:SetPoint("TOPLEFT", o, "TOPLEFT", 0, -73)
+    o.by:SetWidth(PANE_W - ORDER_X - 14)
+    o.write = Btn(o, 116, 22, "", function() UI:OpenEditor("order") end)
+    o.write:SetPoint("TOPRIGHT", o, "TOPRIGHT", 2, -7)
+    o.clear = Btn(o, 96, 22, "", function() GH():SetOrder("", 1) end)
+    o.clear:SetPoint("RIGHT", o.write, "LEFT", -6, 0)
+    -- The whole order, on hover.
+    o:EnableMouse(true)
+    o:SetScript("OnEnter", function(self)
+        if not (GameTooltip and self.text) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine(T("GH_ED_ORDER"), 1, 0.82, 0)
+        GameTooltip:AddLine(self.text, 1, 1, 1, true)
         GameTooltip:Show()
     end)
-    war.tipZone:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    pane.warCard = war
+    o:SetScript("OnLeave", HideTip)
+    pane.orders = o
+end
 
-    local ch = LowCard(pane, 2, T("GH_CHALLENGE_PILL"), K.GOLD, 170)
-    ch.action = Link(ch, 12, function() UI:OpenEditor("challenge") end, "RIGHT")
-    ch.action:SetPoint("TOPRIGHT", ch, "TOPRIGHT", -16, -16)
-    ch.goal = Text(ch, 20, true, K.WHITE)
-    ch.goal:SetPoint("TOPLEFT", ch, "TOPLEFT", 16, -48)
-    ch.goal:SetWidth(LOW_W - 32)
-    ch.done = Text(ch, 13, false, K.SOFT)
-    ch.done:SetPoint("TOPLEFT", ch, "TOPLEFT", 16, -74)
-    ch.track = Solid(ch, { 0, 0, 0 }, 0.6, "ARTWORK")
-    ch.track:SetPoint("BOTTOMLEFT", ch, "BOTTOMLEFT", 16, 22)
-    ch.track:SetSize(LOW_W - 32, 12)
-    ch.fill = Solid(ch, K.ALLY, 0.95, "ARTWORK", 1)
-    ch.fill:SetPoint("LEFT", ch.track, "LEFT", 0, 0)
-    ch.fill:SetHeight(12)
-    ch.trackW = LOW_W - 32
-    ch.pct = Text(ch, 13, false, K.WHITE, "RIGHT")
-    ch.pct:SetPoint("BOTTOMRIGHT", ch, "BOTTOMRIGHT", -16, 38)
-    ch.left = Text(ch, 11, false, K.MUTED)
-    ch.left:SetPoint("BOTTOMLEFT", ch, "BOTTOMLEFT", 16, 38)
-    pane.challengeCard = ch
+-- The muster shown: the next one, or the one picked in the calendar or its list, before the painted
+-- country it is about.
+local function BuildMuster(pane)
+    local K = Kit()
+    local w, h = RIGHT_W, CARD_H
+    local card = CreateFrame("Frame", nil, pane)
+    card:SetSize(w, h)
+    card:SetPoint("TOPLEFT", pane, "TOPLEFT", RIGHT_X, TOP_Y - TITLE_H)
+    card.title = Title(card, T("GH_NEXT_PILL"))
+    local ground = Solid(card, NIGHT, 1)
+    ground:SetAllPoints()
+    card.art = card:CreateTexture(nil, "BORDER")
+    card.art:SetPoint("TOPRIGHT", -1, -1)
+    card.art:SetSize(2 * (h - 2), h - 2)
+    local side = card:CreateTexture(nil, "BORDER", nil, 1)
+    side:SetPoint("TOPLEFT", card.art, "TOPLEFT")
+    side:SetSize(math.floor(1.5 * h), h - 2)
+    Fade(side, "HORIZONTAL", NIGHT, 1, 0)
+    local foot = card:CreateTexture(nil, "BORDER", nil, 2)
+    foot:SetPoint("BOTTOMLEFT", 1, 1)
+    foot:SetPoint("BOTTOMRIGHT", -1, 1)
+    foot:SetHeight(92)
+    Fade(foot, "VERTICAL", NIGHT, 0.96, 0)
+    GoldEdge(card)
 
-    local on = LowCard(pane, 3, T("GH_ONLINE_PILL"), K.GREEN, 170)
-    on.action = Text(on, 12, false, K.MUTED, "RIGHT")
-    on.action:SetPoint("TOPRIGHT", on, "TOPRIGHT", -16, -20)
-    on.faces = {}
-    for i = 1, UI.ONLINE_FACES do
-        local p = Portrait(on, 30)
-        p:SetPoint("TOPLEFT", on, "TOPLEFT", 16 + ((i - 1) % 8) * 38, -52 - math.floor((i - 1) / 8) * 40)
-        on.faces[i] = p
+    local function line(size, y, color, width, fancy)
+        local fs = Text(card, size, fancy, color)
+        fs:SetPoint("TOPLEFT", card, "TOPLEFT", 16, y)
+        fs:SetWidth(width)
+        return fs
     end
-    -- More than the faces hold: one class icon each, how many, the first names on hover.
+    card.when = line(13, -13, K.ORANGE, w - 32)
+    card.name = line(24, -33, K.WHITE, w - 120, true)
+    card.line = line(12, -65, K.SOFT, w - 120)
+    card.note = line(12, -84, K.MUTED, w - 150)
+    card.note:SetHeight(30)
+    card.note:SetJustifyV("TOP")
+    card.note:SetWordWrap(true)
+    if card.note.SetMaxLines then card.note:SetMaxLines(2) end
+    card.who = line(12, -119, K.WHITE, w - 32)
+    -- The whole list of who comes, on hover.
+    card.whoZone = CreateFrame("Frame", nil, card)
+    card.whoZone:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -115)
+    card.whoZone:SetSize(w - 24, 20)
+    card.whoZone:EnableMouse(true)
+    card.whoZone:SetScript("OnEnter", function(self) UI:ShowGoingTip(self) end)
+    card.whoZone:SetScript("OnLeave", HideTip)
+
+    card.going = Btn(card, 150, 26, T("GH_GOING_BTN"), function() UI:ToggleGoing() end)
+    card.going:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 13, 12)
+    card.add = Btn(card, 92, 26, "", function() UI:OpenEditor("event", nil, UI._selectedDay) end)
+    card.add:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -13, 12)
+    card.edit = Btn(card, 92, 26, "", function() UI:OpenEditor("event", UI._shownEvent) end)
+    card.edit:SetPoint("RIGHT", card.add, "LEFT", -6, 0)
+    card.delete = Btn(card, 92, 26, "", function()
+        if UI._shownEvent then GH():DeleteEvent(UI._shownEvent) end
+    end)
+    card.delete:SetPoint("RIGHT", card.edit, "LEFT", -6, 0)
+    pane.muster = card
+end
+
+-- A month's arrow, at an end of its title.
+local function Arrow(strip, side, step)
+    local b = Btn(strip, 24, 22, "", function() UI:ShiftMonth(step) end)
+    b:SetPoint(side, strip, side, 0, 0)
+    local art = b:CreateTexture(nil, "ARTWORK")
+    art:SetSize(14, 14)
+    art:SetPoint("CENTER", b, "CENTER", 0, 0)
+    art:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+    if step < 0 then art:SetTexCoord(1, 0, 0, 1) else art:SetTexCoord(0, 1, 0, 1) end
+    return b
+end
+
+-- The month: a day with a muster carries the side's small banner.
+local function BuildCalendar(pane)
+    local K = Kit()
+    local y = TOP_Y - TITLE_H - CARD_H - 4 - TITLE_H
+    local band = Ground(pane, RIGHT_X, y, CAL_W, BAND_H, true)
+    local cal = Ground(pane, RIGHT_X, y - BAND_H - 4, CAL_W, 6 * CAL_ROW + 8)
+    cal.title = Title(band, "")
+    cal.prev, cal.next = Arrow(cal.title, "LEFT", -1), Arrow(cal.title, "RIGHT", 1)
+    local names = Split(T("GH_WEEKDAYS"))
+    for i = 1, 7 do
+        local fs = Text(band, 10, false, K.GOLD, "CENTER")
+        fs:SetPoint("LEFT", band, "LEFT", 4 + (i - 1) * CAL_COL, 0)
+        fs:SetWidth(CAL_COL)
+        fs:SetText(names[i])
+    end
+    local flag = "Warfronts-FieldMapIcons-" .. (Overlord.PlayerFaction == "Horde" and "Horde" or "Alliance") .. "-Banner"
+    local painted = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(flag)
+    cal.cells = {}
+    for i = 1, 42 do
+        local col, line = (i - 1) % 7, math.floor((i - 1) / 7)
+        local cell = CreateFrame("Button", nil, cal)
+        cell:SetSize(CAL_COL - 2, CAL_ROW - 2)
+        cell:SetPoint("TOPLEFT", cal, "TOPLEFT", 5 + col * CAL_COL, -5 - line * CAL_ROW)
+        -- Today: lit, in a thin frame.
+        cell.edge = Solid(cell, K.GOLD, 0.9)
+        cell.edge:SetAllPoints()
+        cell.ground = Solid(cell, NIGHT, 1, "BACKGROUND", 1)
+        cell.ground:SetPoint("TOPLEFT", 1, -1)
+        cell.ground:SetPoint("BOTTOMRIGHT", -1, 1)
+        cell.fill = Solid(cell, K.GOLD, 0.2, "BACKGROUND", 2)
+        cell.fill:SetAllPoints(cell.ground)
+        cell.flag = cell:CreateTexture(nil, "ARTWORK")
+        cell.flag:SetSize(18, 17)
+        cell.flag:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -1, 1)
+        if painted then cell.flag:SetAtlas(flag) else cell.flag:SetTexture("Interface\\Icons\\INV_BannerPVP_02") end
+        cell.day = Text(cell, 12, false, K.WHITE)
+        cell.day:SetPoint("TOPLEFT", cell, "TOPLEFT", 4, -3)
+        K.Hover(cell)
+        cell:SetScript("OnClick", function(self) UI:ClickDay(self.date) end)
+        cell:SetScript("OnEnter", function(self) UI:ShowDayTip(self) end)
+        cell:SetScript("OnLeave", HideTip)
+        cal.cells[i] = cell
+    end
+    pane.cal = cal
+end
+
+local function FillEvent(row, item)
+    local K, e = Kit(), item.e
+    SetFitted(row.cells[1], e.title, 12, 10)
+    K.SetCell(row.cells[2], item.going, item.going > 0 and K.WHITE or K.MUTED)
+    SetFitted(row.where, K.Hex(K.ORANGE) .. When(e.start) .. "|r" .. ((e.place or "") ~= "" and "  " .. e.place or ""), 11, 9)
+    row.check.mark:SetShown(item.mine)
+    Overlord.LeaderboardUI.Kit.Glow(row, 0, item.id == UI._shownEvent)
+end
+
+-- The month's musters, beside it: a click shows one above, its box signs up.
+local function BuildEvents(pane)
+    local K = Kit()
+    local x = RIGHT_X + CAL_W + GUT
+    local w = PANE_W - x
+    local list = K.Table.New(pane, {
+        x = x, y = TOP_Y - TITLE_H - CARD_H - 4, w = w, rows = 5, rowH = 38, h = 6 * CAL_ROW + 8, air = K.AIR,
+        title = T("GH_ED_EVENT"), empty = T("GH_NONE_MONTH"), fill = FillEvent,
+        columns = { { x = 10, w = w - 82, text = T("GH_ED_EVENT"), font = "GameFontHighlight" },
+            { x = w - 100, w = 88, text = T("GH_COL_GOING"), justify = "RIGHT" } },
+        click = function(item) UI:PickEvent(item) end,
+        tip = function(owner, item) UI:ShowEventTip(owner, item) end,
+    })
+    for _, row in ipairs(list.rows) do
+        row.cells[1]:ClearAllPoints()
+        row.cells[1]:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -3)
+        row.cells[1]:SetSize(w - 82, 16)
+        row.cells[2]:ClearAllPoints()
+        row.cells[2]:SetPoint("TOPRIGHT", row, "TOPRIGHT", -28, -3)
+        row.cells[2]:SetSize(36, 16)
+        row.where = Text(row, 11, false, K.MUTED)
+        row.where:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -20)
+        row.where:SetWidth(w - 20)
+        local check = CreateFrame("Button", nil, row)
+        check:SetSize(22, 22)
+        check:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, 0)
+        local box = check:CreateTexture(nil, "ARTWORK")
+        box:SetAllPoints()
+        box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+        check.mark = check:CreateTexture(nil, "OVERLAY")
+        check.mark:SetAllPoints()
+        check.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+        check:SetScript("OnClick", function() if row.item then UI:ToggleGoing(row.item.id) end end)
+        check:SetScript("OnEnter", function(self)
+            if not (GameTooltip and row.item) then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(T(row.item.mine and "GH_NOT_GOING" or "GH_GOING_BTN"), 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        check:SetScript("OnLeave", HideTip)
+        row.check = check
+    end
+    pane.events = list
+end
+
+-- The guild war, the week's challenge and who is online: three rows under the enemy guilds.
+local DEEDS = {
+    { key = "war", icon = "Interface\\Icons\\Ability_DualWield", label = "GH_WAR_PILL",
+        click = function() UI:WarAction() end },
+    { key = "challenge", icon = "Interface\\Icons\\Achievement_BG_winAB", label = "GH_CHALLENGE_PILL",
+        click = function() UI:OpenEditor("challenge") end },
+    { key = "online", icon = "Interface\\Icons\\INV_Misc_GroupNeedMore", label = "GH_ONLINE_PILL" },
+}
+
+local function BuildDeeds(pane)
+    local K, P = Kit(), Overlord.LeaderboardUI.Kit.Palette()
+    local top = TOP_Y - ENEMY_H - 4 - TITLE_H
+    local panel = Ground(pane, 0, top, LEFT_W, 3 * DEED_H + 8)
+    Title(panel, T("GH_YOUR_GUILD"))
+    for i, d in ipairs(DEEDS) do
+        local row = CreateFrame("Frame", nil, panel)
+        row:SetSize(LEFT_W - 8, DEED_H)
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4 - (i - 1) * DEED_H)
+        row:EnableMouse(true)
+        row.key = d.key
+        local c = i % 2 == 0 and P.rowEven or P.rowOdd
+        local bg = Solid(row, c, c[4])
+        bg:SetAllPoints()
+        K.Hover(row)
+        local icon = row:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(36, 36)
+        icon:SetPoint("LEFT", row, "LEFT", 8, 0)
+        icon:SetTexture(d.icon)
+        icon:SetTexCoord(0.06, 0.94, 0.06, 0.94)
+        local room = LEFT_W - 8 - 56 - 8
+        row.label = Text(row, 11, false, K.GOLD)
+        row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 56, -6)
+        row.label:SetWidth(room - (d.click and 104 or 0))
+        row.label:SetText(T(d.label))
+        row.main = Text(row, 14, false, K.WHITE)
+        row.main:SetPoint("TOPLEFT", row, "TOPLEFT", 56, -21)
+        row.main:SetWidth(room - (d.click and 104 or 0))
+        row.detail = Text(row, 11, false, K.SOFT)
+        row.detail:SetPoint("TOPLEFT", row, "TOPLEFT", 56, -40)
+        row.detail:SetWidth(room)
+        row.room = room
+        if d.click then
+            row.action = Btn(row, 96, 24, "", d.click)
+            row.action:SetPoint("TOPRIGHT", row, "TOPRIGHT", -6, -10)
+        end
+        row:SetScript("OnEnter", function(self) UI:ShowDeedTip(self) end)
+        row:SetScript("OnLeave", HideTip)
+        pane[d.key] = row
+    end
+    -- More online than names fit: how many of each class, the first names of each on hover.
+    local on = pane.online
     on.classes = {}
-    for i, class in ipairs(UI.CLASS_ORDER) do
-        local cell = Portrait(on, 30)
-        cell:SetPoint("TOPLEFT", on, "TOPLEFT", 16 + ((i - 1) % 5) * 62, -52 - math.floor((i - 1) / 5) * 40)
-        cell.class = class
-        cell.count = Text(cell, 14, false, K.WHITE)
-        cell.count:SetPoint("LEFT", cell, "RIGHT", 5, 0)
+    for i in ipairs(UI.CLASS_ORDER) do
+        local cell = CreateFrame("Frame", nil, on)
+        cell:SetSize(40, 18)
+        cell:SetPoint("TOPLEFT", on, "TOPLEFT", 56 + (i - 1) * 41, -38)
+        cell:EnableMouse(true)
+        cell.icon = cell:CreateTexture(nil, "ARTWORK")
+        cell.icon:SetSize(16, 16)
+        cell.icon:SetPoint("LEFT", cell, "LEFT", 0, 0)
+        cell.count = Text(cell, 11, false, K.WHITE)
+        cell.count:SetPoint("LEFT", cell.icon, "RIGHT", 3, 0)
         cell:SetScript("OnEnter", function(self)
             if not (GameTooltip and self.names) then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -490,23 +485,20 @@ local function BuildLow(pane)
             if self.total > #self.names then GameTooltip:AddLine("...", 0.62, 0.62, 0.62) end
             GameTooltip:Show()
         end)
+        cell:SetScript("OnLeave", HideTip)
         cell:Hide()
         on.classes[i] = cell
     end
-    pane.onlineCard = on
 end
 
 local function BuildFortressPane(f)
-    local K = Kit()
-    local pane = K.NewPane(f, HEADER_H)
-    BuildHero(pane)
-    BuildNext(pane)
+    local pane = Kit().NewPane(f, HEADER_H)
+    BuildBanner(pane)
+    pane.enemies = Overlord.GuildKillsUI:BuildHome(pane, TOP_Y, LEFT_W, function() UI:SelectTab("enemies") end)
+    BuildDeeds(pane)
+    BuildMuster(pane)
     BuildCalendar(pane)
-    BuildLow(pane)
-    pane.noGuild = Text(pane, 16, false, K.MUTED, "CENTER")
-    pane.noGuild:SetPoint("CENTER", pane, "CENTER", 0, 0)
-    pane.noGuild:SetText(T("GH_NO_GUILD"))
-    pane.parts = { pane.hero, pane.nextCard, pane.calCard, pane.warCard, pane.challengeCard, pane.onlineCard }
+    BuildEvents(pane)
     return pane
 end
 
@@ -527,23 +519,28 @@ local FORM_ROWS = 5
 
 local function BuildEditor(f)
     local K = Kit()
-    local ed = K.CreateInsetCard(f, 560, 64 + FORM_ROWS * 30 + 44)
+    local ed = K.CreateInsetCard(f, 600, 256)
     ed:SetPoint("CENTER", f, "CENTER", 0, 0)
     if ed.SetFrameLevel and f.GetFrameLevel then ed:SetFrameLevel(f:GetFrameLevel() + 40) end
     ed:EnableMouse(true)
-    -- (The card lets the window show through: under a form, a full ground.)
-    local ground = ed:CreateTexture(nil, "BACKGROUND", nil, -8)
-    ground:SetPoint("TOPLEFT", 3, -3)
-    ground:SetPoint("BOTTOMRIGHT", -3, 3)
-    ground:SetColorTexture(0.03, 0.025, 0.02, 1)
+    -- (The card lets the window show through: under a form, a full ground; the page behind it darkens.)
+    local ground = Solid(ed, NIGHT, 1, "BACKGROUND", -7)
+    ground:SetAllPoints()
+    local shade = Solid(ed, { 0, 0, 0 }, 0.55, "BACKGROUND", -8)
+    shade:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -8)
+    shade:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 8)
+    GoldEdge(ed)
     ed:Hide()
-    ed.title = Text(ed, 18, true, K.GOLD, "CENTER")
-    ed.title:SetPoint("TOP", ed, "TOP", 0, -14)
+    local head = CreateFrame("Frame", nil, ed)
+    head:SetPoint("TOPLEFT", ed, "TOPLEFT", 20, -40)
+    head:SetPoint("TOPRIGHT", ed, "TOPRIGHT", -20, -40)
+    head:SetHeight(1)
+    ed.title = Title(head, "").title
     ed.rows = {}
     for i = 1, FORM_ROWS do
         local label = Text(ed, 12, false, K.SOFT, "RIGHT")
-        label:SetPoint("TOPRIGHT", ed, "TOPLEFT", 120, -52 - (i - 1) * 30)
-        label:SetWidth(108)
+        label:SetPoint("TOPRIGHT", ed, "TOPLEFT", 142, -52 - (i - 1) * 30)
+        label:SetWidth(130)
         local box = CreateFrame("EditBox", nil, ed, "InputBoxTemplate")
         box:SetSize(200, 22)
         box:SetPoint("LEFT", label, "RIGHT", 14, 0)
@@ -574,6 +571,8 @@ function UI:OpenEditor(kind, eventId, day)
     local form = FORMS[kind]
     ed.kind, ed.eventId = kind, eventId
     ed.title:SetText(T(form.title))
+    -- (As tall as its own lines.)
+    ed:SetHeight(106 + #form.fields * 30)
     ed.error:SetText("")
     local values = {}
     local book = gh:Book(false)
@@ -681,8 +680,9 @@ end
 -- Actions
 -- ---------------------------------------------------------------------------
 
-function UI:ToggleGoing()
-    local gh, id = GH(), self._shownEvent
+-- The muster of a row, or the one shown.
+function UI:ToggleGoing(eventId)
+    local gh, id = GH(), eventId or self._shownEvent
     if not (gh and id) then return end
     local me = gh.Me()
     if not me then return end
@@ -741,6 +741,25 @@ function UI:ClickDay(d)
     self:Refresh()
 end
 
+-- A row of the month's list: that muster shown above.
+function UI:PickEvent(item)
+    local t = date("*t", item.e.start)
+    self._shownEvent, self._pinned = item.id, true
+    self._selectedDay = { year = t.year, month = t.month, day = t.day }
+    self:Refresh()
+end
+
+function UI:ShowEventTip(owner, item)
+    if not GameTooltip then return end
+    local e = item.e
+    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    GameTooltip:AddLine(e.title, 1, 0.82, 0)
+    GameTooltip:AddLine(When(e.start) .. ((e.place or "") ~= "" and "  " .. e.place or ""), 1, 1, 1)
+    GameTooltip:AddLine(string.format(T("GH_CALLED_BY"), e.author), 0.62, 0.62, 0.62)
+    if (e.note or "") ~= "" then GameTooltip:AddLine(e.note, 1, 1, 1, true) end
+    GameTooltip:Show()
+end
+
 function UI:ShowDayTip(cell)
     local d = cell.date
     local gh = GH()
@@ -779,107 +798,115 @@ end
 -- Painting the Fortress
 -- ---------------------------------------------------------------------------
 
-local function PaintHero(hero, s)
-    local K = Kit()
-    local gh = GH()
-    if hero.emb then
-        local ally = Overlord.PlayerFaction == "Alliance"
-        hero.emb:SetTexCoord(ally and 240 / 512 or 485 / 512, ally and 150 / 512 or 395 / 512, K.CLOTH_V_TOP, K.CLOTH_V_BOT)
-        -- (One alpha for all: the cloth runs on from the emblem's edge, so a step would show as a seam.)
-        hero.emb:SetVertexColor(1, 1, 1, 0.5)
-        local near, far = ally and 150 or 395, ally and 15 or 260
-        for i, seg in ipairs(hero.plains) do
-            local a, b = near, far
-            if i % 2 == 0 then a, b = far, near end
-            seg:SetTexCoord(a / 512, (a + (b - a) * seg.frac) / 512, K.CLOTH_V_TOP, K.CLOTH_V_BOT)
-            seg:SetVertexColor(1, 1, 1, 0.5)
-        end
+local function PaintBanner(pane, s)
+    local K, o = Kit(), pane.orders
+    K.PaintCloth(pane, Overlord.PlayerFaction)
+    local has = s.guild ~= nil
+    SetFitted(pane.titleFS, s.guild or T("GH_NOT_IN_GUILD"), 20, 11, true)
+    pane.titleFS:SetTextColor(K.WHITE[1], K.WHITE[2], K.WHITE[3])
+    -- (Without a guild no order stands on the right: the two lines take its room.)
+    for i = 1, 2 do pane.lines[i]:SetWidth(has and NAME_W or PANE_W - 150) end
+    o:SetShown(has)
+    if not has then
+        K.SetCell(pane.lines[1], T("GH_NO_GUILD"), K.SOFT)
+        K.SetCell(pane.lines[2], T("GK_NO_GUILD"), K.SOFT)
+        pane.lines[3]:SetText("")
+        return
     end
-    hero.name:SetText("<" .. s.guild .. ">")
-    hero.stats:SetText(string.format(T("GH_STATS"), K.Hex(K.WHITE) .. (s.onlineCount or 0) .. "|r",
-        K.Hex(K.WHITE) .. s.overlord .. "|r", K.Hex(K.WHITE) .. K.Num(s.weekKills) .. "|r"))
-    local o = s.order
-    if o then
-        hero.quote:SetText("« " .. o.text .. " »")
-        hero.quote:SetTextColor(1, 1, 1)
-        local m = gh:Member(o.author)
-        hero.by:SetText(string.format(T("GH_ORDER_BY"), o.author, m and m.rank or "",
-            Lasting(s.now - (tonumber(o.at) or s.now)), Lasting((tonumber(o.untilAt) or s.now) - s.now)))
+    local rank = (s.myRank or "") ~= "" and string.format(T("GH_YOUR_RANK"), s.myRank) or ""
+    K.SetCell(pane.lines[1], rank, K.SOFT)
+    K.SetCell(pane.lines[2], string.format(T("GH_WEEK_HK"), K.Num(s.weekKills)), K.WHITE)
+    K.SetCell(pane.lines[3], s.place and string.format(T("GH_PLACE"), s.place, s.guilds or s.place) or "", K.GOLD)
+    local order = s.order
+    o.text = order and order.text or nil
+    if order then
+        -- (Two lines hold it: a long one is written smaller.)
+        SetFont(o.quote, 14)
+        K.SetCell(o.quote, "« " .. order.text .. " »", K.WHITE)
+        if Wide(o.quote) > o.quote:GetWidth() * 1.85 then SetFont(o.quote, 12) end
+        local m = GH():Member(order.author)
+        o.by:SetText(string.format(T("GH_ORDER_BY"), order.author, m and m.rank or "",
+            Lasting(s.now - (tonumber(order.at) or s.now)), Lasting((tonumber(order.untilAt) or s.now) - s.now)))
     else
-        hero.quote:SetText(T("GH_NO_ORDER"))
-        hero.quote:SetTextColor(K.MUTED[1], K.MUTED[2], K.MUTED[3])
-        hero.by:SetText("")
+        SetFont(o.quote, 14)
+        K.SetCell(o.quote, T("GH_NO_ORDER"), K.MUTED)
+        o.by:SetText("")
     end
-    hero.newOrder:SetLabel(s.canEdit and T("GH_NEW_ORDER") or nil)
-    hero.clearOrder:SetLabel(s.canEdit and o and T("GH_CLEAR") or nil)
-    hero.rankPill.text:SetText(tostring(s.myRank or ""))
-    hero.rankPill:SetShown((s.myRank or "") ~= "")
-    hero.place:SetText(s.place and ("#" .. s.place) or "-")
-    hero.placeLine:SetText(T("GH_IN_FACTION"))
-    hero.placeSub:SetText(s.guilds and s.guilds > 0 and string.format(T("GH_OF_GUILDS"), s.guilds) or "")
+    o.write:SetLabel(s.canEdit and T("GH_NEW_ORDER") or nil)
+    o.clear:SetLabel(s.canEdit and order and T("GH_CLEAR") or nil)
 end
 
-local function PaintNext(card, s)
+-- The front a muster is about, found by its place, else by its title: a front's own name, or one of its
+-- points, keeps or outposts.
+function UI:FrontOf(e)
+    local F, op = Overlord.Fronts, Overlord.Outpost
+    if not (e and F and F.GetFeaturedFrontArtPath) then return nil end
+    local places = self._places
+    if not places then
+        places = {}
+        local function add(name, id) if type(name) == "string" and #name > 3 and not places[name:lower()] then places[name:lower()] = id end end
+        for _, id in ipairs(F.Order or {}) do add(F:GetFeaturedFrontDisplayName(id), id) end
+        for _, id in ipairs(F.Order or {}) do
+            local front = F:GetFront(id)
+            for _, zone in ipairs(front and front.zones or {}) do add(zone.name, id) end
+        end
+        for _, site in pairs(Overlord.OutpostSites or {}) do
+            if site.frontId and op and op.GetDisplayName then add(op:GetDisplayName(site), site.frontId) end
+        end
+        self._places = places
+    end
+    for _, text in ipairs({ e.place or "", e.title or "" }) do
+        text = text:lower()
+        if places[text] then return places[text] end
+        local best, id = 0, nil
+        for name, front in pairs(places) do
+            if (#name > best or #name == best and front < id) and text:find(name, 1, true) then best, id = #name, front end
+        end
+        if id then return id end
+    end
+    return nil
+end
+
+local function PaintMuster(card, s)
     local K = Kit()
     local item = s.shown
     local e = item and item.e
-    card.pill.text:SetText(T(s.pinned and "GH_DAY_PILL" or "GH_NEXT_PILL"))
+    card.title.title:SetText(T(s.pinned and "GH_DAY_PILL" or "GH_NEXT_PILL"))
+    card.add:SetLabel(s.canEdit and T("GH_NEW_EVENT") or nil)
     card.edit:SetLabel(e and s.canEdit and T("GH_EDIT") or nil)
     card.delete:SetLabel(e and s.canEdit and T("GH_DELETE") or nil)
+    card.going:SetShown(e ~= nil)
+    card.whoZone:SetShown(#s.goingList > 0)
+    local front = UI:FrontOf(e)
+    local art = front and Overlord.Fronts:GetFeaturedFrontArtPath(front)
+    card.art:SetTexture(art or Overlord.LeaderboardUI.Kit.KEYART.texture)
+    card.art:SetAlpha(e and 0.95 or 0.7)
+    -- (Nothing planned: the two lines alone, at mid-height.)
+    card.name:SetPoint("TOPLEFT", card, "TOPLEFT", 16, e and -33 or -60)
+    card.line:SetPoint("TOPLEFT", card, "TOPLEFT", 16, e and -65 or -94)
     if not e then
-        card.count:SetText("")
-        card.inLabel:SetText("")
-        card.title:SetText(T("GH_NO_NEXT"))
+        card.when:SetText("")
+        SetFitted(card.name, T("GH_NO_NEXT"), 24, 14, true)
         card.line:SetText(T(s.canEdit and "GH_NO_NEXT_OFFICER" or "GH_NO_NEXT_SUB"))
         card.note:SetText("")
-        card.going:Hide()
-        card.goingText:SetText("")
-        card.goingHover:Hide()
-        for _, face in ipairs(card.faces) do face:Hide() end
+        card.who:SetText("")
         return
     end
     local left = e.start - s.now
-    if left > 0 then
-        card.inLabel:SetText(T("GH_STARTS_IN"))
-        card.count:SetText(Lasting(left))
-    else
-        card.inLabel:SetText("")
-        card.count:SetText(T("GH_UNDER_WAY"))
-    end
-    card.title:SetText(e.title)
-    local line = K.Hex(K.ORANGE) .. When(e.start) .. "|r"
-    if (e.place or "") ~= "" then line = line .. "  ·  " .. e.place end
-    card.line:SetText(line .. "  ·  " .. string.format(T("GH_CALLED_BY"), e.author))
+    card.when:SetText(When(e.start) .. "    " .. (left > 0 and K.Hex(K.SOFT) .. T("GH_STARTS_IN") .. "|r  " .. K.Hex(K.GOLD) .. Lasting(left) .. "|r"
+        or K.Hex(K.GREEN) .. T("GH_UNDER_WAY") .. "|r"))
+    SetFitted(card.name, e.title, 24, 14, true)
+    card.line:SetText(((e.place or "") ~= "" and e.place .. "  ·  " or "") .. string.format(T("GH_CALLED_BY"), e.author))
     card.note:SetText((e.note or "") ~= "" and ("« " .. e.note .. " »") or "")
-    card.going:Show()
-    local mine = s.going
-    K.StyleTabBtn(card.going, mine)
-    local label = T(mine and "GH_NOT_GOING" or "GH_GOING_BTN")
-    if card.going.label then card.going.label:SetText(label) elseif card.going.SetText then card.going:SetText(label) end
-    local shown = 0
-    for i, face in ipairs(card.faces) do
-        local name = s.goingList[i]
-        face:SetShown(name ~= nil)
-        if name then
-            local m = GH():Member(name) or { name = name }
-            PaintPortrait(face, m)
-            shown = i
-        end
-    end
-    card.goingText:ClearAllPoints()
-    if shown > 0 then
-        card.goingText:SetPoint("LEFT", card.faces[shown], "RIGHT", 12, 0)
-    else
-        card.goingText:SetPoint("LEFT", card.going, "RIGHT", 20, 0)
-    end
-    card.goingText:SetText(string.format(T("GH_GOING_N"), #s.goingList))
-    card.goingHover:ClearAllPoints()
-    card.goingHover:SetPoint("LEFT", card.goingText, "LEFT", 0, 0)
-    card.goingHover:SetShown(#s.goingList > 0)
+    K.StyleTabBtn(card.going, s.going)
+    card.going.label:SetText(T(s.going and "GH_NOT_GOING" or "GH_GOING_BTN"))
+    local who = {}
+    for i, name in ipairs(s.goingList) do who[i] = GH():Member(name) or { name = name } end
+    SetNames(card.who, K.Hex(K.SOFT) .. string.format(T("GH_GOING_N"), #who) .. "|r" .. (#who > 0 and "    " or ""), who, card.who:GetWidth())
 end
 
-local function PaintCalendar(card, s)
-    local K = Kit()
+local function PaintCalendar(pane, s)
+    local K, cal = Kit(), pane.cal
     local today = date("*t", s.now)
     -- (The month kept from an earlier look, brought back between this month and the two after.)
     local base = today.year * 12 + today.month - 1
@@ -887,106 +914,77 @@ local function PaintCalendar(card, s)
     index = math.max(base, math.min(base + 2, index))
     local month = { year = math.floor(index / 12), month = index % 12 + 1 }
     UI._month = index ~= base and month or nil
-    local months = Split(T("GH_MONTHS"))
-    local short = Split(T("GH_MONTHS_SHORT"))
-    card.tileMonth:SetText(short[today.month] or "")
-    card.tileDay:SetText(today.day)
-    card.head:SetText((months[month.month] or "") .. " " .. month.year)
-    local marks, planned = {}, 0
+    cal.title.title:SetText((Split(T("GH_MONTHS"))[month.month] or "") .. " " .. month.year)
+    cal.prev:SetShown(index > base)
+    cal.next:SetShown(index < base + 2)
+    local marks, list, me = {}, {}, GH().Me()
     for _, item in ipairs(s.upcoming) do
         local t = date("*t", item.e.start)
         if t.year == month.year and t.month == month.month then
             marks[t.day] = true
-            planned = planned + 1
+            list[#list + 1] = { id = item.id, e = item.e, going = #GH():Going(s.book, item.id),
+                mine = me ~= nil and GH():IsGoing(s.book, item.id, me) }
         end
     end
-    card.sub:SetText(string.format(T("GH_PLANNED"), planned))
-    card.newBtn:SetShown(s.canEdit == true)
-    local base = today.year * 12 + today.month
-    local index = month.year * 12 + month.month
-    card.prev:SetShown(index > base)
-    card.next:SetShown(index < base + 2)
+    pane.events.title.title:SetText(string.format(T("GH_PLANNED"), #list))
+    pane.events:Paint(list)
     local first, days = Weekday(month.year, month.month, 1), DaysIn(month.year, month.month)
-    local isThisMonth = month.year == today.year and month.month == today.month
     local sel = UI._selectedDay
-    for i, cell in ipairs(card.cells) do
+    for i, cell in ipairs(cal.cells) do
         local d = i - first + 1
         local inMonth = d >= 1 and d <= days
         cell:SetShown(inMonth)
+        cell.date = inMonth and { year = month.year, month = month.month, day = d } or nil
         if inMonth then
-            cell.date = { year = month.year, month = month.month, day = d }
-            local isToday = isThisMonth and d == today.day
-            local past = isThisMonth and d < today.day
-            cell.today:SetShown(isToday)
-            cell.sel:SetShown(sel ~= nil and sel.year == month.year and sel.month == month.month and sel.day == d
-                and not isToday)
-            cell.day:SetText(d)
-            local c = isToday and DARK or (past and K.MUTED or (marks[d] and K.ORANGE or K.WHITE))
-            cell.day:SetTextColor(c[1], c[2], c[3])
-            cell.day:SetShadowOffset(isToday and 0 or 1, isToday and 0 or -1)
-            cell.dot:SetShown(marks[d] and not isToday and true or false)
-        else
-            cell.date = nil
+            local isToday, past = index == base and d == today.day, index == base and d < today.day
+            local picked = sel ~= nil and sel.year == month.year and sel.month == month.month and sel.day == d
+            cell.edge:SetShown(isToday)
+            cell.fill:SetShown(isToday or picked or marks[d] == true)
+            cell.fill:SetAlpha(picked and 1 or isToday and 0.7 or 0.45)
+            cell.flag:SetShown(marks[d] == true)
+            K.SetCell(cell.day, d, isToday and K.GOLD or past and FAINT or K.WHITE)
         end
     end
 end
 
-local function PaintLow(pane, s)
+local function PaintWar(row, s)
+    local K, w = Kit(), s.war
+    row.action:SetLabel(s.canEdit and T(w and "GH_END_WAR" or "GH_DECLARE") or nil)
+    if not w then
+        row.label:SetText(T("GH_WAR_PILL"))
+        K.SetCell(row.main, T("GH_NO_WAR"), K.MUTED)
+        row.detail:SetText("")
+        return
+    end
+    row.label:SetText(T("GH_WAR_PILL") .. "  " .. K.Hex(K.MUTED) .. string.format(T("GH_WAR_SINCE"), Lasting(s.now - (tonumber(w.since) or s.now))) .. "|r")
+    SetFitted(row.main, w.enemy, 14, 10)
+    local c = K.SideColor(w.faction)
+    row.main:SetTextColor(c[1], c[2], c[3])
+    row.detail:SetText(K.Hex(K.WHITE) .. K.Num(s.warScore) .. "|r " .. T("GH_WAR_SCORE") .. "  ·  "
+        .. string.format(T("GH_WAR_SITES"), s.warTook, s.warLost))
+end
+
+local function PaintChallenge(row, s)
+    local K, c = Kit(), s.challenge
+    row.action:SetLabel(s.canEdit and T(c and "GH_EDIT" or "GH_SET") or nil)
+    if not c then
+        K.SetCell(row.main, T("GH_NO_CHALLENGE"), K.MUTED)
+        row.detail:SetText("")
+        return
+    end
+    local k = math.min(1, s.weekKills / math.max(1, c.goal))
+    K.SetCell(row.main, string.format(T("GH_CHALLENGE_GOAL"), K.Num(c.goal)), K.WHITE)
+    row.detail:SetText(K.Hex(k >= 1 and K.GREEN or K.WHITE) .. string.format(T("GH_CHALLENGE_DONE"), K.Num(s.weekKills), K.Num(c.goal))
+        .. "|r  ·  " .. math.floor(k * 100) .. " %  ·  " .. string.format(T("GH_LEFT"), Lasting(s.weekLeft)))
+end
+
+local function PaintOnline(row, s)
     local K = Kit()
-    local war, w = pane.warCard, s.war
-    if w then
-        war.logo:SetTexture(K.FactionLogo(w.faction))
-        war.logo:Show()
-        war.enemy:SetText(w.enemy)
-        local c = K.SideColor(w.faction)
-        war.enemy:SetTextColor(c[1], c[2], c[3])
-        war.since:SetText(string.format(T("GH_WAR_SINCE"), Lasting(s.now - (tonumber(w.since) or s.now))))
-        war.score:SetText(K.Num(s.warScore))
-        war.scoreLabel:SetText(T("GH_WAR_SCORE"))
-        war.sites:SetText(string.format(T("GH_WAR_SITES"), s.warTook, s.warLost))
-    else
-        war.logo:Hide()
-        war.enemy:SetText(T("GH_NO_WAR"))
-        war.enemy:SetTextColor(K.MUTED[1], K.MUTED[2], K.MUTED[3])
-        war.since:SetText("")
-        war.score:SetText("")
-        war.scoreLabel:SetText("")
-        war.sites:SetText("")
-    end
-    war.action:SetLabel(s.canEdit and T(w and "GH_END_WAR" or "GH_DECLARE") or nil)
-
-    local ch, c = pane.challengeCard, s.challenge
-    if c then
-        ch.goal:SetText(string.format(T("GH_CHALLENGE_GOAL"), K.Num(c.goal)))
-        ch.goal:SetTextColor(1, 1, 1)
-        ch.done:SetText(string.format(T("GH_CHALLENGE_DONE"), K.Num(s.weekKills), K.Num(c.goal)))
-        local k = math.min(1, s.weekKills / math.max(1, c.goal))
-        ch.fill:SetWidth(math.max(1, math.floor(ch.trackW * k)))
-        local fc = K.SideColor(Overlord.PlayerFaction)
-        ch.fill:SetColorTexture(fc[1], fc[2], fc[3], 0.95)
-        ch.fill:Show()
-        ch.track:Show()
-        ch.pct:SetText(math.floor(k * 100) .. " %")
-        ch.left:SetText(string.format(T("GH_LEFT"), Lasting(s.weekLeft)))
-    else
-        ch.goal:SetText(T("GH_NO_CHALLENGE"))
-        ch.goal:SetTextColor(K.MUTED[1], K.MUTED[2], K.MUTED[3])
-        ch.done:SetText("")
-        ch.fill:Hide()
-        ch.track:Hide()
-        ch.pct:SetText("")
-        ch.left:SetText("")
-    end
-    ch.action:SetLabel(s.canEdit and T(c and "GH_EDIT" or "GH_SET") or nil)
-
-    local on = pane.onlineCard
-    -- (Up to 16: their faces. More: how many of each class, one walk of the list kept 10 s.)
-    local byClass = #s.online > #on.faces
-    for i, face in ipairs(on.faces) do
-        local m = not byClass and s.online[i] or nil
-        face:SetShown(m ~= nil)
-        if m then PaintPortrait(face, m) end
-    end
+    -- ("3 of 41": those with Overlord among everybody online.)
+    K.SetCell(row.main, s.guild and string.format(T("GH_ONLINE_N"), #s.online, s.onlineCount or #s.online) or "-", s.guild and K.WHITE or K.MUTED)
+    -- (Up to 16: their names. More: how many of each class, one walk of the list kept 10 s.)
+    local byClass = #s.online > UI.ONLINE_NAMES
+    if byClass then row.detail:SetText("") else SetNames(row.detail, "", s.online, row.room) end
     -- (Counted once per list of Overlord users, itself made again at most every 10 s.)
     local cc = UI._classCounts
     if not cc or cc.list ~= s.online then
@@ -1011,27 +1009,46 @@ local function PaintLow(pane, s)
         local n = counts[class] or 0
         if n > 0 then
             slot = slot + 1
-            local cell = on.classes[slot]
-            cell.class = class
-            PaintPortrait(cell, { class = class })
-            cell.member = nil
-            cell.total, cell.names = n, names[class]
+            local cell = row.classes[slot]
+            cell.class, cell.total, cell.names = class, n, names[class]
+            if Overlord.UI and Overlord.UI.SetClassIcon then Overlord.UI.SetClassIcon(cell.icon, class) end
             cell.count:SetText(n)
             cell:Show()
         end
     end
-    for i = slot + 1, #on.classes do on.classes[i]:Hide() end
-    -- ("3 of 41": those with Overlord among everybody online.)
-    on.action:SetText(string.format(T("GH_ONLINE_N"), #s.online, s.onlineCount or #s.online))
+    for i = slot + 1, #row.classes do row.classes[i]:Hide() end
+    row.online = not byClass and s.online or nil
+end
+
+-- The war: what its counts are. The members online: every name, with its rank.
+function UI:ShowDeedTip(row)
+    if not GameTooltip then return end
+    if row.key == "war" then
+        GameTooltip:SetOwner(row, "ANCHOR_TOP")
+        GameTooltip:AddLine(T("GH_WAR_PILL"), 1, 0.82, 0)
+        GameTooltip:AddLine(T("GH_WAR_TIP"), 1, 1, 1, true)
+    elseif row.key == "online" and row.online and #row.online > 0 then
+        GameTooltip:SetOwner(row, "ANCHOR_TOP")
+        GameTooltip:AddLine(T("GH_ONLINE_PILL"), 1, 0.82, 0)
+        for _, m in ipairs(row.online) do
+            local c = m.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
+            GameTooltip:AddDoubleLine(m.name, m.rank or "", c and c.r or 1, c and c.g or 1, c and c.b or 1, 0.62, 0.62, 0.62)
+        end
+    else
+        return
+    end
+    GameTooltip:Show()
 end
 
 -- Everything the Fortress shows, read once per paint.
 function UI:Snapshot()
     local gh, wr = GH(), Overlord.WarRoom
     local now = Now()
-    local s = { now = now, guild = gh:GuildName() }
+    -- (Without a guild: the same page, with nothing in it.)
+    local s = { now = now, guild = gh:GuildName(), online = {}, upcoming = {}, goingList = {}, weekKills = 0 }
     if not s.guild then return s end
     local book = gh:Book(false)
+    s.book = book
     local roster = gh:Roster()
     -- (Only the ranks, and guild against guild during a war: not the holdings nor the members.)
     local atWar = gh:ActiveWar(book) ~= nil
@@ -1045,12 +1062,9 @@ function UI:Snapshot()
     local week = wr and wr.BuildMyGuildSnapshot and wr:BuildMyGuildSnapshot(true, atWar) or {}
     s.canEdit = gh:CanEdit()
     s.myRank = gh:OwnRank()
-    -- (Only those with Overlord, a handful even in a guild of hundreds; the banner counts everybody.)
+    -- (Only those with Overlord, a handful even in a guild of hundreds, beside how many are online in all.)
     s.onlineCount = #roster.online
     s.online = gh:OverlordOnline()
-    -- Those online who run Overlord: their faces carry its icon, and the banner counts them.
-    s.overlord = 0
-    s.overlord = #s.online
     s.weekKills = tonumber(week.killsTotal) or 0
     s.place, s.guilds = week.killsRank, week.guildCount
     s.order = gh:ActiveOrder(book, now)
@@ -1090,21 +1104,20 @@ end
 
 function UI:PaintFortress(pane)
     local s = self:Snapshot()
-    local has = s.guild ~= nil
-    pane.noGuild:SetShown(not has)
-    for _, part in ipairs(pane.parts) do part:SetShown(has) end
-    if not has then return end
-    PaintHero(pane.hero, s)
-    PaintNext(pane.nextCard, s)
-    PaintCalendar(pane.calCard, s)
-    PaintLow(pane, s)
+    PaintBanner(pane, s)
+    Overlord.GuildKillsUI:PaintHome(pane.enemies)
+    PaintWar(pane.war, s)
+    PaintChallenge(pane.challenge, s)
+    PaintOnline(pane.online, s)
+    PaintMuster(pane.muster, s)
+    PaintCalendar(pane, s)
 end
 
 -- ---------------------------------------------------------------------------
 -- The window
 -- ---------------------------------------------------------------------------
 
-local TABS = { fortress = "fortressPane", week = "weekPane" }
+local TABS = { fortress = "fortressPane", week = "weekPane", enemies = "enemiesPane" }
 
 function UI:CreateWindow()
     if self.frame then return self.frame end
@@ -1144,6 +1157,7 @@ function UI:CreateWindow()
     solidFill:SetAllPoints()
     solidFill:SetColorTexture(0.03, 0.025, 0.02, 1)
 
+    K.Veil(f, FRAME_W, FRAME_H)
     K.BuildPerksCrown(f)
     if OUI.AttachOpenFade then OUI.AttachOpenFade(f) end
     if OUI.BindEscapeClose then OUI.BindEscapeClose(f, function() UI:Hide() end) end
@@ -1168,9 +1182,13 @@ function UI:CreateWindow()
     f.tabFortress:SetPoint("TOPLEFT", titleStrip, "BOTTOMLEFT", 0, -8)
     f.tabWeek = K.MakeTabBtn(f, TAB_W, TAB_H, T("GH_TAB_WEEK"), nil, function() UI:SelectTab("week") end)
     f.tabWeek:SetPoint("LEFT", f.tabFortress, "RIGHT", 6, 0)
+    f.tabEnemies = K.MakeTabBtn(f, TAB_W, TAB_H, T("GH_TAB_ENEMIES"), nil, function() UI:SelectTab("enemies") end)
+    f.tabEnemies:SetPoint("LEFT", f.tabWeek, "RIGHT", 6, 0)
 
     f.fortressPane = BuildFortressPane(f)
     f.weekPane = Overlord.WarRoom:BuildGuildWeekPane(f, HEADER_H, PANE_W)
+    f.enemiesPane = Overlord.GuildKillsUI:Build(f, HEADER_H, PANE_W)
+    for _, pane in pairs(TABS) do f[pane]:SetFrameLevel(f:GetFrameLevel() + 2) end
     f.editor = BuildEditor(f)
     self.frame = f
     self.activeTab = self.activeTab or "fortress"
@@ -1189,9 +1207,13 @@ function UI:PaintWindow(f)
     K.StyleTabBtn(f.tabFortress, tab == "fortress")
     K.StyleTabBtn(f.tabWeek, tab == "week")
     f.fortressPane:SetShown(tab == "fortress")
+    K.StyleTabBtn(f.tabEnemies, tab == "enemies")
     f.weekPane:SetShown(tab == "week")
+    f.enemiesPane:SetShown(tab == "enemies")
     if tab == "week" then
         Overlord.WarRoom:PaintGuildWeek(f.weekPane)
+    elseif tab == "enemies" then
+        Overlord.GuildKillsUI:Paint(f.enemiesPane)
     else
         self:PaintFortress(f.fortressPane)
     end
@@ -1256,7 +1278,7 @@ function UI:Show(tab)
         if wide and wide > 100 then scale = math.min(scale, (wide - 24) / FRAME_W) end
         f:SetScale(scale)
     end
-    -- (The roster read fresh for the faces online; the game answers within seconds.)
+    -- (The roster read fresh for who is online; the game answers within seconds.)
     if C_GuildInfo and C_GuildInfo.GuildRoster then pcall(C_GuildInfo.GuildRoster) end
     gh:AskOnce()
     f:Show()

@@ -1235,10 +1235,11 @@ function Overlord.MapMarkers:SetWorldMapOverlaysShown(shown)
         worldMapOverlaysHidden = true
     end
     self:RefreshMapModeButton()
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
     return true
 end
 
--- Quatre modes joueur : complet (bandeau sur chaque point), compact (cercles, icones
+-- Modes joueur : complet (bandeau sur chaque point), compact (cercles, icones
 -- et nom le long du cercle ; bandeau au survol ou pendant une prise), cercles seuls
 -- (2.3.2 : compact sans le nom dans le cercle), masque.
 -- Compact = « noms de zones » decoches ; c'est le mode par defaut depuis la 1.8.2.
@@ -1250,7 +1251,29 @@ local WORLD_MAP_MODE_TEXT = { full = "MAP_MODE_FULL", compact = "MAP_MODE_COMPAC
 function Overlord.MapMarkers:GetWorldMapDisplayMode()
     if not self:AreWorldMapOverlaysShown() then return "hidden" end
     if ShouldShowMapZoneTitles() then return "full" end
-    return ZoneArcNamesHidden() and "circles" or "compact"
+    if ZoneArcNamesHidden() then return "circles" end
+    return "compact"
+end
+
+-- 3.0.0 : mode campagne, la table de la Salle de Guerre sur les cartes des deux continents
+-- (MapStaff.lua). Eteint d'office ; les autres cartes gardent le mode choisi ci-dessus.
+function Overlord.MapMarkers:IsCampaignMapOn()
+    return OverlordDB ~= nil and OverlordDB.config ~= nil and OverlordDB.config.mapStaff == true
+        and self:AreWorldMapOverlaysShown()
+end
+
+function Overlord.MapMarkers:SetCampaignMapOn(on)
+    if not OverlordDB then return false end
+    OverlordDB.config = OverlordDB.config or {}
+    OverlordDB.config.mapStaff = on and true or nil
+    -- (Allume sur une carte masquee : elle revient.)
+    if on and not self:AreWorldMapOverlaysShown() then
+        self:SetWorldMapOverlaysShown(true)
+    else
+        self:RequestOverlayRefresh()
+    end
+    if Overlord.ToolsUI then Overlord.ToolsUI:Refresh() end
+    return true
 end
 
 -- Les noms courbes des points affiches suivent le mode tout de suite (sans zoom ni
@@ -1768,7 +1791,12 @@ function Overlord.MapMarkers:Initialize()
                 if Overlord.MapMarkers.HideWorldEmblems then
                     Overlord.MapMarkers:HideWorldEmblems()
                 end
-                if newFront and not Overlord.Fronts:IsFrontClosed(newFront.id)
+                if Overlord.MapMarkers.HideCampaign then
+                    Overlord.MapMarkers:HideCampaign()
+                end
+                -- (A front closed as far as we know too: the request carries our tokens, and a
+                -- late client learns from the answer that it is open.)
+                if newFront
                     and Overlord.Sync and Overlord.Sync.RequestConsultFrontSync then
                     Overlord.Sync:RequestConsultFrontSync(newFront.id)
                 end
@@ -1812,6 +1840,9 @@ function Overlord.MapMarkers:Initialize()
                 driverState.hoverAccum = 0
                 Overlord.MapMarkers:UpdateCompactHover()
                 Overlord.MapMarkers:SettleZoneArcs()
+                if Overlord.MapMarkers.UpdateCampaignHover then
+                    Overlord.MapMarkers:UpdateCampaignHover()
+                end
             end
         end
 
@@ -1941,6 +1972,10 @@ function Overlord.MapMarkers:Initialize()
         driverState.worldLayoutPending = driverState.worldTransformZoom ~= 1
         local contentRefresh = ShouldRefreshWorldMapOverlays(driverElapsed, mapID)
         local frontForMap = mapID and Overlord.Fronts and Overlord.Fronts:ResolveFrontByOverlayMapID(mapID)
+        -- The campaign mode (MapStaff.lua) first: the layers below keep clear of it.
+        if Overlord.MapMarkers.RefreshStaff and Overlord.MapMarkers:RefreshStaff(mapID, layoutChanged) then
+            contentRefresh = true
+        end
         -- 2.12.0: a front closed today is not drawn: its map is any other zone's (mines, keeps and
         -- outposts outside the fronts stay).
         if frontForMap and Overlord.Fronts:IsFrontClosed(frontForMap.id) then frontForMap = nil end
@@ -2161,6 +2196,11 @@ function Overlord.MapMarkers:Initialize()
         -- soit la branche prise par la carte Azeroth. Hors carte du monde : une comparaison.
         if Overlord.MapMarkers.RefreshWorldEmblems then
             Overlord.MapMarkers:RefreshWorldEmblems(mapID, layoutChanged, contentRefresh)
+        end
+        -- The moving front (MapCampaign.lua): the line of a continent, the banner of a closed
+        -- front or of a besieged city.
+        if Overlord.MapMarkers.RefreshCampaign then
+            Overlord.MapMarkers:RefreshCampaign(mapID, layoutChanged)
         end
         -- Gurubashi Arena (Arena.lua): its holder on the Stranglethorn map, whatever the branch.
         if Overlord.Arena and Overlord.Arena.RefreshMapPin then
@@ -3068,6 +3108,9 @@ local function GetMapPathOpacityScale()
     if v > MAP_PATH_OPACITY_MAX then v = MAP_PATH_OPACITY_MAX end
     return v
 end
+
+-- MapCampaign.lua draws its line with the same setting (a field: no local of this chunk).
+Overlord.MapMarkers.GetMapPathOpacityScale = GetMapPathOpacityScale
 
 -- Couleur selon proprietaire (chemins objectif suivant : meme regles que le reste du reseau)
 local function GetPathColor(fromZone, toZone)
@@ -4870,9 +4913,10 @@ function Overlord.MapMarkers:GetDominantFaction(front)
     local alliance = 0
     local horde = 0
     for _, zone in ipairs(zones) do
-        if zone.owner == "Alliance" then
+        local owner = Overlord.Zones:GetPointSide(zone)
+        if owner == "Alliance" then
             alliance = alliance + 1
-        elseif zone.owner == "Horde" then
+        elseif owner == "Horde" then
             horde = horde + 1
         end
     end
@@ -4934,6 +4978,11 @@ function Overlord.MapMarkers:RefreshEKDominance(recomputeFaction)
         self:HideEKDominance()
         return
     end
+    -- (The War map has its own banners.)
+    if self.IsStaffShown and self:IsStaffShown() then
+        self:HideEKDominanceLogos()
+        return
+    end
 
     local cw = canvas:GetWidth()
     local ch = canvas:GetHeight()
@@ -4950,10 +4999,15 @@ function Overlord.MapMarkers:RefreshEKDominance(recomputeFaction)
     local logoSize, contestedLogoSize, halfSize, gap
     local strata = parent:GetFrameStrata()
     local level = (parent:GetFrameLevel() or 0) + 40
+    -- (A closed front wears its holder's logo on a continent map only: this pass also runs on the
+    -- front's own zone map, whose rect is the whole canvas.)
+    local campaign = Overlord.Campaign
+    local onContinent = trackedMapID == self:ResolveEKMapID() or trackedMapID == self:ResolveKalimdorMapID()
     for _, frontId in ipairs(Overlord.Fronts.Order) do
         local front = Overlord.Fronts.Registry[frontId]
-        -- (2.12.0: the open front only.)
-        if front and not Overlord.Fronts:IsFrontClosed(frontId) then
+        local closed = Overlord.Fronts:IsFrontClosed(frontId)
+        local holder = closed and onContinent and campaign and campaign:Holder(frontId)
+        if front and (not closed or holder) then
             local nx, ny = GetFrontPositionOnContinentMap(front, trackedMapID)
             if nx and ny then
                 ekVisibleFrontIds[front.id] = true
@@ -4996,7 +5050,10 @@ function Overlord.MapMarkers:RefreshEKDominance(recomputeFaction)
                             gap = math.floor(GetEKDominanceGap(canvas, parent) + 0.5)
                         end
                         local faction = overlay._ekDominanceFaction
-                        if recomputeFaction or faction == nil then
+                        if closed then
+                            -- From the line, never from the points; forgotten for its opening.
+                            faction, overlay._ekDominanceFaction = holder, nil
+                        elseif recomputeFaction or faction == nil then
                             faction = self:GetDominantFaction(front)
                             overlay._ekDominanceFaction = faction
                         end
@@ -5054,6 +5111,7 @@ end
 function Overlord.MapMarkers:HideEKDominance()
     self:HideEKDominanceLogos()
     if self.HideWorldEmblems then self:HideWorldEmblems() end
+    if self.HideCampaign then self:HideCampaign() end
     Overlord.MapMarkers:HideEKGoldMinePins()
     Overlord.MapMarkers:HideContinentGeneralPins()
     Overlord.MapMarkers:HideProjectedKeepPins()
@@ -5174,7 +5232,8 @@ function Overlord.MapMarkers:RefreshEKGoldMinePins()
         return
     end
     local mapID = trackedMapID
-    if not self:IsEKMap(mapID) then
+    -- (Not under the banners of the War map: each mine is on the map of its zone.)
+    if not self:IsEKMap(mapID) or self.IsStaffShown and self:IsStaffShown() then
         self:HideEKGoldMinePins()
         return
     end

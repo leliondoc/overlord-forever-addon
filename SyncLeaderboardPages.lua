@@ -170,7 +170,7 @@ sync._leaderboardPageStats = stats
 local feed = {
     -- Asked for and served only between clients from MIN_RELEASE on (their own presence says so).
     MIN_RELEASE = { 2, 5, 0 }, RELEASE_AGE = 3 * 3600,
-    DAY_RELEASE = { 2, 12, 0 }, -- reads the count of the day behind a short row (KillBar.lua)
+    DAY_RELEASE = { 3, 0, 0 }, -- reads the count of the fight behind a short row (KillBar.lua)
     -- A responder keeps SUBS_MAX subscribers, each SUB_TTL after its last pull or keep-alive. A
     -- requester takes the feed of a peer it asked in the last SOURCE_TTL (the peer has that long to
     -- say its first word) or that feeds it now, and counts a peer as feeding it for LIVE_SEC after
@@ -1191,7 +1191,7 @@ end
 -- v8 transitions: next stream, next differing bucket, next page of wanted rows.
 -- The stream after this one in a sweep, nil at its end. raceless: a 1.8.0 peer, kills and
 -- captures only (see the header); kb: a peer of capability 11, the killing blows last.
--- captureless: a peer not known to run our rules of the day (one front per day): kills, races and
+-- captureless: a peer not known to run our rules of the fronts (Fronts DAY_TOKEN): kills, races and
 -- killing blows only. Its capture totals may count fronts closed here; a peer of ours whose
 -- presence was not heard yet gives its captures at the next pull.
 local function followingStream8(state)

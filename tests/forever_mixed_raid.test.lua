@@ -212,22 +212,22 @@ mixed = false; s:OnGroupChanged()
 advance(14)
 assert(#asked == 1, "asked somebody who is no longer such a mate")
 mixed = true; s:OnGroupChanged(); advance(6)
--- One of theirs asking everybody: the victory he names is read, no map is built for him.
+-- One of theirs asking everybody: the registers he says are heard, no map is built for him.
 do
     local read, built, targeted = 0, 0, false
-    local real = { s.OnReceiveVictoryFaction, s.IsOutdatedMapPeer, Overlord.IsCaptureSyncPending, net.IsDispatching, net.IsTargetedDispatch }
-    s.OnReceiveVictoryFaction = function() read = read + 1 end
+    local real = { Overlord.Campaign, s.IsOutdatedMapPeer, Overlord.IsCaptureSyncPending, net.IsDispatching, net.IsTargetedDispatch }
+    Overlord.Campaign = { Hear = function(_, _, _, enemy) if enemy then read = read + 1 end return "same" end }
     s.IsOutdatedMapPeer = function() return false end
     Overlord.IsCaptureSyncPending = function() built = built + 1; return false end
     net.IsDispatching = function() return true end
     net.IsTargetedDispatch = function() return targeted end
     OverlordDB = OverlordDB or {}
-    local ask = "A:2.12.0:" .. (time() - 60) .. ":A:elwynn:T"
+    local ask = "A:3.0.0:000000000:000000000::T"
     s:OnSyncRequest("Foe One", ask, "BETA")
-    assert(read == 1 and built == 0, "a mate of theirs asking everybody: " .. read .. " read, " .. built .. " answered")
+    assert(read == 2 and built == 0, "a mate of theirs asking everybody: " .. read .. " read, " .. built .. " answered")
     s:OnSyncRequest("Mate One", ask, "BETA")
     assert(read == 2 and built > 0, "fixture: a mate of ours is answered as ever")
-    s.OnReceiveVictoryFaction, s.IsOutdatedMapPeer, Overlord.IsCaptureSyncPending, net.IsDispatching, net.IsTargetedDispatch = unpack(real, 1, 5)
+    Overlord.Campaign, s.IsOutdatedMapPeer, Overlord.IsCaptureSyncPending, net.IsDispatching, net.IsTargetedDispatch = unpack(real, 1, 5)
 end
 -- His map counts as one of the other faction, and what it teaches is told to our side.
 assert(s:GetMapPeerFaction("Foe One") == "Alliance" and s:GetMapPeerFaction("Mate One") == "Horde" and s:GetBetaPeerFaction("Foe One") == nil,

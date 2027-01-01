@@ -17,7 +17,7 @@ local K = {
     W = 340, SIDE = 18, SPINE = 1, TAB_W = 20, TAB_H = 52, TAB_LOW = -62,
     -- (Same height as the ribbon of the next objective: the two titles make one band.)
     TITLE_Y = -18, TITLE_SIDE = 22,
-    TOP = 106, HEAD = 22, FOOT = 13, GAP = 2, ROW_H = 30, ROW_H_MAX = 44, CHOICE_H = 20, CHOICE_H_MAX = 24,
+    TOP = 106, HEAD = 20, FOOT = 13, GAP = 2, ROW_H = 26, ROW_H_MAX = 44, CHOICE_H = 18, CHOICE_H_MAX = 24,
     ICON = 22, ICON_X = 11, TEXT_X = 44, CHECK = 22,
     EMBLEM_W = 206, EMBLEM_H = 73, SOCKET = 34,
     SLACK = 24, -- (a flap may hide this much of its neighbour before it counts as having no room)
@@ -338,6 +338,25 @@ function UI:CreateFrame()
     f.warRoomBtn:SetScript("OnClick", function()
         if Overlord.WarRoom then Overlord.WarRoom:Toggle("warroom") end
     end)
+    -- The campaign mode of the world map (MapStaff.lua): off until it is pressed.
+    f.mapBtn = CreateRow(f, "Interface\\Icons\\INV_Misc_Map_01",
+        T("TOOLS_MAP", "Campaign mode on the map"), T("TOOLS_MAP_DESC", ""))
+    SetTip(f.mapBtn, T("TOOLS_MAP", "Campaign mode on the map"), T("TOOLS_MAP_TIP", nil))
+    f.mapBtn:SetScript("OnClick", function()
+        local MM = Overlord.MapMarkers
+        if not MM or not MM.SetCampaignMapOn then return end
+        MM:SetCampaignMapOn(not MM:IsCampaignMapOn())
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        end
+    end)
+    -- The road of the fronts to the enemy capital (CampaignUI.lua).
+    f.campaignBtn = CreateRow(f, "Interface\\Icons\\INV_BannerPVP_01",
+        T("CAMPAIGN_UI_BUTTON", "Campaign"), T("CAMPAIGN_UI_DESC", ""))
+    SetTip(f.campaignBtn, T("CAMPAIGN_UI_BUTTON", "Campaign"), T("CAMPAIGN_UI_TIP", nil))
+    f.campaignBtn:SetScript("OnClick", function()
+        if Overlord.CampaignUI then Overlord.CampaignUI:Toggle() end
+    end)
     -- The recap of our battles (BattleReport.lua); its line names the last one.
     f.battlesBtn = CreateRow(f, "Interface\\Icons\\Ability_DualWield", T("BR_TITLE", "Your battles"), T("BR_DESC", ""))
     SetTip(f.battlesBtn, T("BR_TITLE", "Your battles"), T("BR_ABOUT", nil))
@@ -370,7 +389,7 @@ function UI:CreateFrame()
     f.cornerRow = CreateChoice(f, "Overlord_CornerWidget", T("CORNER_WIDGET_LABEL", "Corner widget"),
         T("CORNER_WIDGET_LABEL", "Corner widget"), L.CORNER_WIDGET_TOOLTIP)
     f.tables = {
-        { rows = { f.hornBtn, f.helpBtn, f.answerBtn, f.generalBtn, f.groupsBtn, f.warRoomBtn, f.battlesBtn } },
+        { rows = { f.campaignBtn, f.hornBtn, f.helpBtn, f.answerBtn, f.generalBtn, f.groupsBtn, f.warRoomBtn, f.mapBtn, f.battlesBtn } },
         { rows = { f.layersBtn, f.lendRow, f.raidRow } },
         { head = Heading(f, T("TOOLS_SCREEN", "On screen")), rows = { f.nemesisRow, f.helpRow, f.cornerRow } },
     }
@@ -547,6 +566,7 @@ function UI:RefreshOpen()
     local GFUI, BRUI = Overlord.GroupFinderUI, Overlord.BattleReportUI
     frame.groupsBtn:SetActive(GFUI and GFUI.IsShown and GFUI:IsShown())
     frame.battlesBtn:SetActive(BRUI and BRUI:IsShown())
+    frame.campaignBtn:SetActive(Overlord.CampaignUI and Overlord.CampaignUI:IsShown())
 end
 
 -- The call to answer: whose, until it is over.
@@ -630,6 +650,22 @@ local function PaintBattle()
         or T("BR_DESC", ""))
 end
 
+local function PaintMap()
+    local MM = Overlord.MapMarkers
+    local on = MM ~= nil and MM.IsCampaignMapOn ~= nil and MM:IsCampaignMapOn()
+    frame.mapBtn:SetActive(on)
+    frame.mapBtn.status:SetText(on and T("TOOLS_ON", "On") or T("TOOLS_OFF", "Off"))
+end
+
+-- Where the war is, and when the final assault begins; the clock of a siege at each second.
+local siegeLive
+local function PaintCampaign()
+    local C, UIs = Overlord.Campaign, Overlord.CampaignUI
+    if not C or not UIs then return end
+    frame.campaignBtn.line:SetText(UIs:ToolLine())
+    siegeLive = C:Siege(Overlord:GetPlayerContinent() or "EK") ~= nil
+end
+
 -- What moves by itself, while the flap is on screen: every fifth second, and the time of a capture
 -- against us, or before our next call for help, at each one.
 function UI:Watch(on)
@@ -641,6 +677,7 @@ function UI:Watch(on)
         if not frame:IsVisible() then return UI:Watch(false) end
         beat = beat + 1
         if warLive or beat % 5 == 0 then PaintWar() end
+        if siegeLive or beat % 5 == 0 then PaintCampaign() end
         if helpWaits then PaintHelp() end
         if beat % 5 ~= 0 then return end
         PaintHorn()
@@ -667,6 +704,8 @@ function UI:Refresh()
     PaintAnswer()
     PaintHorn()
     PaintWar()
+    PaintMap()
+    PaintCampaign()
     if Overlord.Button then Overlord.Button:Show() end
 end
 

@@ -980,7 +980,7 @@ function Overlord.General:StartPositionTicker()
             return
         end
         -- (Off the front maps for a moment: silent, but still there when he comes back. A front
-        -- closed today has no entry to start it again. Once everybody else has forgotten him, he
+        -- that closed has no entry to start it again. Once everybody else has forgotten him, he
         -- gives the command back: his row said "You command" while another one led.)
         if not IsGeneralFrontContext() then
             if GetTime() - onFrontAt > Overlord.General:EntryStaleSec() and Overlord.General:TryRelease(true)

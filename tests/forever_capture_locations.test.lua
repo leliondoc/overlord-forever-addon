@@ -54,7 +54,7 @@ local anchors = {
     {"durotar_spirit_rock", 44.63, 68.65}, -- NPC 11378: Foreman Thazz'ril
     {"durotar_thunder_ridge", 38.88, 25.27}, -- NPC 3131: Lightning Hide
     {"durotar_drygulch_ravine", 49.96, 27.56}, -- NPC 3115: Dustwind Harpy
-    {"durotar_dranosh_blockade", 46.10, 13.77}, -- NPC 15012: Javnir Nashak
+    {"durotar_dranosh_blockade", 46.1, 16.0}, -- south of NPC 15012, out of the Orgrimmar area
     {"ash_astranaar", 34.67, 48.84}, -- NPC 3845: Shindrell Swiftfire
     {"ash_iris_lake", 45.82, 43.25}, -- NPC 3780: Shadethicket Moss Eater
     {"ash_raynewood", 60.96, 51.84}, -- NPC 4054: Laughing Sister
@@ -123,6 +123,58 @@ local anchors = {
     {"riverglades_bolderok", 64.5, 14.9}, -- the ogre hall
     {"riverglades_tower", 64.6, 42.5}, -- the tower
     {"riverglades_rogmar", 59.4, 45.5}, -- Krom'rosh
+    -- 3.0.0: Dun Morogh and Tirisfal, the ground read in the Forever client (capture-locations doc).
+    {"dm_gates", 48.2, 44.6},
+    {"dm_iceflow", 33.4, 40.0},
+    {"dm_grizzled", 42.5, 56.6},
+    {"dm_tundrid", 58.0, 58.6},
+    {"dm_golbolar", 69.4, 57.6},
+    {"dm_ironband", 77.0, 60.8},
+    {"dm_misty", 56.8, 45.2},
+    {"dm_amberstill", 64.3, 50.8},
+    {"dm_north_pass", 79.8, 45.2},
+    {"dm_helmsbed", 77.1, 52.8},
+    {"tir_crusader", 79.0, 57.8},
+    {"tir_north_coast", 68.5, 29.0},
+    {"tir_garren", 59.1, 33.8},
+    {"tir_agamand", 48.0, 34.0},
+    {"tir_solliden", 37.7, 49.6},
+    {"tir_nightmare", 46.0, 65.0},
+    {"tir_brightwater", 69.5, 55.3},
+    {"tir_brill", 57.9, 51.6},
+    {"tir_cold_hearth", 51.0, 57.1},
+    {"tir_lordaeron", 61.9, 63.7},
+    -- Darkshore, Stonetalon Mountains, the Barrens (3.0.0): measured on the client's ground.
+    {"dks_auberdine", 41.0, 54.7},
+    {"dks_amethara", 43.4, 60.2},
+    {"dks_vale", 41.7, 68.6},
+    {"dks_grove", 41.6, 79.4},
+    {"dks_blackwood", 42.8, 85.7},
+    {"dks_wash", 36.8, 54.0},
+    {"dks_shore", 37.7, 61.6},
+    {"dks_wildbend", 38.3, 75.7},
+    {"dks_remtravel", 36.3, 81.8},
+    {"dks_glaive", 40.0, 91.2},
+    {"stm_talondeep", 74.2, 45.8},
+    {"stm_blackwolf", 61.3, 52.2},
+    {"stm_mirkfallon", 48.8, 45.9},
+    {"stm_charred", 35.0, 64.9},
+    {"stm_sun_rock_road", 53.25, 61.5},
+    {"stm_webwinder", 59.7, 71.9},
+    {"stm_mine", 75.6, 55.0},
+    {"stm_crag", 61.8, 62.5},
+    {"stm_greatwood", 82.3, 86.6},
+    {"stm_aparaje", 76.75, 91.25},
+    {"bar_honors_stand", 37.0, 27.2},
+    {"bar_forgotten_pools", 46.0, 24.4},
+    {"bar_lushwater", 45.3, 41.6},
+    {"bar_stagnant", 55.9, 39.6},
+    {"bar_thorn_hill", 60.2, 29.0},
+    {"bar_dry_hills", 44.7, 14.6},
+    {"bar_gold_road", 49.6, 13.6},
+    {"bar_sludge_fen", 55.2, 9.0},
+    {"bar_groldom", 55.5, 21.3},
+    {"bar_far_watch", 59.9, 21.2},
 }
 local seen = {}
 for _, a in ipairs(anchors) do
@@ -208,10 +260,10 @@ for _, front in pairs(Overlord.Fronts.Registry) do
         count = count + 1
     end
 end
-assert(count == 87) -- 2.0.3: Hillsbrad, 2 points -> 10; Tanaris: +10; 2.9.0: Riverglades, +10
+assert(count == 137) -- 2.0.3: Hillsbrad, 2 points -> 10; Tanaris: +10; 2.9.0: Riverglades, +10; 3.0.0: five fronts, +50
 classicAvailable = false
 for _, front in pairs(Overlord.Fronts.Registry) do
     front.resolvedMapID = nil
     assert(front.mapIDs[Overlord.Fronts:GetMapID(front.id)], "Alias-only client lost its map")
 end
-print("Forever capture locations: 87 references, capture detection and preferred Vanilla maps OK")
+print("Forever capture locations: 107 references, capture detection and preferred Vanilla maps OK")

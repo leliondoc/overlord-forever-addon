@@ -25,10 +25,22 @@ local function objectiveAtlasForOwner(owner)
     return Z.OBJECTIVE_NEUTRAL_ATLAS
 end
 
+-- The moving front: the capital of the other side can be assaulted one hour after its front opened
+-- (Campaign.lua). The second it opens to this faction, while that is still to come; nil: no wait.
+-- For a start made here only, never for what is heard.
+function Overlord.Zones:GetAssaultWait(zoneId, faction)
+    local C, fronts = Overlord.Campaign, Overlord.Fronts
+    if not C or not fronts or not fronts.CAMPAIGN or not faction then return nil end
+    local front = select(2, fronts:GetZone(zoneId))
+    if not front or zoneId ~= fronts:GetEnemyCapitalId(faction, front.id) then return nil end
+    local from = C:AssaultFrom(front.id)
+    return from and from > Overlord.ServerNow() and from or nil
+end
+
 -- A point the player's faction can attack now, on any front: not its own, not in progress,
 -- every point before it (for that faction) held by it, every other point of the front for
--- the enemy capital, and the front not on truce (onTruce is read here when the caller does
--- not know it). Read from the owners, not from the "available" status, which is only kept
+-- the enemy capital (and the hour its assault opens), and the front not on truce (onTruce is
+-- read here when the caller does not know it). Read from the owners, not from the "available" status, which is only kept
 -- up to date for the front the player stands on (other fronts' maps showed no yellow).
 function Overlord.Zones:IsZoneAttackable(zone, onTruce)
     local pf = Overlord.PlayerFaction
@@ -44,6 +56,7 @@ function Overlord.Zones:IsZoneAttackable(zone, onTruce)
         end
     end
     if zone.id == fronts:GetEnemyCapitalId(pf, front.id) then
+        if self:GetAssaultWait(zone.id, pf) then return false end
         for _, other in ipairs(front.zones or {}) do
             if other.id ~= zone.id and (other.owner ~= pf or other.status == "in_progress"
                 or other._loginSyncUnconfirmed) then
@@ -178,9 +191,6 @@ function Overlord.Zones:IsTruceRetired(at)
     at = tonumber(at) or (Overlord.ServerNow and Overlord.ServerNow()) or time()
     return TruceSecondsFor(at) == 0
 end
--- 1.7 : une nouvelle victoire sur un meme front ne compte que 6 h apres la precedente
--- (la capitale peut etre reprise entre-temps : le combat continue, sans bonus ni treve).
-local VICTORY_SPACING = 6 * 3600
 -- Fin de treve : la capitale tombee reste au vainqueur, re-horodatee une seconde apres
 -- l'epoch. Plus recente que l'etat d'un client 1.6.x (capitale rendue a l'epoch), elle
 -- l'emporte partout ; et l'ecart d'une seconde avec les autres zones (epoch) la signe.
@@ -461,6 +471,11 @@ function Overlord.Zones:GetInterruptedCaptureRevertOwner(zone)
     if not zone then return nil end
     -- StartHoldTimer pose owner = PlayerFaction identique a previousOwner sur defense d'un point deja allie.
     -- L'ancienne condition (~=) renvoyait nil -> zone "available" neutre apres LOSING au lieu du proprio.
+    -- 3.0.0: the point as it stood before the capture (kept with a capture of ours, and with one heard
+    -- from afar) says it first: the same defender for everybody. Without it most players saw a point
+    -- "taken from nobody", and some a neutral one "taken from" its own attacker.
+    local base = zone.status == "in_progress" and self:GetStableZoneView(zone)
+    if base and (base.owner or not self:GetBaseZoneFixedOwner(zone.id)) then return base.owner end
     if zone.previousOwner then
         return zone.previousOwner
     end
@@ -474,6 +489,12 @@ function Overlord.Zones:GetInterruptedCaptureRevertOwner(zone)
     return fixedOwner
 end
 
+-- The side a point counts for in every score: its defender while it is being taken (nil: nobody's).
+function Overlord.Zones:GetPointSide(zone)
+    if zone.status == "in_progress" then return self:GetInterruptedCaptureRevertOwner(zone) end
+    return zone.owner
+end
+
 -- Proprietaire a restaurer apres echec de capture (LOSING, ZS available, observateur stale).
 -- Complete GetInterruptedCaptureRevertOwner (deja corrige pour previousOwner + capitales) :
 -- sur zones type Faldir, sans previousOwner en memoire, on deduit le defenseur depuis l'assaillant
@@ -483,6 +504,7 @@ function Overlord.Zones:ResolveRevertOwnerAfterFailedCapture(zone)
     if not zone then return nil end
     local prev = self:GetInterruptedCaptureRevertOwner(zone)
     if prev then return prev end
+    if zone.status == "in_progress" and self:GetStableZoneView(zone) then return nil end -- (known neutral)
     -- Assaut depuis une branche « disponible » : previousOwner nil ; un capturedTime residuel
     -- (ancienne capture de la campagne) ne doit pas inventer un defenseur (ex. barrage -> faux bleu).
     if zone._assaultFromAvailable then
@@ -573,13 +595,32 @@ function Overlord.Zones:RestoreInProgressAfterOffline(zone, savedData, playerFac
 end
 
 -- Apres /reload : si la capture restauree n'a pas ete reprise sur le disque, abandonner.
-function Overlord.Zones:FinalizeRestoredInProgressAfterReload()
-    if not Overlord.ZoneDatabase then return end
+-- 3.0.0: also when we stand in no circle at all (that hold stayed in progress on our map alone), as
+-- soon as the game says where we stand: asked again each second, ten times at most. ZoneControl asks it
+-- too, for who left the circle later without taking the hold up again (dead, mounted).
+local function PlaceUnknown()
+    local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+    if not ok or not mapID then return true end
+    local front = Overlord.Fronts and Overlord.Fronts:ResolveFrontByMapID(mapID)
+    if front and front.id ~= Overlord.Fronts.activeFrontId and not Overlord.Fronts:IsFrontClosed(front.id) then return true end
+    local okPos, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+    return not okPos or not pos
+end
+function Overlord.Zones:FinalizeRestoredInProgressAfterReload(tries)
+    if not Overlord.ZoneDatabase or Overlord.InstanceSuspended then return end
+    if not tries and self._restoredAsked then return end -- (already asking)
+    self._restoredAsked = nil
     local changed = false
+    tries = tonumber(tries) or 0
     for _, zone in ipairs(Overlord.ZoneDatabase) do
         if zone.status == "in_progress" and zone._restoredInProgress and not zone.isHolding then
             local pz = self:GetCurrentPlayerZone()
-            if pz and pz.id ~= zone.id and zone.owner == Overlord.PlayerFaction then
+            if not pz and tries < 10 and PlaceUnknown() then
+                self._restoredAsked = true
+                C_Timer.After(1, function() Overlord.Zones:FinalizeRestoredInProgressAfterReload(tries + 1) end)
+                break
+            end
+            if (not pz or pz.id ~= zone.id) and zone.owner == Overlord.PlayerFaction then
                 zone._restoredInProgress = nil
                 self:RevertInterruptedCapture(zone, true)
                 changed = true
@@ -991,99 +1032,6 @@ function Overlord.Zones:ClearFrontVictories()
     OverlordDB.pointHolders = {}
     OverlordDB.pointTakes = nil
     OverlordDB.frontCapitalImmuneFrom = nil -- 1.7: no capital protection any more
-    if Overlord.Sync and Overlord.Sync.ClearTruceReleaseState then
-        Overlord.Sync:ClearTruceReleaseState()
-    end
-end
-
-function Overlord.Zones:SetVictoryCooldown(frontId, winningFaction, timestamp)
-    if not OverlordDB or not frontId or not winningFaction or not timestamp then return end
-    OverlordDB.frontVictories = OverlordDB.frontVictories or {}
-    OverlordDB.frontVictories[frontId] = {
-        timestamp = timestamp,
-        faction = winningFaction,
-    }
-    -- Champs historiques gardes alignes sur le front actif pour les anciens pairs.
-    OverlordDB.lastVictoryTimestamp = timestamp
-    OverlordDB.lastVictoryFaction = winningFaction
-    OverlordDB.lastVictoryFrontId = frontId
-end
-
--- Etat final unique d'une victoire totale : toute la carte du front appartient au gagnant.
-function Overlord.Zones:ForceSyncFrontToWinner(frontId, winningFaction, timestamp, resetKills)
-    local front = Overlord.Fronts and Overlord.Fronts:GetFront(frontId)
-    if not front or not front.zones or not winningFaction or not timestamp then return false end
-    local ts = tonumber(timestamp) or time()
-    -- 2.0.2, no truce: a point taken after the victory (by the loser, or retaken later by
-    -- the winner) is legitimate and newer. A client that learns the victory late keeps it
-    -- (every client that heard the victory in time holds it too); only what is dated before
-    -- is repainted.
-    local truceless = TruceSecondsFor(ts) == 0
-
-    for _, zone in ipairs(front.zones) do
-        if not (truceless and zone.owner and zone.status ~= "in_progress"
-                and not zone._loginSyncUnconfirmed and (tonumber(zone.capturedTime) or 0) > ts) then
-            if Overlord.CaptureLease and Overlord.CaptureLease.Complete then
-                Overlord.CaptureLease:Complete(zone)
-            end
-            self:ClearCaptureFinalUnattestedState(zone)
-            -- (A point the winner held keeps the name of who took it, under the victory's date.)
-            local heldGuild, heldName
-            if zone.owner == winningFaction and zone.status ~= "in_progress" then
-                heldGuild, heldName = self:GetPointHolder(zone)
-            end
-            zone.owner = winningFaction
-            zone.status = "captured"
-            zone.capturedTime = ts
-            zone.updatedAt = ts
-            self:SetPointHolder(zone.id, winningFaction, ts, heldGuild, heldName, true)
-            zone.isHolding = false
-            zone.holdAuthorityLocal = nil
-            zone.isContested = false
-            zone.isPaused = false
-            zone.holdTimeElapsed = 0
-            zone.holdStartTime = nil
-            zone.previousOwner = nil
-            zone.zsOfficialCapturerName = nil
-            zone._zsOfficialCapturerSeenAt = nil
-            zone.zsRelayCapturerName = nil
-            zone.zsRelayCapturerShard = nil
-            zone.lastZSSender = nil
-            zone._syncGateRemoteProgress = nil
-            zone._syncGateRemoteProgressUntil = nil
-            zone.holdTimeRequired = 120
-            if resetKills then
-                zone.killsCurrent = 0
-                zone.allyKillsCurrent = 0
-                zone.enemyKillsCurrent = 0
-            end
-        end
-    end
-
-    -- 2.0.2, no truce: the fallen capital is "kept" from the first second (the stamp a
-    -- truce end used to give it fifteen minutes later). Every client that repaints a
-    -- victory holds the same dates at once, whatever the order of its own bookkeeping,
-    -- and a kept capital is never read as a new victory.
-    if TruceSecondsFor(ts) == 0 and Overlord.Fronts.GetEnemyCapitalId then
-        local capitalId = Overlord.Fronts:GetEnemyCapitalId(winningFaction, frontId)
-        local capital = capitalId and select(1, Overlord.Fronts:GetZone(capitalId, frontId))
-        if capital and capital.owner == winningFaction then
-            local heldGuild, heldName = self:GetPointHolder(capital)
-            capital.capturedTime = ts + CAPITAL_KEPT_STAMP_OFFSET
-            capital.updatedAt = capital.capturedTime
-            self:SetPointHolder(capital.id, winningFaction, capital.capturedTime, heldGuild, heldName, true)
-        end
-    end
-
-    if Overlord.Fronts and Overlord.Fronts.activeFrontId == frontId and self.RebuildZoneLookup then
-        self:RebuildZoneLookup()
-    end
-    if Overlord.MarkDirty then Overlord:MarkDirty() end
-    if Overlord.UI then Overlord.UI:RequestRefresh() end
-    if Overlord.MapMarkers and Overlord.MapMarkers.RequestOverlayRefresh then
-        Overlord.MapMarkers:RequestOverlayRefresh()
-    end
-    return true
 end
 
 -- Treve post-victoire : tout le front est en pause apres une victoire totale (15 min).
@@ -1151,6 +1099,7 @@ function Overlord.Zones:RefreshInactiveFrontAvailability(frontId)
                 end
             end
             -- Capitale ennemie : exige tout le front capture (meme regle que le recalcul actif).
+            if available and self:GetAssaultWait(zone.id, pf) then available = false end
             if available and zone.id == Overlord.Fronts:GetEnemyCapitalId(pf, frontId) then
                 for _, z in ipairs(front.zones) do
                     if z.id ~= zone.id and (z.owner ~= pf or z.status ~= "captured"
@@ -1318,8 +1267,8 @@ function Overlord.Zones:KeepFrontConquestAtTruceEnd(frontId, epoch)
     return true
 end
 
--- Derniere victoire connue sur ce front (horloge serveur) : treve en cours, fin de treve
--- appliquee (epoch - 15 min) ou journal de domination (replique a tous, meme hors front).
+-- Derniere victoire connue sur ce front (horloge serveur) : treve en cours ou fin de treve
+-- appliquee (epoch - 15 min).
 function Overlord.Zones:GetPreviousFrontVictoryTs(frontId)
     if not frontId then return 0 end
     local latest = 0
@@ -1330,30 +1279,10 @@ function Overlord.Zones:GetPreviousFrontVictoryTs(frontId)
     local resetEpoch = OverlordDB and OverlordDB.frontTruceResetEpoch
         and math.floor(tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0) or 0
     if resetEpoch > 0 then latest = math.max(latest, resetEpoch - TruceSecondsOfEpoch(resetEpoch)) end
-    if Overlord.GetLatestDominationVictoryForFront then
-        local journalTs = Overlord:GetLatestDominationVictoryForFront(frontId)
-        latest = math.max(latest, math.floor(tonumber(journalTs) or 0))
-    end
     -- Une victoire de la campagne precedente ne retient rien apres le reset hebdo.
     local campaignStart = CurrentCampaignStartTs()
     if campaignStart > 0 and latest < campaignStart then return 0 end
     return latest
-end
-
--- Regle (b) : la meme victoire (a quelques secondes pres) reste valide ; une autre sur ce
--- front ne compte que 6 h apres la precedente. Retourne ok et l'heure a partir de laquelle
--- une victoire comptera. Meme decision partout : capteur, TV, VB et carte.
-function Overlord.Zones:IsFrontVictoryAllowed(frontId, victoryTs)
-    victoryTs = math.floor(tonumber(victoryTs) or 0)
-    local previous = self:GetPreviousFrontVictoryTs(frontId)
-    if previous <= 0 or victoryTs <= 0 then return true, 0 end
-    if math.abs(victoryTs - previous) <= CAPITAL_STAMP_SLACK then return true, 0 end
-    local allowedFrom = previous + VICTORY_SPACING
-    return victoryTs >= allowedFrom, allowedFrom
-end
-
-function Overlord.Zones:GetVictorySpacingSeconds()
-    return VICTORY_SPACING
 end
 
 local function FrontZoneView(zone, frontId)
@@ -1379,42 +1308,6 @@ function Overlord.Zones:IsKeptCapitalStamp(frontId, capital)
     return false
 end
 
--- 2.0.2: the victory checks read this one. A kept stamp left by a truce end is never a
--- new victory. A truce-less victory's own stamp (capital at victory + 1 with the points
--- at the victory, see ForceSyncFrontToWinner) is one only for a client that has not filed
--- that victory yet: a client that got the repainted front before the victory itself must
--- still believe it (record, screen, 6 h spacing), and one that filed it is not told it
--- again (after a /reload, by a replayed announcement). In the first 15 min after
--- TRUCELESS_FROM a truce of the day before could end there: read as kept, as before.
-function Overlord.Zones:IsKeptCapitalAfterTruce(frontId, capital)
-    if not self:IsKeptCapitalStamp(frontId, capital) then return false end
-    local ct = math.floor(tonumber(capital.capturedTime) or 0)
-    if TruceSecondsFor(ct - CAPITAL_KEPT_STAMP_OFFSET - CAPITAL_VICTORY_COOLDOWN) > 0 then return true end
-    local filed = OverlordDB and type(OverlordDB.frontTruceResetEpoch) == "table"
-        and math.floor(tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0) or 0
-    return filed > 0 and math.abs(filed - (ct - CAPITAL_KEPT_STAMP_OFFSET)) <= CAPITAL_STAMP_SLACK
-end
-
--- 2.0.2: the truce-less victory filed for this front (its moment and winner), read from
--- the map itself: the fallen capital still held by the winner with the victory's kept
--- stamp. nil when none, or when the capital was retaken since (nobody could prove it).
-function Overlord.Zones:GetFiledTrucelessVictory(frontId)
-    local vts = OverlordDB and type(OverlordDB.frontTruceResetEpoch) == "table"
-        and math.floor(tonumber(OverlordDB.frontTruceResetEpoch[frontId]) or 0) or 0
-    if vts <= 0 or TruceSecondsFor(vts) > 0 or not Overlord.Fronts or not Overlord.Fronts.GetEnemyCapitalId then
-        return nil
-    end
-    for _, winner in ipairs({ "Alliance", "Horde" }) do
-        local capId = Overlord.Fronts:GetEnemyCapitalId(winner, frontId)
-        local cap = capId and select(1, Overlord.Fronts:GetZone(capId, frontId))
-        if cap and cap.owner == winner and cap.status ~= "in_progress"
-            and math.abs(math.floor(tonumber(cap.capturedTime) or 0) - (vts + CAPITAL_KEPT_STAMP_OFFSET)) <= CAPITAL_STAMP_SLACK then
-            return vts, winner
-        end
-    end
-    return nil
-end
-
 -- Fin de treve deja recue par ZA avant FR (ou vue au login) : la capitale du perdant est
 -- restee au vainqueur, re-horodatee une seconde apres l'epoch.
 function Overlord.Zones:LocalStateShowsKeptConquest(frontId, winningFaction, resetEpoch)
@@ -1424,19 +1317,6 @@ function Overlord.Zones:LocalStateShowsKeptConquest(frontId, winningFaction, res
     if not cap or cap.status == "in_progress" or cap.owner ~= winningFaction then return false end
     return math.abs((tonumber(cap.capturedTime) or 0) - (resetEpoch + CAPITAL_KEPT_STAMP_OFFSET))
         <= CAPITAL_STAMP_SLACK
-end
-
--- Vainqueur d'une fin de treve lu sur la carte seule (retardataire sans victoire connue) :
--- nil si les deux camps correspondent.
-function Overlord.Zones:KeptConquestWinnerFromMap(frontId, epoch)
-    local winner
-    for _, faction in ipairs({ "Alliance", "Horde" }) do
-        if self:LocalStateShowsKeptConquest(frontId, faction, epoch) then
-            if winner then return nil end
-            winner = faction
-        end
-    end
-    return winner
 end
 
 -- Fin de treve : la conquete reste entiere, la capitale tombee comprise.
@@ -1466,9 +1346,6 @@ function Overlord.Zones:ApplyFrontTruceEndReset(frontId, resetEpoch, fromSync)
     OverlordDB.frontTruceResetEpoch[frontId] = resetEpoch
     self:ClearFrontVictory(frontId)
 
-    if Overlord.Sync and Overlord.Sync.ResetVictoryFlagForFront then
-        Overlord.Sync:ResetVictoryFlagForFront(frontId)
-    end
 
     Overlord:MarkDirty()
     if Overlord.SaveState then Overlord:SaveState() end
@@ -1587,9 +1464,6 @@ local function PrunePhantomFrontVictory(frontId, victoryTs)
         OverlordDB.frontTruceResetEpoch[frontId] = victoryTs
     end
     Overlord.Zones:ClearFrontVictory(frontId)
-    if Overlord.Sync and Overlord.Sync.ResetVictoryFlagForFront then
-        Overlord.Sync:ResetVictoryFlagForFront(frontId)
-    end
 end
 
 -- Verifie tous les fronts dont la treve de 15 min est terminee.
@@ -1598,9 +1472,6 @@ function Overlord.Zones:TryExpireFrontTruces()
     -- Coupure en instance : ni fin de treve, ni message, ni FR (le ticker reprend apres).
     if Overlord.InstanceSuspended then return end
     self:CheckCapitalLiberations()
-    if Overlord.Sync and Overlord.Sync.RetryPendingTruceReleases then
-        Overlord.Sync:RetryPendingTruceReleases()
-    end
     local victories = OverlordDB.frontVictories
     if not victories then return end
 
@@ -1706,6 +1577,7 @@ function Overlord.Zones:IsZoneAvailable(zoneId)
     -- L'objectif final (base ennemie) nécessite TOUTES les autres zones complètement capturées
     local enemyBaseId = Overlord.Fronts and Overlord.Fronts:GetEnemyCapitalId(Overlord.PlayerFaction)
     if zoneId == enemyBaseId then
+        if self:GetAssaultWait(zoneId, Overlord.PlayerFaction) then return false end
         for _, z in ipairs(Overlord.ZoneDatabase) do
             if z.id ~= zoneId and (z.owner ~= Overlord.PlayerFaction
                 or z.status ~= "captured"
@@ -1780,7 +1652,7 @@ function Overlord.Zones:GetCurrentPlayerZone()
         if front.id ~= Overlord.Fronts.activeFrontId then
             return nil
         end
-        -- (The active front stays the one last visited: it may be closed today.)
+        -- (The active front stays the one last visited: it may be closed.)
         if Overlord.Fronts.IsFrontClosed and Overlord.Fronts:IsFrontClosed(front.id) then return nil end
         local frontMapID = Overlord.Fronts:GetMapID(front.id)
         if not frontMapID then return nil end
@@ -2213,6 +2085,7 @@ function Overlord.Zones:_DoUpdateAvailableZones(suppressNotifications)
             if prereqsMet then
                 local enemyBaseId = Overlord.Fronts and Overlord.Fronts:GetEnemyCapitalId(pf)
                 if zone.id == enemyBaseId then
+                    if self:GetAssaultWait(zone.id, pf) then prereqsMet, hardLock = false, true end
                     for _, z in ipairs(Overlord.ZoneDatabase) do
                         if z.id ~= zone.id then
                             local blocked, hard = ZoneBlocksAvailability(z, pf)
@@ -2254,4 +2127,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Zones.lua"] = function() return { CAPITAL_HOLD_TIME = CAPITAL_HOLD_TIME, CAPITAL_VICTORY_COOLDOWN = CAPITAL_VICTORY_COOLDOWN, VICTORY_SPACING = VICTORY_SPACING, CAPITAL_KEPT_STAMP_OFFSET = CAPITAL_KEPT_STAMP_OFFSET, CAPITAL_STAMP_SLACK = CAPITAL_STAMP_SLACK, cachedDisplayOrder = cachedDisplayOrder, cachedDisplayFaction = cachedDisplayFaction, cachedDisplayFrontId = cachedDisplayFrontId, cachedPlayerZone = cachedPlayerZone, cachedPlayerZoneTime = cachedPlayerZoneTime, ZoneLookup = ZoneLookup, VICTORY_PROOF_LATE_SECONDS = VICTORY_PROOF_LATE_SECONDS, NormalizePlayerOwnedZoneStatus = NormalizePlayerOwnedZoneStatus, capitalOwnerSeen = capitalOwnerSeen, mapAspectRatio = mapAspectRatio, mapAspectCalculatedFor = mapAspectCalculatedFor, PLAYER_ZONE_CACHE_TTL = PLAYER_ZONE_CACHE_TTL, captureCancelledCooldowns = captureCancelledCooldowns, availableAnnounced = availableAnnounced, CAPTURE_CANCELLED_COOLDOWN = CAPTURE_CANCELLED_COOLDOWN, MineLookup = MineLookup, mineMapIDs = mineMapIDs, cachedPlayerMine = cachedPlayerMine, cachedPlayerMineTime = cachedPlayerMineTime, PLAYER_MINE_CACHE_TTL = PLAYER_MINE_CACHE_TTL, resourceContextByMapID = resourceContextByMapID, _lastUpdateAvailableAt = _lastUpdateAvailableAt, _updateAvailablePending = _updateAvailablePending, _updateAvailableSuppressNotifications = _updateAvailableSuppressNotifications, UPDATE_AVAILABLE_MIN_INTERVAL = UPDATE_AVAILABLE_MIN_INTERVAL } end
+Overlord.MemoryParts["Zones.lua"] = function() return { CAPITAL_HOLD_TIME = CAPITAL_HOLD_TIME, CAPITAL_VICTORY_COOLDOWN = CAPITAL_VICTORY_COOLDOWN, CAPITAL_KEPT_STAMP_OFFSET = CAPITAL_KEPT_STAMP_OFFSET, CAPITAL_STAMP_SLACK = CAPITAL_STAMP_SLACK, cachedDisplayOrder = cachedDisplayOrder, cachedDisplayFaction = cachedDisplayFaction, cachedDisplayFrontId = cachedDisplayFrontId, cachedPlayerZone = cachedPlayerZone, cachedPlayerZoneTime = cachedPlayerZoneTime, ZoneLookup = ZoneLookup, VICTORY_PROOF_LATE_SECONDS = VICTORY_PROOF_LATE_SECONDS, NormalizePlayerOwnedZoneStatus = NormalizePlayerOwnedZoneStatus, capitalOwnerSeen = capitalOwnerSeen, mapAspectRatio = mapAspectRatio, mapAspectCalculatedFor = mapAspectCalculatedFor, PLAYER_ZONE_CACHE_TTL = PLAYER_ZONE_CACHE_TTL, captureCancelledCooldowns = captureCancelledCooldowns, availableAnnounced = availableAnnounced, CAPTURE_CANCELLED_COOLDOWN = CAPTURE_CANCELLED_COOLDOWN, MineLookup = MineLookup, mineMapIDs = mineMapIDs, cachedPlayerMine = cachedPlayerMine, cachedPlayerMineTime = cachedPlayerMineTime, PLAYER_MINE_CACHE_TTL = PLAYER_MINE_CACHE_TTL, resourceContextByMapID = resourceContextByMapID, _lastUpdateAvailableAt = _lastUpdateAvailableAt, _updateAvailablePending = _updateAvailablePending, _updateAvailableSuppressNotifications = _updateAvailableSuppressNotifications, UPDATE_AVAILABLE_MIN_INTERVAL = UPDATE_AVAILABLE_MIN_INTERVAL } end

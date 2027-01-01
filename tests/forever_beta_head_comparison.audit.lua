@@ -68,7 +68,7 @@ local function client(name, faction)
     function s:SendSyncRequest() return false end
     function s:OnAddonMessage(_, message)
         local kind, payload = strsplit(":", message, 2)
-        if kind == "LK" or kind == "ZA" or kind == "VB" then
+        if kind == "LK" or kind == "ZA" or kind == "MS" then
             a.received[kind] = a.received[kind] or {}
             a.received[kind][payload] = true
         end
@@ -140,7 +140,7 @@ for t = 0, duration - 1, 60 do
             local payload = "1790016000:global:front" .. front .. ",A," .. victoryTs .. ","
                 .. victoryTs .. ",20,1000"
             dxOffered = dxOffered + 1
-            if bridge.Relay:Send("VB", payload) then
+            if bridge.Relay:Send("MS", payload) then
                 dxAccepted = dxAccepted + 1
             end
         end
@@ -182,12 +182,12 @@ print(string.format("source=%s duration=%ds phased=%s NH offered=%d admitted=%d 
     lkOffered, lkAccepted, count(destination.received.LK),
     (kinds.LK or {}).bytes or 0, (kinds.LK or {}).dropped or 0,
     mapOffered, mapAccepted, count(destination.received.ZA),
-    dxOffered, dxAccepted, count(destination.received.VB),
+    dxOffered, dxAccepted, count(destination.received.MS),
     stats.sent, stats.dropped, tostring(stats.localRejected),
     tostring(stats.relayRejected), tostring(stats.displaced), tostring(stats.expired)))
 return {
     offeredLK = lkOffered, deliveredLK = count(destination.received.LK),
     deliveredZA = count(destination.received.ZA), offeredDX = dxOffered,
-    deliveredDX = count(destination.received.VB), stats = stats,
+    deliveredDX = count(destination.received.MS), stats = stats,
     kinds = kinds, friends = friends, elapsed = now - 100,
 }

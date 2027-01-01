@@ -353,7 +353,7 @@ end
 
 local function CreateCallHorn(f, kind)
     local spec = CALL_HORNS[kind]
-    -- (On a front closed today, the reason is the day, not the place.)
+    -- (On a closed front, the reason is the front line, not the place.)
     local function closedText()
         return kind == "faction" and Overlord.ClosedFrontHere and Overlord:GetDayFrontClosedText() or nil
     end

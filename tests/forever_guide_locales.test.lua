@@ -17,7 +17,7 @@ local guideKeys = {
     "GUIDE_SECTION_RANKS", "GUIDE_RANKS_BODY",
     "GUIDE_BAR_LABEL", "GUIDE_TITLE", "GUIDE_CLOSE", "GUIDE_NEXT", "GUIDE_PREV",
     "GUIDE_PAGE_INDICATOR", "FRONT_TRUCE_ENDED_KEPT", "FRONT_CAPITAL_LIBERATED",
-    "FRONT_VICTORY_TOO_SOON", "FORTRESS_CAPTURE_AVAILABLE",
+    "FORTRESS_CAPTURE_AVAILABLE",
     "HELP_GUILD_LANE", "GUILD_LANE_ON", "GUILD_LANE_OFF",
 }
 
@@ -49,14 +49,12 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
     assert(countSlots(L.LB_SYNC_TIP_PROGRESS, "d") == 1 and countSlots(L.LB_SYNC_TIP_PROGRESS, "s") == 1,
         loc .. ": badge progress line needs one %d and one %s")
     assert(string.format(L.LB_SYNC_TIP_PROGRESS, 2, "1,234"):find("1,234", 1, true))
-    -- 1.7: the fallen capital stays taken; liberation and the 6 h victory spacing.
+    -- 1.7: the fallen capital stays taken; liberation.
     assert(countSlots(L.FRONT_TRUCE_ENDED_KEPT, "s") == 1, loc .. ": truce-end line needs the front")
     assert(countSlots(L.FRONT_CAPITAL_LIBERATED, "s") == 2, loc .. ": liberation line needs capital + front")
-    assert(countSlots(L.FRONT_VICTORY_TOO_SOON, "s") == 2, loc .. ": too-soon line needs front + time")
-    assert(string.format(L.FRONT_VICTORY_TOO_SOON, "F", "21:40"):find("21:40", 1, true))
-    -- The victory spacing shown to players matches the code (6 h), the call to arms 4 h.
-    -- Whole numbers only (a "16" or "24" would not do).
-    assert(L.GUIDE_SIEGE_BODY:find("%f[%d]6%f[%D]"), loc .. ": siege text lost the victory spacing")
+    -- The delays shown to players match the code (3.0.0: the assault gate and the siege of a
+    -- city, 60 min each), the call to arms 4 h. Whole numbers only.
+    assert(L.GUIDE_SIEGE_BODY:find("%f[%d]60%f[%D]"), loc .. ": siege text lost the 60 minutes")
     assert(L.GUIDE_FACTION_CALL_BODY:find("%f[%d]4%f[%D]"), loc .. ": call to arms lost its cooldown")
     -- No text still promises the old capital protection (gone in 1.7.0).
     for _, key in ipairs({ "GUIDE_SIEGE_BODY", "GUIDE_PROGRESS_BODY", "CAPTURE_BLOCKED_RULES" }) do
@@ -84,8 +82,6 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
     for _, word in ipairs({ "truce", "trêve", "tregua", "Waffenstillstand", "перемир", "trégua", "休战" }) do
         assert(not blocked:find(word, 1, true), loc .. ": CAPTURE_BLOCKED_RULES_NOTRUCE still names the truce")
     end
-    -- The 15-minute truce, on every front.
-    assert(L.GUIDE_SIEGE_BODY:find("%f[%d]15%f[%D]"), loc .. ": siege text lost the truce length")
     -- 2.0.3: Hillsbrad is a front like the others. The progress text names it with the
     -- six other fronts and no longer has a brawl line (nor a truce of its own).
     assert(L.GUIDE_PROGRESS_BODY_NOTRUCE == nil, loc .. ": the progress text still has a truce variant")
@@ -107,16 +103,26 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
     end
     assert(not L.GUIDE_OUTPOST_BODY:find(L.ZONE_NAMES.hillsbrad_tarren_mill, 1, true),
         loc .. ": the outpost text still says Hillsbrad has none")
-    -- 2.0.2: the siege text without the truce, shown once it is retired
-    -- (Zones.TRUCELESS_FROM). Same lines, the fifteen minutes gone, nothing else.
-    for _, key in ipairs({ "GUIDE_SIEGE_BODY" }) do
-        local with, without = L[key], L[key .. "_NOTRUCE"]
-        assert(type(without) == "string" and without ~= with, loc .. ": " .. key .. " has no text without the truce")
-        assert(not without:find("%f[%d]15%f[%D]"), loc .. ": " .. key .. "_NOTRUCE still gives the truce length")
-        local _, linesWith = with:gsub("\n", "")
-        local _, linesWithout = without:gsub("\n", "")
-        assert(linesWith == linesWithout, loc .. ": " .. key .. "_NOTRUCE lost or gained a line")
-        assert(#without < #with and #without > #with - 80, loc .. ": " .. key .. "_NOTRUCE changed more than the truce")
+    -- 3.0.0: the moving front. No truce left, so one siege text only; the campaign's lines and
+    -- the slots the code fills, in the same order in every language.
+    assert(L.GUIDE_SIEGE_BODY_NOTRUCE == nil, loc .. ": a second siege text is still defined")
+    for key, slots in pairs({
+        CAMPAIGN_FRONT_MOVED = "sss", CAMPAIGN_CITY_SIEGE = "sds", CAMPAIGN_CITY_FALLEN = "ss",
+        CAMPAIGN_CITY_OVER = "ss", CAMPAIGN_LINE_FIXED = "s",
+        CAMPAIGN_ASSAULT_AT = "s", CAMPAIGN_CITY_GOAL_ATTACK = "ssd", CAMPAIGN_CITY_GOAL_DEFEND = "ssd",
+        CAMPAIGN_BANNER_HELD = "ss", CAMPAIGN_CITY_SIEGE_DEFEND = "sds", UI_CAPTURE_OFF_ROAD = "", CAMPAIGN_TIP_OPEN = "s",
+        CAMPAIGN_TIP_NEXT = "ss", CAMPAIGN_TIP_CITY = "s", FRONT_HELD_TAG = "s",
+        CAMPAIGN_NOTICE_TITLE = "", CAMPAIGN_NOTICE_LEAD = "", CAMPAIGN_NOTICE_T1 = "", CAMPAIGN_NOTICE_B1 = "", CAMPAIGN_NOTICE_T2 = "",
+        CAMPAIGN_NOTICE_B2 = "", CAMPAIGN_NOTICE_T3 = "", CAMPAIGN_NOTICE_B3 = "", CAMPAIGN_NOTICE_GO = "",
+        KILLBAR_TITLE = "s", KILLBAR_TIP_TITLE = "", KILLBAR_TIP_RULE = "",
+    }) do
+        assert(type(L[key]) == "string" and L[key] ~= "", loc .. " misses " .. key)
+        local found = {}
+        for slot in L[key]:gmatch("%%([sd])") do found[#found + 1] = slot end
+        assert(table.concat(found) == slots, loc .. ": " .. key .. " slots " .. table.concat(found) .. ", expected " .. slots)
+    end
+    for _, key in ipairs({ "POPUP_ONE_FRONT_TITLE", "DAY_FRONT_ENDS_IN", "FRONT_VICTORY_TOO_SOON", "CAMPAIGN_CITY_FALLEN_NOGUILD" }) do
+        assert(L[key] == nil, loc .. ": the removed text " .. key .. " is still defined")
     end
     -- Commands are quoted exactly as Commands.lua parses them, after every later locale
     -- fix (an old Shard -> Layer rewrite once turned /ov layer into /ov shard).

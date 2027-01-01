@@ -312,6 +312,7 @@ function Overlord.GeneralMap:RefreshContinent()
                     if pin then
                         pin.entry = entry
                         local ox, oy = GetOverlayPoint(canvas, parent, nx * cw, ny * ch)
+                        if mm.StaffClear then ox, oy = mm:StaffClear(key, ox, oy, iconSize) end
                         if ox and oy and PlaceMapPinCenter(pin, parent, ox, oy, iconSize) then
                             anyShown = true
                         else

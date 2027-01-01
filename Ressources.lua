@@ -18,8 +18,6 @@ local BARRICADE_INCREASE = 60
 local REINFORCE_MIN_HOLD = 30
 
 -- Source unique pour les textes (Locales.ApplyGoldLocaleStrings) et ZoneControl
-local VICTORY_DOMINATION_BONUS = 0.02
-
 Overlord.RessourcesConstants = {
     GOLD_MAX = GOLD_MAX,
     GOLD_SPEND_COST = GOLD_SPEND_COST,
@@ -29,7 +27,6 @@ Overlord.RessourcesConstants = {
     REINFORCE_REDUCTION = REINFORCE_REDUCTION,
     BARRICADE_INCREASE = BARRICADE_INCREASE,
     REINFORCE_MIN_HOLD = REINFORCE_MIN_HOLD,
-    VICTORY_DOMINATION_BONUS = VICTORY_DOMINATION_BONUS,
 }
 
 -- Stock des mines : reserve partagee par site (100 max), drainee par le farm passif.
@@ -760,4 +757,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["Ressources.lua"] = function() return { GOLD_MAX = GOLD_MAX, GOLD_PASSIVE_INTERVAL = GOLD_PASSIVE_INTERVAL, GOLD_PASSIVE_AMOUNT = GOLD_PASSIVE_AMOUNT, GOLD_NODE_BONUS = GOLD_NODE_BONUS, GOLD_SPEND_COST = GOLD_SPEND_COST, REINFORCE_REDUCTION = REINFORCE_REDUCTION, BARRICADE_INCREASE = BARRICADE_INCREASE, REINFORCE_MIN_HOLD = REINFORCE_MIN_HOLD, VICTORY_DOMINATION_BONUS = VICTORY_DOMINATION_BONUS, MINE_STOCK_MAX = MINE_STOCK_MAX, MINE_REGEN_INTERVAL = MINE_REGEN_INTERVAL, gold = gold, reinforceActive = reinforceActive, barricadeActive = barricadeActive, mineStocks = mineStocks, mineStockTimers = mineStockTimers, depletedMineIds = depletedMineIds, resourcesRestored = resourcesRestored, mineTicker = mineTicker, resourceTickerFast = resourceTickerFast, resourceTickLastAt = resourceTickLastAt, mineAccumulator = mineAccumulator, currentMineId = currentMineId, MINE_ALERT_COOLDOWN = MINE_ALERT_COOLDOWN, lastMineAlert = lastMineAlert, mineVisitForMn = mineVisitForMn, resFrame = resFrame, FCT_POOL_SIZE = FCT_POOL_SIZE, FCT_DURATION = FCT_DURATION, FCT_RISE = FCT_RISE, fctPool = fctPool, fctIndex = fctIndex, fctAnchor = fctAnchor, MINING_SPELL_IDS = MINING_SPELL_IDS, minePvpHintAt = minePvpHintAt, DRUID_MOUNT_FORM_SPELL_ID = DRUID_MOUNT_FORM_SPELL_ID, playerIsDruid = playerIsDruid, HUD_PANEL_WIDTH = HUD_PANEL_WIDTH, topHudThemeCache = topHudThemeCache, topHudBackdropCache = topHudBackdropCache } end
+Overlord.MemoryParts["Ressources.lua"] = function() return { GOLD_MAX = GOLD_MAX, GOLD_PASSIVE_INTERVAL = GOLD_PASSIVE_INTERVAL, GOLD_PASSIVE_AMOUNT = GOLD_PASSIVE_AMOUNT, GOLD_NODE_BONUS = GOLD_NODE_BONUS, GOLD_SPEND_COST = GOLD_SPEND_COST, REINFORCE_REDUCTION = REINFORCE_REDUCTION, BARRICADE_INCREASE = BARRICADE_INCREASE, REINFORCE_MIN_HOLD = REINFORCE_MIN_HOLD, MINE_STOCK_MAX = MINE_STOCK_MAX, MINE_REGEN_INTERVAL = MINE_REGEN_INTERVAL, gold = gold, reinforceActive = reinforceActive, barricadeActive = barricadeActive, mineStocks = mineStocks, mineStockTimers = mineStockTimers, depletedMineIds = depletedMineIds, resourcesRestored = resourcesRestored, mineTicker = mineTicker, resourceTickerFast = resourceTickerFast, resourceTickLastAt = resourceTickLastAt, mineAccumulator = mineAccumulator, currentMineId = currentMineId, MINE_ALERT_COOLDOWN = MINE_ALERT_COOLDOWN, lastMineAlert = lastMineAlert, mineVisitForMn = mineVisitForMn, resFrame = resFrame, FCT_POOL_SIZE = FCT_POOL_SIZE, FCT_DURATION = FCT_DURATION, FCT_RISE = FCT_RISE, fctPool = fctPool, fctIndex = fctIndex, fctAnchor = fctAnchor, MINING_SPELL_IDS = MINING_SPELL_IDS, minePvpHintAt = minePvpHintAt, DRUID_MOUNT_FORM_SPELL_ID = DRUID_MOUNT_FORM_SPELL_ID, playerIsDruid = playerIsDruid, HUD_PANEL_WIDTH = HUD_PANEL_WIDTH, topHudThemeCache = topHudThemeCache, topHudBackdropCache = topHudBackdropCache } end

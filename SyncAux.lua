@@ -555,25 +555,9 @@ end
 
 
 
--- Expediteur dont WoW ou Battle.net a authentifie le nom : membre du groupe, ou
--- paquet recu de son auteur lui-meme (canal, whisper, BNet, dispatch relais a 0 saut).
--- Une origine relayee est ecrite par la passerelle et peut etre n'importe quel nom :
--- elle ne suffit jamais a appliquer une victoire (TV) ni un bonus historique (VB).
--- A ne pas confondre avec IsKnownRelayPeer, qui repond seulement
--- "ce nom est un client Overlord vu recemment".
-function Overlord.Sync:IsAuthenticatedDirectSender(sender)
-    if not sender or sender == "" then return false end
-    local net = Overlord.Relay
-    -- Une origine relayee d'abord : un nom de membre du groupe ecrit par une
-    -- passerelle n'est pas ce membre.
-    if net and net.IsDispatching and net:IsDispatching(sender) then
-        return not (net.IsRelayedOrigin and net:IsRelayedOrigin(sender))
-    end
-    return true
-end
-
 -- "Ce nom est un client Overlord entendu dans les 300 s" (route relais connue).
--- Ce n'est PAS une authentification : voir IsAuthenticatedDirectSender.
+-- Ce n'est PAS une authentification : une origine relayee est ecrite par la passerelle et
+-- peut etre n'importe quel nom.
 function Overlord.Sync:IsKnownRelayPeer(sender)
     local net = Overlord.Relay
     return net ~= nil and net:IsPeer(sender) == true
@@ -587,7 +571,7 @@ end
 
 -- Diffusion a tous les clients Overlord par le relais (canal de faction, groupe,
 -- ponts Battle.net vers l'autre faction). Les payloads "extras" partent dans le
--- meme ordre (TV puis VB). Les anciens parametres de fan-out (max, delai, force)
+-- meme ordre. Les anciens parametres de fan-out (max, delai, force)
 -- sont acceptes et ignores.
 function Overlord.Sync:BroadcastToRelay(msgType, payload, _, _, _, extras)
     return BroadcastViaBeta(msgType, payload, extras)
@@ -828,7 +812,9 @@ function Overlord.Sync:GetEnemyCaptureFinalDiagnostics()
     return "Enemy capture finals (C / ZS captured / lease end): " .. table.concat(parts, ", ") .. "." .. tail
 end
 
--- 2.0.8: front mark. A capture (C) and a zone state (ZS) end with ":~f<mark>", the mark
+-- 2.0.8: front mark. A capture (C), a zone state (ZS) and a victory (TV) end with
+-- ":~f<mark><token>". token (3.0.0): the last step of that continent's front line, 9 characters
+-- (Campaign.lua), heard before anything may refuse the message (HearFrontToken). mark: the mark
 -- of the sender's front: its point ids, order-free, the front id and FRONT_RULES. The
 -- SAME data as the map layout "~y" (Relay LocalMapLayout: every point id), front by
 -- front: when two versions refuse each other's maps (other point ids), they now also
@@ -840,7 +826,8 @@ end
 -- floor (FrontMarkRefuses). Every C and ZS we send must therefore carry the mark: a copy
 -- that would not fit is not sent at all (WithFrontMark returns nil). The mark goes
 -- last, after any optional field, so an older reader finds it in a slot it ignores
--- (ZS 14-17: not a Q or W, not a number). FRONT_RULES cuts live captures between versions:
+-- (ZS 14-17: not a Q or W, not a number). Only the mark refuses a message, never the token: a
+-- client one step behind or ahead still takes it. FRONT_RULES cuts live captures between versions:
 -- raise it only together with a change of "~y" (Relay MAP_LAYOUT_SALT, or the zone ids),
 -- never alone.
 Overlord.Sync.FRONT_RULES = 1
@@ -876,25 +863,42 @@ function Overlord.Sync:GetFrontMark(zoneId)
     return out
 end
 
--- Our payload with our front's mark; nil when the zone is on no front or the mark would
--- not fit: an unmarked copy is ignored everywhere, so it is not sent (sizes are pinned by
--- tests/forever_front_mark.test.lua, the longest real payload keeps a wide margin).
+-- Our payload with our front's mark and the last step of its continent; nil when the zone is on no
+-- front or they would not fit: an unmarked copy is ignored everywhere, so it is not sent (sizes are
+-- pinned by tests/forever_front_mark.test.lua).
 function Overlord.Sync:WithFrontMark(zoneId, payload, limit)
     if type(payload) ~= "string" then return nil end
     local mark = self:GetFrontMark(zoneId)
     if not mark then return nil end
+    local campaign = Overlord.Campaign
     local marked = payload .. ":~f" .. mark
+        .. (campaign and campaign:Token(select(2, Overlord.Fronts:GetZone(zoneId)).id) or "000000000")
     if #marked > (limit or 250) then return nil end
     return marked
 end
 
 -- Splits a received payload: the payload as an unmarked sender would have sent it,
--- and the mark (nil without one).
+-- the mark and the token (nil without them).
 function Overlord.Sync:TakeFrontMark(payload)
-    if type(payload) ~= "string" or #payload < 7 or payload:byte(-6) ~= 126 then return payload, nil end
-    local body, mark = payload:match("^(.*):~f(%w%w%w%w)$")
+    if type(payload) ~= "string" or #payload < 16 or payload:byte(-15) ~= 126 then return payload, nil end
+    local body, mark, token = payload:match("^(.*):~f(%w%w%w%w)(%w%w%w%w%w%w%w%w%w)$")
     if not body then return payload, nil end
-    return body, mark
+    return body, mark, token
+end
+
+-- The step a capture or a state carries, heard whatever becomes of the message itself (an echo, a
+-- late copy, a closed front). faction: its author's side.
+function Overlord.Sync:HearFrontToken(zoneId, mark, token, faction)
+    local campaign = Overlord.Campaign
+    if not campaign or not token or self:GetFrontMark(zoneId) ~= mark then return end
+    local front = select(2, Overlord.Fronts:GetZone(zoneId))
+    local enemy = (faction == "Alliance" or faction == "Horde") and faction ~= Overlord.PlayerFaction
+    -- (Nearly every tick of an assault says the step we hold: nothing is decoded for it.)
+    if token == campaign:Token(front.id) then
+        if enemy then campaign:NoteEnemyHeard() end
+        return
+    end
+    campaign:Hear(campaign:ContinentOf(front.id), token, enemy)
 end
 
 -- True when a marked message comes from another layout of this zone's front.
@@ -909,16 +913,16 @@ function Overlord.Sync:FrontMarkRefuses(zoneId, mark)
     return true
 end
 
--- One front per day (Fronts.ONE_FRONT_PER_DAY). A lasting fact about a front (capture, victory)
--- is judged by its own date, so every client gives the same answer whenever it hears it; what
--- only passes (an assault under way, a defence report) must also be about the front open now.
--- owner: for a point said held (a capital given back to its own side keeps the date of the week's
--- start: that end of an assault passes any day, as in the maps).
+-- The moving front (Campaign.lua): does this fact leave the map as it is? Judged by its own date
+-- against the opening of its front, never by its arrival: the same answer at every client. What only
+-- passes (an assault under way, a defence report) must also be about a front open now.
+-- owner: for a point said held (the capital of the other side never is: taken, it moved the line).
 function Overlord.Sync:DayRefusesFact(zoneId, rawTs, ts, owner)
     local fronts = Overlord.Fronts
-    if owner and fronts and fronts.IsEntryOpen and fronts:IsEntryOpen(zoneId, owner, rawTs) == true
-        and fronts:IsEntryOpen(zoneId, owner, ts) == true then return false end
-    if not fronts or not fronts.IsRemoteFactOpen or not fronts.GetZone then return false end
+    if not fronts or not fronts.IsEntryOpen or not fronts.GetZone then return false end
+    if owner then
+        return not (fronts:IsEntryOpen(zoneId, owner, rawTs) and fronts:IsEntryOpen(zoneId, owner, ts))
+    end
     local front = select(2, fronts:GetZone(zoneId))
     return front ~= nil and not fronts:IsRemoteFactOpen(front.id, rawTs, ts)
 end
@@ -927,20 +931,6 @@ function Overlord.Sync:IsPointClosedToday(zoneId)
     if not fronts or not fronts.IsFrontClosed or not fronts.GetZone then return false end
     local front = select(2, fronts:GetZone(zoneId))
     return front ~= nil and fronts:IsFrontClosed(front.id)
-end
-
--- A victory (TV) names its front with the mark of that front, "arathi~x7k2": a version with
--- other rules knows no front of that name and drops it. Read back: the front, or nil.
-function Overlord.Sync:VictoryFrontField(frontId)
-    local front = frontId and Overlord.Fronts and Overlord.Fronts:GetFront(frontId)
-    local first = front and front.zones and front.zones[1]
-    local mark = first and self:GetFrontMark(first.id)
-    return mark and (frontId .. "~" .. mark) or ""
-end
-function Overlord.Sync:TakeVictoryFront(field)
-    local frontId = type(field) == "string" and field:match("^([%w_]+)~%w%w%w%w$")
-    if not frontId or self:VictoryFrontField(frontId) ~= field then return nil end
-    return frontId
 end
 
 -- 2.0.8: where our channel lands. The game never saves it (chat-cache.txt keeps server
@@ -1912,8 +1902,7 @@ end)
 -- Ticker lent (2 min) : SR canal + scan communaute + rattrapages hors front.
 -- Les snapshots ZA tous fronts passent par ScheduleControlledZoneSnapshot (election +
 -- cooldown) pour eviter les rafales 40 joueurs sans laisser les observateurs attendre
--- plusieurs minutes. La domination (v2) ne passe plus par ce ticker : elle compte des
--- evenements VB rejoues par les reponses SR.
+-- plusieurs minutes.
 local passiveSyncTicker = nil
 local PASSIVE_SYNC_INTERVAL = 120
 
@@ -2871,8 +2860,8 @@ end
 local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true, CH = true }
 -- K : un proprietaire honnete emet son total au plus toutes les 30 s (trois copies
 -- directes au plus) ; 8 par 5 s coupe un flood de totaux sans toucher au legitime.
--- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): rarer still. LW (who sees an enemy capturer): one per place and 90 s. CH (a call for help): one per caller and 5 min.
-local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 8, LW = 8, CH = 4 }
+-- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): one piece of a guild list each, and an answer to a map request holds up to 40 (CityBosses ANSWER_PIECES). LW (who sees an enemy capturer): one per place and 90 s. CH (a call for help): one per caller and 5 min.
+local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 40, LW = 8, CH = 4 }
 local senderBurstWindow = {}      -- sender -> { counts = { K=.. }, windowStart }
 local senderBurstQuarantine = {}  -- sender -> msgType -> expiration (GetTime)
 local BURST_WINDOW = 5
