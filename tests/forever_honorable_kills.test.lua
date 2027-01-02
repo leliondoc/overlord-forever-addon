@@ -563,4 +563,65 @@ do
     Overlord.KillingBlows = realKB
     GetPlayerInfoByGUID, UnitIsPVPFreeForAll, GetPVPLifetimeStats = nil, nil, nil
 end
+-- 3.0.2: a kill made in the Gurubashi Arena counts nowhere, an enemy's neither: in the pit, in the
+-- stands, alone or for a mate. The first kill made elsewhere counts again, and only that one.
+do
+    local realKB, blowsSeen, honors = Overlord.KillingBlows, 0, 0
+    Overlord.KillingBlows = { NoteOwnBlow = function() blowsSeen = blowsSeen + 1 end, ResetPairing = function() end, Waiting = function() return 0 end,
+        NoteOwnHonorable = function(_, n) honors = honors + n end }
+    local realArena, realMap, realSub, realChar = Overlord.Arena, C_Map, GetSubZoneText, OverlordCharDB
+    local onMap, ffa, sub = true, true, ""
+    Overlord.Arena = { OnArenaMap = function() return onMap end }
+    C_Map = setmetatable({ GetAreaInfo = function(id) return id == 1741 and "Gurubashi Arena" or id == 2177 and "Battle Ring" or "Somewhere" end }, { __index = realMap })
+    GetSubZoneText = function() return sub end
+    UnitIsPVPFreeForAll = function() return ffa end
+    OverlordCharDB = {}
+    honorableKills = honorableKills + 100
+    advance(200) Overlord.Combat:Resume() advance(130)
+    Overlord.Combat:OnPVPKillsChanged("player")
+    advance(200)
+    local base = score()
+    OverlordCharDB, blowsSeen, honors = {}, 0, 0
+    local function kill(n, from)
+        Overlord.Combat:OnPartyKillEvent(from or "Player-1-LOCAL", "Player-2-ARENAFOE" .. n)
+        honorableKills = honorableKills + 1
+        Overlord.Combat:OnPVPKillsChanged("player")
+        advance(10)
+    end
+    kill(1)                                        -- in the pit
+    ffa, sub = false, "Battle Ring" kill(2)
+    sub = "Gurubashi Arena" kill(3)                -- in the stands
+    onMap = false kill(4, "Player-9-MATE")         -- (the map not read)
+    assert(score() == base and blowsSeen == 0 and honors == 0, "a kill of the Gurubashi Arena counted")
+    assert(OverlordCharDB.arenaHK == 4, "the all-time ranking is not told of them")
+    assert(Overlord.Combat:HeldHonor() == 0)
+    sub = "Battle Ring" kill(5)                    -- a place of that name elsewhere
+    assert(score() == base + 1 and blowsSeen == 1 and honors == 1, "a kill made elsewhere is lost")
+    onMap, sub = true, "Booty Bay" kill(6)
+    sub = "" kill(7)
+    assert(score() == base + 3 and blowsSeen == 3 and OverlordCharDB.arenaHK == 4, "Stranglethorn outside the arena does not count")
+    -- A /reload in the arena: what was made there stays out.
+    sub = "Gurubashi Arena" kill(8)
+    sub = "Booty Bay"
+    Overlord.Combat:OnPVPKillsChanged("player") advance(10)
+    assert(score() == base + 3 and OverlordCharDB.arenaHK == 5, "a kill of the arena came back outside")
+    -- And what is made during the /reload itself: neither its honorable kills nor its blows.
+    GetPVPLifetimeStats = function() return honorableKills end
+    local credited = 0
+    Overlord.KillingBlows.CreditOwn = function(_, n) credited = credited + n end
+    for _, there in ipairs({ true, false }) do
+        sub = there and "Gurubashi Arena" or "Booty Bay"
+        advance(30)
+        base, credited = score(), 0
+        Overlord.Combat._reloadBaseline = { name = Overlord.Sync:GetPlayerFullName(), total = honorableKills, blows = 0, waiting = 2 }
+        honorableKills = honorableKills + 3
+        Overlord.Combat:Initialize()
+        advance(20)
+        assert(score() == base + (there and 0 or 3), "the honorable kills of a /reload, in the arena " .. tostring(there) .. ": " .. score() - base)
+        assert(credited == (there and 0 or 2), "the killing blows of a /reload, in the arena " .. tostring(there) .. ": " .. credited)
+    end
+    GetPVPLifetimeStats = nil
+    Overlord.Arena, C_Map, GetSubZoneText, OverlordCharDB = realArena, realMap, realSub, realChar
+    UnitIsPVPFreeForAll, Overlord.KillingBlows = nil, realKB
+end
 print("Forever HK: exact Blizzard deltas, all roles, no KB/death/x2 additions, batching, counters, instances, optional chat line and killing blow inputs OK")

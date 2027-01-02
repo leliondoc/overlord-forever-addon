@@ -75,6 +75,11 @@ counter = 4000
 assert(LT:ReadOwn() == nil)
 clock = clock + 601
 assert(LT:ReadOwn().total == 4000 and OverlordCharDB.worldHK == 4000, "a damaged save silenced this character for good")
+-- 3.0.2: the kills of the Gurubashi Arena are in the game's statistic, never in our ranking.
+OverlordCharDB.worldHK, OverlordCharDB.arenaHK = nil, 150
+assert(LT:ReadOwn().total == 3850 and OverlordCharDB.worldHK == 3850, "the kills of the arena count in the all-time ranking")
+OverlordCharDB.worldHK, OverlordCharDB.arenaHK = nil, nil
+assert(LT:ReadOwn().total == 4000)
 -- The line moved in the list: found again. The game's other shape (GetStatistic(381)) read too; a
 -- line that does not say 381 never.
 do
