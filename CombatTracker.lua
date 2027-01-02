@@ -1049,6 +1049,12 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
         return
     end
 
+    -- The kills of the open front push it (FrontPush.lua): counted at the blow itself, a mate's too
+    -- (one victim counts three times at most in ten minutes for a whole group).
+    if safeTarget and safeAttacker and Overlord.FrontPush and not InFreeForAll() then
+        pcall(Overlord.FrontPush.NoteBlow, Overlord.FrontPush, safeTarget, safeAttacker == playerGUID, eventAt)
+    end
+
     dbg("  isOurKill:", tostring(isOurKill), "killerName:", tostring(killerName))
 
     if not isOurKill then return end
@@ -1380,7 +1386,7 @@ function Overlord.Combat:OnPlayerDead()
     dbg("PLAYER_DEAD event fired")
 
     local now = GetTime()
-    local killerName, killerGUID = self:IdentifyKiller()
+    local killerName, killerGUID, killerSure = self:IdentifyKiller()
     local killerValid = killerName and IsValidPlayerName(killerName)
     local victimIsGeneral = Overlord.General and Overlord.General.IsLocalHolder
         and Overlord.General:IsLocalHolder()
@@ -1393,6 +1399,10 @@ function Overlord.Combat:OnPlayerDead()
     lastDeathTime = now
     if Overlord.BattleReport then
         pcall(Overlord.BattleReport.NoteDeath, Overlord.BattleReport, killerValid and killerName or nil)
+    end
+    -- (An enemy we were fighting: one merely in sight may have nothing to do with a fall or a beast.)
+    if killerValid and killerSure and Overlord.FrontPush and not InFreeForAll() then
+        pcall(Overlord.FrontPush.NoteOwnDeath, Overlord.FrontPush, now)
     end
 
     if not killerValid then
@@ -1512,7 +1522,7 @@ function Overlord.Combat:IdentifyKiller()
         -- UnitFullName donne le royaume quand l'API le connait ; sinon meme royaume local.
         local n = SafeFullUnitName("target")
         if n and IsValidPlayerName(n) then
-            return n, UnitGUID("target")
+            return n, UnitGUID("target"), true
         end
     end
 
@@ -1520,7 +1530,7 @@ function Overlord.Combat:IdentifyKiller()
     local now = GetTime()
     if lastEnemyTarget.name and IsValidPlayerName(lastEnemyTarget.name)
         and (now - lastEnemyTarget.time) < 10 then
-        return lastEnemyTarget.name, lastEnemyTarget.guid
+        return lastEnemyTarget.name, lastEnemyTarget.guid, true
     end
 
     -- 3) Nameplate ennemi la plus proche (premier joueur ennemi vivant)

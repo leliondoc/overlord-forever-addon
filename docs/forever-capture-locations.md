@@ -188,22 +188,22 @@ Carte Classic 1439 (alias 62). Points placés sur le terrain du client Forever, 
 | `dks_remtravel` | 36.3, 81.8 | 2.4 |
 | `dks_glaive` (capitale Horde) | 40.0, 91.2 | 3 |
 
-## Les Serres-Rocheuses (3.0.0)
+## Les Serres-Rocheuses (3.0.1)
 
-Carte Classic 1442 (alias 65). Points placés sur le terrain du client Forever, chaque cercle mesuré : part du sol atteinte à pied par les deux camps, eau, bâtiments, gardes. Jamais parcourus en jeu.
+Carte Classic 1442 (alias 65). Front redessiné : la capitale de chaque camp est son propre village, deux routes de quatre points. Points placés sur le terrain du client Forever. Jamais parcourus en jeu ; la pente entre le Val calciné et la Retraite de Roche-Soleil reste à vérifier à pied.
 
 | Point | Centre | Rayon |
 |---|---|---|
-| `stm_talondeep` (capitale Alliance) | 74.2, 45.8 | 3 |
-| `stm_blackwolf` | 61.3, 52.2 | 3 |
+| `stm_peak` (capitale Alliance) | 37.0, 10.0 | 3 |
+| `stm_lake_north` | 47.0, 34.0 | 2.5 |
 | `stm_mirkfallon` | 48.8, 45.9 | 3 |
+| `stm_vale_pass` | 36.5, 50.0 | 2.2 |
 | `stm_charred` | 35.0, 64.9 | 3 |
-| `stm_sun_rock_road` | 53.25, 61.5 | 2.5 |
-| `stm_webwinder` | 59.7, 71.9 | 3 |
-| `stm_mine` | 75.6, 55.0 | 3 |
+| `stm_talondeep` | 74.2, 45.8 | 3 |
+| `stm_blackwolf` | 61.3, 52.2 | 3 |
 | `stm_crag` | 61.8, 62.5 | 3 |
-| `stm_greatwood` | 82.3, 86.6 | 3 |
-| `stm_aparaje` (capitale Horde) | 76.75, 91.25 | 3 |
+| `stm_sun_rock_road` | 53.25, 61.5 | 2.5 |
+| `stm_sun_rock` (capitale Horde) | 47.0, 60.0 | 2.5 |
 
 ## Les Tarides (3.0.0)
 

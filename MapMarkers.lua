@@ -1327,7 +1327,8 @@ function Overlord.MapMarkers:ShowPointHolder(overlay, owner)
     local zone = overlay and overlay.zone
     if not zone or not owner or GameTooltip:IsShown() or not Overlord.Zones.GetPointHolder then return end
     local guild, name = Overlord.Zones:GetPointHolder(zone)
-    if not guild and not name then return end
+    local push = Overlord.FrontPush and Overlord.FrontPush:Shown(zone)
+    if not guild and not name and not push then return end
     GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
     GameTooltip:SetText(zone.name or zone.id, 1, 1, 1)
     Overlord.UI.AddPointHolderLines(zone)
@@ -2794,9 +2795,17 @@ function Overlord.MapMarkers:UpdateOverlay(overlay)
             st = L.MAP_CAPITAL_LABEL
         end
     end
+    -- The lead in kills that will take this point (FrontPush.lua), once its owner is known. Written in the
+    -- circle too, in the colour of the enemy when it is his.
+    local push, pushOurs = nil, nil
+    if not loginPending and not onTruce and zone.status ~= "in_progress" and Overlord.FrontPush then
+        push, pushOurs = Overlord.FrontPush:Shown(zone)
+        st = push or st
+    end
 
     -- Mode compact : « SYNCING » reste ecrit dans le cercle (arc du bas, voir ZoneArc).
-    overlay._olArcStatus = loginPending and st or nil
+    overlay._olArcStatus = (loginPending or push) and st or nil
+    local pushed = push ~= nil and not pushOurs
     local opacityScale = GetMapOverlayOpacityScale()
     -- A capture keeps its orange rim; the fill takes the defender's colour (grey for a
     -- neutral point) under stripes in the attacker's.
@@ -2824,6 +2833,7 @@ function Overlord.MapMarkers:UpdateOverlay(overlay)
         and overlay._olPaintIconScale == iconScale
         and overlay._olPaintName == zone.name
         and overlay._olPaintSt == st
+        and overlay._olPaintPushed == pushed
         and overlay._olPaintSt2 == st2
         and overlay._olPaintR == r and overlay._olPaintG == g and overlay._olPaintB == b
         and overlay._olPaintFR == fr and overlay._olPaintFG == fg and overlay._olPaintFB == fb
@@ -2835,6 +2845,7 @@ function Overlord.MapMarkers:UpdateOverlay(overlay)
     overlay._olPaintValid = true
     overlay._olPaintName = zone.name
     overlay._olPaintSt = st
+    overlay._olPaintPushed = pushed
     overlay._olPaintSt2 = st2
     overlay._olPaintR, overlay._olPaintG, overlay._olPaintB = r, g, b
     overlay._olPaintFR, overlay._olPaintFG, overlay._olPaintFB = fr, fg, fb
@@ -2862,7 +2873,11 @@ function Overlord.MapMarkers:UpdateOverlay(overlay)
     if not ZoneArc.settleAt then
         ZoneArc.Layout(overlay, overlay._olSnapD, overlay._olLabelDiameter, not overlay._olShowTitles)
     end
-    overlay.subtext:SetTextColor(ZONE_TEXT_GOLD_R, ZONE_TEXT_GOLD_G, ZONE_TEXT_GOLD_B)
+    if pushed then
+        overlay.subtext:SetTextColor(ZONE_STRIPES.Hue(Overlord.PlayerFaction == "Alliance" and "Horde" or "Alliance"))
+    else
+        overlay.subtext:SetTextColor(ZONE_TEXT_GOLD_R, ZONE_TEXT_GOLD_G, ZONE_TEXT_GOLD_B)
+    end
     overlay.subtext:SetShadowColor(0, 0, 0, 0)
     overlay.subtext:SetShadowOffset(0, 0)
     overlay.subtext2:SetTextColor(ZONE_TEXT_GOLD_R, ZONE_TEXT_GOLD_G, ZONE_TEXT_GOLD_B)

@@ -288,6 +288,9 @@ do
     assert(SP:CreateOverlordChatTab() == false and opened == 0, "the chat tab was created in an instance")
     Overlord.InstanceSuspended = nil
     assert(SP:CreateOverlordChatTab() == true and opened == 1, "the chat tab is no longer created out of combat")
+    assert(printed[#printed]:find("/reload", 1, true), "a created tab does not ask for the reload")
+    assert(SP:CreateOverlordChatTab() == true and opened == 1
+        and not printed[#printed]:find("/reload", 1, true), "an existing tab asks for a reload")
     FCF_OpenNewWindow = savedOpen
 
     local hidden = 0

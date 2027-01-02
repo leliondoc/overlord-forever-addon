@@ -275,6 +275,16 @@ function NH:Compute()
                 string.format("%s %d - %d, %s %d - %d, %d players counted%s", fight, ally, horde, fight2, ally2, horde2, players,
                     killBar.stats.refused > 0 and string.format(", %d rows refused", killBar.stats.refused) or ""))
         end
+        local push = Overlord.FrontPush
+        for lane = 0, push and push.LANES or -1 do
+            local stage, front = push:Stage(lane)
+            if stage then
+                add("push" .. lane, "ok", "Kills pushing the front",
+                    string.format("%s, road %d: fall %d at %d, lead %+d for the Alliance (%d rows); %d sent, %d heard, %d of another fight, %d refused, %d declared here",
+                        front.id, lane % 2 + 1, stage.j, stage.ts, push.Lead(stage), stage.n, push.stats.sent, push.stats.heard,
+                        push.stats.otherFight, push.stats.refused, push.stats.declared))
+            end
+        end
         local st = side.stats
         add("sideBoards", "ok", "Side boards catch-up",
             string.format("%d pages asked, %d given, %d asks unanswered%s", st.asked, st.answered, st.silent,
@@ -288,7 +298,7 @@ function NH:Compute()
         add("line" .. c, "ok", c == "K" and "Front line, Kalimdor" or "Front line, Eastern Kingdoms",
             state and string.format(state.front and "%s, open since %s UTC; step %d of the week, register %s"
                 or "%s, besieged until %s UTC; step %d of the week, register %s",
-                state.front or "city " .. state.city, date("!%d/%m %H:%M:%S", state.openedAt or state.to),
+                state.front and state.front .. (state.other and " and " .. state.other or "") or "city " .. state.city, date("!%d/%m %H:%M:%S", state.openedAt or state.to),
                 state.n, line:Full(c))
                 or "not known yet (the week or the ruleset is still a guess)")
     end

@@ -1902,11 +1902,9 @@ function RP:PaintTargetBadge()
 end
 
 -- 2.5.0: the same badge in the chat, left of the name of such a player (the author's logo, the
--- top ranks 11 to 15). Through the game's own message filters (the way SyncAux hides its
--- notices) and the chat window's own rewrite of a line: no chat frame is hooked (see
--- RP.ChatBadgeFilter below). Never on a whisper (the game keeps who whispered last from
--- those arguments), never in an instance, never on a value the game protects. Off with
--- "Rank badges in chat" in the options.
+-- top ranks 11 to 15). Through the game's own sender name filter (RP.ChatNameFilter below): no
+-- chat frame is hooked and no line a window holds is rewritten. Never on a whisper, never in an
+-- instance, never on a value the game protects. Off with "Rank badges in chat" in the options.
 RP.CHAT_EVENTS = { "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_CHANNEL", "CHAT_MSG_GUILD", "CHAT_MSG_OFFICER",
     "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_RAID_WARNING" }
 RP.CHAT_BADGE_SIZE, RP.CHAT_RANK_SEC, RP.CHAT_RANK_ROWS = 14, 20, 256
@@ -1944,135 +1942,30 @@ function RP:ChatBadge(author)
         local ranks = Overlord.Ranks
         local icon = ranks and ranks.GetRankIcon and ranks:GetRankIcon(row.rank)
         row.mark = type(icon) == "string"
-            and ("|T" .. icon .. ":" .. self.CHAT_BADGE_SIZE .. ":" .. self.CHAT_BADGE_SIZE .. ":0:0|t ") or false
+            and ("|T" .. icon .. ":" .. self.CHAT_BADGE_SIZE .. ":" .. self.CHAT_BADGE_SIZE .. ":0:0|t") or false
     end
     return row.mark or nil
 end
 
--- Where the badge goes. The game builds "[Name]" itself from the author's name, which is also
--- what a click on it whispers to: nothing a filter returns can put a badge inside the bracket.
--- But a chat window lets an addon rewrite a line it already holds (TransformMessages, one of the
--- window's functions the game opens to addons: its own way to rewrite a censored line). So the
--- filter changes nothing, notes the line's id, and on the next frame the badge is written inside
--- the bracket, left of the name: "[<badge>Name]". No function of the game is hooked or replaced.
--- Where a window has no such function, the badge stays in front of the text.
--- (2.5.1: only the windows that showed such a line, and only where that window holds few enough
--- lines. A pass reads every line of a window: about 1 ms for the game's own 128 lines, 20 ms and
--- more where another addon keeps thousands, and it read every window, whichever showed the line.
--- Above CHAT_MARK_LINES lines in that window, the badge stays in front of the text there. Asked
--- once per CHAT_MARK_CHECK seconds and window.)
-RP.CHAT_MARK_LINES, RP.CHAT_MARK_CHECK = 400, 5
-function RP:ChatLinesCanBeMarked(frame)
-    if type(frame) ~= "table" or type(frame.TransformMessages) ~= "function" or frame == COMBATLOG
-        or frame == _G.ChatFrame2 or not (C_Timer and C_Timer.After) then return false end
-    local now = GetTime()
-    local book = self.chatMarkOk
-    if not book then
-        book = setmetatable({}, { __mode = "k" })
-        self.chatMarkOk = book
-    end
-    local row = book[frame]
-    if row and now - row.at < self.CHAT_MARK_CHECK then return row.ok end
-    local lines = 0
-    if type(frame.GetNumMessages) == "function" then
-        local read, count = pcall(frame.GetNumMessages, frame)
-        lines = read and tonumber(count) or 0
-    end
-    row = row or {}
-    row.at, row.ok = now, lines <= self.CHAT_MARK_LINES
-    book[frame] = row
-    return row.ok
-end
-
--- (The arguments of a line: its text, colours, then what the chat window kept with it; the ninth
--- is the event's own arguments, whose eleventh is the line's id.)
-local function ChatLineIsPending(message, _, _, _, _, _, _, _, eventArgs)
-    local pending = RP.chatPending
-    if not pending or type(eventArgs) ~= "table" then return false end
-    local line = eventArgs[11]
-    -- (Nearly every line stops here: one lookup, before anything is asked of the game.)
-    if not Accessible(line) then return false end
-    local mark = pending[line]
-    if mark == nil or not Accessible(message) or type(message) ~= "string" then return false end
-    return message:find("|Hplayer:", 1, true) ~= nil and message:find(mark, 1, true) == nil
-end
-local function MarkChatLine(message, r, g, b, infoID, accessID, typeID, event, eventArgs, ...)
-    local mark = RP.chatPending and type(eventArgs) == "table" and RP.chatPending[eventArgs[11]]
-    if mark then
-        -- (After the opening bracket of the name's link, once; find+sub avoids closure per line.)
-        local _, e = message:find("|Hplayer:[^|]*|h%[")
-        if e then
-            message = message:sub(1, e) .. mark .. message:sub(e + 1)
-        end
-    end
-    return message, r, g, b, infoID, accessID, typeID, event, eventArgs, ...
-end
-
--- A pass reads every line a chat window holds (128 by default): CHAT_MARK_GAP between two
--- passes, whatever the number of badge holders talking, only the windows that showed one of
--- their lines (ChatBadgeFilter), never the combat log's window. 2.5.2: one window per frame
--- (a window is about 1 ms at 128 lines, 3 ms at CHAT_MARK_LINES: two or three windows in the
--- same frame made a frame of several milliseconds in a busy chat).
-local function MarkChatLinesLater() pcall(RP.MarkChatLines, RP) end
-function RP:MarkChatLines()
-    self.chatMarkAt = GetTime()
-    -- (2.5.4: never in an instance: what was pending is dropped.)
-    if InInstance() then
-        self.chatMarkArmed = nil
-        self.chatPending, self.chatPendingCount, self.chatPendingFrames = nil, nil, nil
-        return
-    end
-    local frames = self.chatPendingFrames
-    local frame = self.chatPending and frames and next(frames)
-    if frame then
-        frames[frame] = nil
-        pcall(frame.TransformMessages, frame, ChatLineIsPending, MarkChatLine)
-        if next(frames) then
-            self.chatMarkArmed = true
-            C_Timer.After(0, MarkChatLinesLater)
-            return
-        end
-    end
-    self.chatMarkArmed = nil
-    self.chatPending, self.chatPendingCount, self.chatPendingFrames = nil, nil, nil
-end
-
-RP.CHAT_PENDING_MAX, RP.CHAT_MARK_GAP = 32, 0.25
-function RP.ChatBadgeFilter(chatFrame, _, msg, author, ...)
-    -- (2.5.4: removed in an instance, RemoveChatBadges; on a client whose chat cannot remove a
-    -- filter, nothing is read nor written there.)
-    if Overlord.InstanceSuspended then return false end
+-- Where the badge goes: the game asks this filter for the name it is about to show, before it
+-- builds "[Name]", so the badge sits inside the bracket. The click keeps the raw name.
+-- 3.0.1: this replaces the rewrite of stored lines (TransformMessages). A line rebuilt by our
+-- function can stay marked "tainted by Overlord" in the window, and each redraw that reads it
+-- may start the chat's fades in our name (FrameUtil.lua:427, report of 2027-01-02).
+-- The game calls it for every chat line, whispers included: the event test comes first.
+-- nil leaves the name as it is.
+RP.CHAT_NAME_EVENTS = {}
+for _, event in ipairs(RP.CHAT_EVENTS) do RP.CHAT_NAME_EVENTS[event] = true end
+function RP.ChatNameFilter(event, shown, _, author)
+    if not RP.CHAT_NAME_EVENTS[event] or Overlord.InstanceSuspended then return nil end
+    if not Accessible(shown) or type(shown) ~= "string" then return nil end
     local ok, mark = pcall(RP.ChatBadge, RP, author)
-    if not ok or not mark or not Accessible(msg) or type(msg) ~= "string" then return false end
-    -- (The line's id: the event's eleventh argument, the ninth after the text and the author.)
-    local line = select(9, ...)
-    if Accessible(line) and type(line) == "number" and line > 0 and RP:ChatLinesCanBeMarked(chatFrame) then
-        local pending = RP.chatPending
-        if not pending then
-            pending = {}
-            RP.chatPending, RP.chatPendingCount, RP.chatPendingFrames = pending, 0, {}
-        end
-        RP.chatPendingFrames[chatFrame] = true
-        -- (One note per line: the filter runs once per chat window showing it.)
-        if pending[line] == nil and RP.chatPendingCount < RP.CHAT_PENDING_MAX then
-            pending[line] = (mark:gsub("%s+$", ""))
-            RP.chatPendingCount = RP.chatPendingCount + 1
-        end
-        if not RP.chatMarkArmed then
-            RP.chatMarkArmed = true
-            -- (The next frame, or CHAT_MARK_GAP after the last pass.)
-            local wait = (RP.chatMarkAt or -1e9) + RP.CHAT_MARK_GAP - GetTime()
-            C_Timer.After(wait > 0 and wait or 0, MarkChatLinesLater)
-        end
-        return false
-    end
-    return false, mark .. msg, author, ...
+    if not ok or not mark then return nil end
+    return mark .. shown
 end
 
--- 2.5.4: never in an instance. A filter is a function of ours the game calls while it handles a
--- chat line, which taints its own handling of that line (the battleground errors of 2026-11-16,
--- see SyncAux RemoveChatFilters): the filters leave on the way in and come back on the way out
--- (OnInstanceSuspend, OnInstanceResume), and no line of a chat window is rewritten there.
+-- 2.5.4: never in an instance: the filter leaves on the way in and comes back on the way out
+-- (OnInstanceSuspend, OnInstanceResume).
 function RP:InstallChatBadges()
     if self.chatFilter then return true end
     if InInstance() then
@@ -2085,26 +1978,18 @@ function RP:InstallChatBadges()
         return false
     end
     self.chatFilterTries = nil
-    local add = ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter
-    if type(add) ~= "function" then add = ChatFrame_AddMessageEventFilter end
-    if type(add) ~= "function" then return false end
-    local all = true
-    for _, event in ipairs(self.CHAT_EVENTS) do
-        all = pcall(add, event, self.ChatBadgeFilter) and all
-    end
+    local add = ChatFrameUtil and ChatFrameUtil.AddSenderNameFilter
+    if type(add) ~= "function" or not pcall(add, self.ChatNameFilter) then return false end
     self.chatFilter = true
-    return all
+    return true
 end
 
 function RP:RemoveChatBadges()
-    -- (A pass armed before the way in rewrites nothing: MarkChatLines.)
-    self.chatPending, self.chatPendingCount, self.chatPendingFrames = nil, nil, nil
     self.chatFilterTries = nil
     if not self.chatFilter then return true end
-    local remove = ChatFrameUtil and ChatFrameUtil.RemoveMessageEventFilter
-    if type(remove) ~= "function" then remove = ChatFrame_RemoveMessageEventFilter end
+    local remove = ChatFrameUtil and ChatFrameUtil.RemoveSenderNameFilter
     if type(remove) ~= "function" then return false end
-    for _, event in ipairs(self.CHAT_EVENTS) do pcall(remove, event, self.ChatBadgeFilter) end
+    pcall(remove, self.ChatNameFilter)
     self.chatFilter = nil
     return true
 end

@@ -126,8 +126,8 @@ end
 do
     forget()
     assert(C:Hear("EK", full) == "ahead")
-    local request = sync:GetSRPayload("T"):gsub("^Alliance:[^:]*:", "Alliance:3.0.0~5:")
-    assert(request:find(":" .. full .. ":" .. ZEROS .. "::", 1, true), request)
+    local request = sync:GetSRPayload("T"):gsub("^Alliance:[^:]*:", "Alliance:3.0.1~5:")
+    assert(request:find(":2=" .. full .. ":2=" .. ZEROS .. "::", 1, true), request)
     forget()
     local realRelay = Overlord.Relay
     Overlord.Relay = { IsDispatching = function() return true end, IsTargetedDispatch = function() return false end,
@@ -136,8 +136,12 @@ do
     taught("a relayed request nobody answers")
     Overlord.Relay = realRelay
     forget()
-    sync:OnSyncRequest("Old Asker", (request:gsub("3%.0%.0~5", "2.12.1~5")), "WHISPER")
+    sync:OnSyncRequest("Old Asker", (request:gsub("3%.0%.1~5", "3.0.0~5")), "WHISPER")
     assert(C:Get("EK") == nil, "an outdated version taught a step")
+    -- (The same letters under other rules name other places.)
+    sync:OnSyncRequest("Other Rules", (request:gsub("2=", "3=")), "WHISPER")
+    sync:OnSyncRequest("No Rules", (request:gsub("2=", "")), "WHISPER")
+    assert(C:Get("EK") == nil, "a request of other rules taught a step")
 end
 
 -- 4. A map (ZA): its steps are heard even when its points are refused, and again when it repeats.
@@ -253,9 +257,10 @@ do
     lease.GetWaveId = getWave
 end
 
--- 9. The end of the busiest week possible, both continents: sizes.
-do
-    forget()
+-- 9. The end of the busiest week possible, both continents: sizes. Every step of the same side; then
+-- Arathi won by one and the fork by the other, the longest story a week can tell.
+for _, busy in ipairs({ "one side", "to and fro" }) do
+    T.start, T.wall = START, START forget()
     local rows = {}
     for _, c in ipairs(C.CONTINENTS) do
         local r, now, faction = nil, START, "Horde"
@@ -264,7 +269,9 @@ do
             if s.city then now = s.to else
                 now = now + HOUR
                 if now >= START + T.WEEK - 10 then break end
-                r = assert(C:StepFrom(c, r, s.front, faction, now, true))
+                if busy == "to and fro" and not s.other then faction = s.front == C.WAYS[c].start and "Horde" or "Alliance"
+                elseif busy == "to and fro" then faction = "Alliance" end
+                r = assert(C:StepFrom(c, r, s.other or s.front, faction, now, true))
             end
         end
         rows[c] = r
@@ -273,7 +280,8 @@ do
     for _, c in ipairs(C.CONTINENTS) do
         assert(rows[c].n >= 100, "fixture: only " .. rows[c].n .. " steps")
         assert(C:Hear(c, C:Encode(rows[c], true)) == "ahead", c .. ": the longest story is refused")
-        assert(C:Get(c).path == rows[c].path and #C:Full(c) == 9 + math.ceil(rows[c].n / 5))
+        local _, _, bits = C._Walk(C.WAYS[c], rows[c].path, rows[c].n)
+        assert(C:Get(c).path == rows[c].path and #C:Full(c) == 9 + math.ceil(bits / 5) and #C:Full(c) <= 60)
     end
     local request = sync:GetSRPayload("T")
     assert(#("SR:" .. sync:WithoutKeepMarks(request)) <= 255, "the group copy of a request: " .. #sync:WithoutKeepMarks(request))

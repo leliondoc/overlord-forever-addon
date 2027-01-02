@@ -521,6 +521,48 @@ ann.env.UnitFactionGroup = function() return "Horde" end
 local who, runs = ann.CA:WhoInvites()
 assert(who == nil and runs == false and not ann.CA:TakesHelpers(), "an enemy leader is asked to invite")
 
+-- 9d. A player alone on the PvP Groups list: one click of the leader is one invitation of the game.
+reset()
+ann, bob = newClient("Ann Caller"), newClient("Bob Rider")
+do
+    local GF = ann.O.GroupFinder
+    GF:OnListing("L:3:A:h:w::1:1:0:0:1:60:390", "Bob Rider-Forever")
+    assert(GF.soloCount == 1 and GF:InviteSolo("bob rider"))
+    advance(1)
+    assert(#ann.invites == 1 and ann.invites[1].target == "Bob Rider" and #log == 0, "invitations: " .. #ann.invites)
+    assert(GF.outstandingCount == 1 and GF:SoloInvited("bob rider"))
+    local ok, why = GF:InviteSolo("bob rider")
+    assert(not ok and why == "GF_ERR_WAIT"); advance(1)
+    assert(#ann.invites == 1)
+    -- A party of five: not asked of the game, and he is not told that the group is full.
+    GF:OnListing("L:3:A:h:w::1:1:0:0:1:60:390", "Cat Rider")
+    ann.group.size, ann.group.leader = 5, true
+    ok, why = GF:InviteSolo("cat rider"); advance(1)
+    assert(not ok and why == "GF_NEED_RAID" and #ann.invites == 1 and #log == 0, tostring(why))
+    -- An ordinary member invites nobody.
+    ann.group.size, ann.group.leader = 3, false
+    assert(select(2, GF:InviteSolo("cat rider")) == "GF_ERR_INVITE_LEADER")
+    -- Listed himself, his layer is not lent without a click.
+    ann.group.size = 0
+    assert(ann.CA:HelpsLayers(), "fixture: he lends his layer")
+    assert(GF:Publish({ solo = true, intent = "h", kind = "w", target = "" }))
+    assert(not ann.CA:HelpsLayers())
+end
+
+-- 9c. A mate's layer mark: read in our party or raid only, never from a whisper or our own.
+do
+    local kept, heard = ann.O.Shard, {}
+    local shard = {}
+    ann.O.Shard = shard
+    shard.HearGroupMark = function(_, name, mark, place) heard[#heard + 1] = name .. "|" .. mark .. "|" .. place end
+    ann.CA:OnMessage("G:100044:front:stonetalon", "PARTY", "Bob Rider")
+    ann.CA:OnMessage("G:100044:front:stonetalon", "RAID", "Bob Rider")
+    ann.CA:OnMessage("G:100044:front:stonetalon", "WHISPER", "Bob Rider")
+    ann.CA:OnMessage("C:g", "PARTY", "Bob Rider")
+    assert(#heard == 2 and heard[1] == "Bob Rider|100044|front:stonetalon", table.concat(heard, " "))
+    ann.O.Shard = kept
+end
+
 -- 10. A name never opens a link or a colour of its own.
 ann.CA:NoteOwnCall("g")
 ann.CA:OnMessage("C:g", "WHISPER", "|cFFFF0000|Hx|hEvil")

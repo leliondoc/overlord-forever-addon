@@ -575,6 +575,111 @@ do
     assert(#timers == idleTimers, "a channel timer armed with groups on the board")
 end
 
+-- The players alone: a second tab over the same rows, a form of its own, our invitation.
+do
+    local asked = {}
+    Overlord.CallAnswer = { MayInvite = function() return group.size == 0 or group.leader end, HasRoom = function() return true end,
+        Invite = function(self, name)
+            asked[#asked + 1] = name
+            self.invitedAt = { [name:lower()] = now }
+            return true
+        end }
+    local tabs, form = list.tabs, card.form
+    local function click(widget) widget:GetScript("OnClick")(widget) end
+    assert(UI.tab == "groups" and tabs.groups.label:GetText() == "Groups (1)" and tabs.players.label:GetText() == "Solo players (0)",
+        tabs.groups.label:GetText() .. " " .. tabs.players.label:GetText())
+    hear("L:3:A:h:z:stromgarde:1:1:0:0:1:58:390", "Sol Reed")
+    runTimers(1)
+    assert(tabs.players.label:GetText() == "Solo players (1)" and frame.subtitle:GetText() == "Groups: 1 · Players: 12",
+        "a player alone is counted with the groups: " .. frame.subtitle:GetText())
+    local row, groupForm = list.rows[1], UI.form
+    assert(row.entry.key == "bob stone" and row.count:GetText() == "12/40" and row.bar:IsShown() and not list.rows[2]:IsShown())
+
+    click(tabs.players)
+    assert(UI:Solo() and row.entry.key == "sol reed" and not list.rows[2]:IsShown())
+    assert(row.title:GetText() == "Hunt · Stromgarde" and row.leader:GetText() == "Sol Reed  58", row.leader:GetText())
+    assert(row.count:GetText() == "" and not row.bar:IsShown() and not row.barBg:IsShown(), "a player alone shows a head count")
+    assert(row.button:IsShown() and row.button.label:GetText() == "Invite" and row.button._alpha == 1)
+    assert(frame.subtitle:GetText() == "Looking for a group: 1", frame.subtitle:GetText())
+    -- His form: an objective and a place, no more.
+    assert(card.head:GetText() == "Looking for a group" and form.publish.label:GetText() == "List me")
+    assert(form.soloHelp:IsShown() and form.intent.first:IsShown() and form.place:IsShown())
+    for _, item in ipairs(form.groupOnly) do assert(not item:IsShown(), "a player alone is asked what only a group has") end
+    assert(#form.groupOnly == 3 + 4 + 4 + 5 + 3)
+    click(form.intent.buttons[2])
+    form.place:GetScript("OnClick")(form.place)
+    menus[#menus].children[2].children[1].fn()
+    assert(UI.soloForm.intent == "d" and UI.soloForm.target == "arathi" and UI.form == groupForm and groupForm.intent ~= nil
+        and form.place.label:GetText() == "Arathi Highlands")
+    local groupIntent, groupTarget = groupForm.intent, groupForm.target
+
+    -- An idle look writes no more than on the other tab.
+    writes = 0
+    UI:Refresh()
+    assert(writes <= 12, "an idle refresh of the players wrote " .. writes .. " texts")
+
+    -- On hover: who, where, then why not.
+    row:GetScript("OnEnter")(row)
+    local tip = table.concat(GameTooltip._lines, "|")
+    assert(tip == "Hunt · Stromgarde|Front: Arathi|Sol Reed  level 58|Click: waypoint on the map.", tip)
+    row.button:GetScript("OnEnter")(row.button)
+    assert(table.concat(GameTooltip._lines, "|") == "Invite")
+    group.size, group.leader = 3, false
+    UI:Refresh()
+    assert(row.button._alpha == 0.45 and form.reason:GetText() == "Already in a group.", tostring(form.reason:GetText()))
+    row.button:GetScript("OnEnter")(row.button)
+    assert(table.concat(GameTooltip._lines, "|") == "Only the group leader or an assistant can invite.")
+    click(row.button)
+    assert(#asked == 0 and printed[#printed]:find("Only the group leader or an assistant", 1, true))
+    group.size = 0
+    UI:Refresh()
+    click(row.button)
+    assert(asked[1] == "Sol Reed" and not row.button:IsShown() and row.status:IsShown() and row.status:GetText() == "Invited")
+    click(row.button)
+    assert(#asked == 1, "invited twice")
+
+    -- The same row back on a group: its head count, bar and sign-up come back.
+    click(tabs.groups)
+    assert(row.entry.key == "bob stone" and row.count:GetText() == "12/40" and row.bar:IsShown() and row.barBg:IsShown()
+        and row.button:IsShown() and row.button.label:GetText() == "Sign up")
+    assert(form.size.first:IsShown() and form.auto:IsShown() and not form.soloHelp:IsShown() and form.publish.label:GetText() == "Publish")
+    assert(card.head:GetText() == "Create my group" and groupForm.intent == groupIntent and groupForm.target == groupTarget)
+
+    -- Listed: at the top of the players, on neither tab a form, and taken off by the same button as a group.
+    click(tabs.players)
+    click(form.publish)
+    assert(GF.own and GF.own.solo and GF.own.intent == "d" and card.live:IsShown() and not form:IsShown())
+    runTimers(1); runTimers(1)
+    assert(card.head:GetText() == "Looking for a group" and card.live.title:GetText() == "Defend · Arathi Highlands"
+        and card.live.facts:GetText() == "level 60" and card.live.state:GetText() == "Listing online", card.live.state:GetText())
+    assert(not card.live.requestsLabel:IsShown() and not card.live.convert:IsShown() and card.live.note:GetText():find("Group leaders", 1, true))
+    assert(row.entry.isOwn and row.status:GetText() == "Your listing" and list.rows[2].entry.key == "sol reed")
+    assert(tabs.players.label:GetText() == "Solo players (2)" and tabs.groups.label:GetText() == "Groups (1)")
+    click(tabs.groups)
+    assert(not row.entry.isOwn and card.live:IsShown() and frame.subtitle:GetText() == "Groups: 1 · Players: 12")
+    click(card.live.unlist)
+    assert(not GF.own and form:IsShown())
+    -- A group's card after his: its requests are back.
+    assert(GF:Publish({ intent = "d", kind = "z", target = "stromgarde", cap = 20, minLevel = 0, auto = false }))
+    UI:Refresh()
+    assert(card.live.requestsLabel:IsShown() and card.head:GetText() == "My group" and tabs.groups.label:GetText() == "Groups (2)")
+    click(card.live.unlist)
+
+    -- Nobody on that tab: said of the players, and of the groups again on the other one.
+    for key in pairs(GF.board) do GF:RemoveEntry(key) end
+    UI:Refresh()
+    assert(list.emptyTitle:GetText() == "No group is recruiting right now.")
+    click(tabs.players)
+    assert(list.emptyTitle:GetText() == "Nobody is looking for a group right now." and list.emptyBody:IsShown()
+        and list.emptyBody:GetText():find("List yourself", 1, true) and frame.subtitle:GetText() == "Looking for a group: 0")
+    GF._listenUntil = now + 20
+    UI:Refresh()
+    assert(list.emptyTitle:GetText() == "Listening for players…" and frame.subtitle:GetText() == "Listening for players…")
+    click(tabs.groups)
+    assert(list.emptyTitle:GetText() == "Listening for groups…" and list.emptyBody:GetText():find("Publish yours", 1, true))
+    runTimers(30); runTimers(1)
+end
+
 -- Closing: sound, grid state, and no refresh left behind.
 closed = 0
 hear("L:1:A:a:w::10:2:0:1:1:60:150", "Late News")

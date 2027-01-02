@@ -544,8 +544,8 @@ local function read(path) local f = assert(io.open(path, "rb")); local t = f:rea
 local relay, sync, aux, core = read("SyncRelay.lua"), read("Sync.lua"), read("SyncAux.lua"), read("Core.lua")
 assert(relay:find("FC CH GW", 1, true) and relay:find('or p.kind == "CH" or net.IsMapNews(p)', 1, true), "CH may reach the other faction, or is not relayed")
 assert(relay:find("sync:GroupCarries(p.kind, p.payload, #p.path == 1)", 1, true) and sync:find('if kind == "CH" then return isOrigin == true end', 1, true))
-assert(aux:find("CH = true }", 1, true) and aux:find("CH = 4 }", 1, true), "not capped per sender")
-local _, cuts = core:gsub('{ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }', "")
+assert(aux:find("CH = true, PS = true }", 1, true) and aux:find("CH = 4, PS = 12 }", 1, true), "not capped per sender")
+local _, cuts = core:gsub('"CityBosses", "HelpCall", "CampaignUI" }', "")
 assert(cuts == 3, "not cut in instances: " .. cuts)
 -- 2.12.1: a ghost who reloads still calls from the place of his fall.
 reset()
@@ -587,7 +587,9 @@ for key, marks in pairs({ CALLHELP_TITLE = 1, CALLHELP_ALERT = 2, CALLHELP_SENT 
     CALLHELP_NOBODY = 0, CALLHELP_ENEMY = 0, CALLHELP_ENEMIES = 1, CALLHELP_ALERTS_LABEL = 0, CALLHELP_ALERTS_TOOLTIP = 0, CALL_KEY_HELP = 0,
     TOOLS_HELP = 0, TOOLS_HELP_DESC = 0, TOOLS_HELP_TIP = 0, TOOLS_HELP_LIMIT = 0,
     FIGHT_JOIN_TIP = 0, FIGHT_JOIN_ASKING = 0, FIGHT_JOIN_NONE = 0, FIGHT_JOIN_MOVING = 0, FIGHT_JOIN_ALLIES = 1, FIGHT_JOIN_OURS = 0,
-    GATE_BATTLES = 0, GATE_FIGHT_TRAVEL = 0 }) do
+    GATE_FIGHT_TRAVEL = 0, GATE_WAITS_CLICK = 1, GATE_CANNOT = 1, GATE_OFFLINE = 1, GATE_STILL = 0, GATE_LATER = 0,
+    LP_HEAD = 0, LP_EMPTY = 0, LP_SIDES = 2, LP_ENEMIES = 0, LP_ALLIES = 0, LP_NOW = 0, LP_MIN = 1, LP_EARLIER = 0, LP_SEEN_ME = 0,
+    LP_SEEN_BY = 1, LP_NO_ALLY = 0, LP_MORE = 1, LP_NOTE = 0 }) do
     local seen = 0
     for value in texts:gmatch("\n    " .. key .. ' = ("[^\n]+"),') do
         seen = seen + 1

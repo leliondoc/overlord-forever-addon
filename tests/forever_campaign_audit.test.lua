@@ -114,9 +114,9 @@ do
     lb.NoteKnownTake = real
 end
 
--- 6. A front on no road of the week says so; the pick of the panel survives the line of the other side.
+-- 6. A front on no road says so; the pick of the panel survives the line of the other side.
 L.UI_CAPTURE_OFF_ROAD, L.UI_CAPTURE_CLOSED = "OFF", "CLOSED_YET"
-assert(Overlord:GetClosedFrontText("redridge") == "OFF" and Overlord:GetClosedFrontText("tirisfal") == "CLOSED_YET")
+assert(Overlord:GetClosedFrontText("tanaris") == "OFF" and Overlord:GetClosedFrontText("redridge") == "CLOSED_YET" and Overlord:GetClosedFrontText("tirisfal") == "CLOSED_YET")
 
 -- 7. A hold given back by the save, kept at login by who stood in the circle and could not take it up
 -- (dead, mounted): back to base once he is out of it.

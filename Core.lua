@@ -1,6 +1,6 @@
 -- Core.lua - Point d'entrée principal de l'addon Overlord
 Overlord = Overlord or {}
-Overlord.Version = "3.0.0"
+Overlord.Version = "3.0.1"
 -- Transport : canal de faction, groupe et ponts Battle.net (relais SyncRelay.lua).
 Overlord.RelayEnabled = true
 Overlord.IsInitialized = false
@@ -420,28 +420,92 @@ end
 -- avec texte formaté ; print() équivalent utilise la fenêtre générale mais ne choisit pas l’onglet.
 -- numéro d’ONGLET (ChatFrameN), pas un canal /join ni une ligne dans Config. > Canaux.
 -- Valeur 0 ou cadre inexistant : fallback vers print().
+-- 3.0.1: a line of ours never enters a chat window the player has scrolled up. Adding one there
+-- moves the window's scroll position from our code, and the game keeps that position marked
+-- "tainted by Overlord" until /reload: in a battleground its own "... joined the battle" line
+-- then fails at every frame (GitHub issue 39, Blizzard_ChatFrame BattlegroundChatFilters). The
+-- line waits for the player to come back down, where he would first have read it.
+-- frame nil: the general window, where print() writes.
+Overlord.CHAT_WAIT_SEC, Overlord.CHAT_WAIT_MAX = 1, 40
+local function ChatScrolledUp(frame)
+    if type(frame) ~= "table" or type(frame.GetScrollOffset) ~= "function" then return false end
+    local ok, offset = pcall(frame.GetScrollOffset, frame)
+    return ok and offset ~= 0
+end
+
+local function WriteChatLine(frame, text)
+    if frame then frame:AddMessage(text) else print(text) end
+end
+
+function Overlord:AddChatLine(text, frame)
+    local window = frame or DEFAULT_CHAT_FRAME
+    local waiting = self._chatWaiting
+    if not (waiting and waiting[window or 0]) and not ChatScrolledUp(window) then
+        return WriteChatLine(frame, text)
+    end
+    if not waiting then
+        waiting = {}
+        self._chatWaiting = waiting
+    end
+    local lines = waiting[window]
+    if not lines then
+        lines = { frame = frame }
+        waiting[window] = lines
+    end
+    lines[#lines + 1] = text
+    if #lines > self.CHAT_WAIT_MAX then table.remove(lines, 1) end
+    if not self._chatWaitArmed then
+        self._chatWaitArmed = true
+        C_Timer.After(self.CHAT_WAIT_SEC, function() Overlord:FlushChatLines() end)
+    end
+end
+
+-- One timer, only while a line waits; in an instance it stops and the old alerts are dropped.
+function Overlord:FlushChatLines()
+    self._chatWaitArmed = nil
+    local waiting = self._chatWaiting
+    if not waiting then return end
+    -- (A pause in the open world keeps them: its own message may be among them.)
+    if self.InstanceSuspended and IsInInstance and IsInInstance() then
+        self._chatWaiting = nil
+        return
+    end
+    for window, lines in pairs(waiting) do
+        if not ChatScrolledUp(window) then
+            waiting[window] = nil
+            for _, text in ipairs(lines) do pcall(WriteChatLine, lines.frame, text) end
+        end
+    end
+    if next(waiting) == nil then
+        self._chatWaiting = nil
+        return
+    end
+    self._chatWaitArmed = true
+    C_Timer.After(self.CHAT_WAIT_SEC, function() Overlord:FlushChatLines() end)
+end
+
 function Overlord:PrintNotification(text)
     if not text or text == "" then return end
     local cfg = OverlordDB and OverlordDB.config
     local idx = cfg and tonumber(cfg.notificationChatFrame) or 0
     local maxWin = (type(NUM_CHAT_WINDOWS) == "number" and NUM_CHAT_WINDOWS) or 10
     if idx < 1 or idx > maxWin then
-        print(text)
+        self:AddChatLine(text)
         return
     end
     -- A closed tab keeps its ChatFrame object: lines sent there were silently lost.
     if type(GetChatWindowInfo) == "function" then
         local _, _, _, _, _, _, shown, _, docked = GetChatWindowInfo(idx)
         if not shown and not docked then
-            print(text)
+            self:AddChatLine(text)
             return
         end
     end
     local cf = _G["ChatFrame" .. idx]
     if cf and type(cf.AddMessage) == "function" then
-        cf:AddMessage(text)
+        self:AddChatLine(text, cf)
     else
-        print(text)
+        self:AddChatLine(text)
     end
 end
 
@@ -563,10 +627,17 @@ function Overlord:SafeStringEquals(a, b)
     return a == b
 end
 
+-- The front we stand on has just opened: InActiveFront follows FRONT_ENTER_DELAY later. Nobody
+-- moved meanwhile: our layer mark stays ours.
+function Overlord:GetOpeningFront()
+    local at = self._frontOpeningAt
+    return at and GetTime() - at < 3 and self._frontOpeningId or nil
+end
+
 function Overlord:IsShardHelperActive()
     if self.InstanceSuspended then return false end
     -- (A closed front too: people still fight there, and answer a call for help.)
-    if self.InActiveFront or self.ClosedFrontHere then return true end
+    if self.InActiveFront or self.ClosedFrontHere or self:GetOpeningFront() then return true end
     local onOutpost, site
     if self.Outpost and self.Outpost.IsPlayerOnOutpostMap then
         onOutpost, site = self.Outpost:IsPlayerOnOutpostMap()
@@ -681,6 +752,9 @@ local MARK_BASE = 1000 -- mark = tag * MARK_BASE + number
 -- ALIAS_SEC: how long a tag proven on our layer under another mark stays "our layer".
 -- PIN_SEC: how long after a line of our own capture our mark cannot change.
 -- SEEN_AGAIN: a player not shown for that long is a new sighting, he may have changed layer meanwhile.
+-- GROUP_*: one group, one code (HearGroupMark): how long after joining it is believed when the game
+-- announced no move, after the move itself, how long an announced move may take (seconds of the
+-- server), between two words of ours, and how long a mate's word waits for us to be placed.
 -- GREET_*: telling our mark to an ally in sight (Greet): between two of them, to the same one again
 -- (MOVED: our mark changed since), after a refused whisper, and how long his answer is awaited.
 local MARK = {
@@ -690,6 +764,7 @@ local MARK = {
     BROADCAST_GAP = 10, SAY_GAP = 20, PIN_SEC = 60, ALIAS_SEC = 180, ALIAS_MAX = 64, TICK = 5, GROUP_SCAN = 10, GONE_GAP = 5,
     GREET_GAP = 5, GREET_GAP_LARGE = 20, GREET_AGAIN = 300, GREET_MOVED = 30, GREET_REFUSED = 60, GREET_ANSWER = 15, GREET_MAX = 200,
     SEEN_NOW = 6, SEEN_BEFORE = 12, SEEN_AGAIN = 15,
+    GROUP_SETTLE = 60, GROUP_MOVED = 10, GROUP_WAIT = 2700, GROUP_SAY_GAP = 20, GROUP_HEARD = 120, INVITED_SEC = 120,
     raid = {}, party = { "party1", "party2", "party3", "party4" },
 }
 for i = 1, 40 do MARK.raid[i] = "raid" .. i end
@@ -780,6 +855,8 @@ function Overlord.Shard:ClearSight(quiet)
     if Overlord.LayerGate then Overlord.LayerGate:ForgetMet() end
     self._markConfirmedAt, self._markBornAt, self._markDue, self._markSayAt = nil, nil, nil, nil
     self._markPinnedUntil = nil
+    self._markOwed = nil
+    self._groupTag, self._groupSayAt = nil, nil
     local now = GetTime()
     local quietUntil = math.max(tonumber(self._markQuietUntil) or 0, now + (tonumber(quiet) or 0))
     self._markQuietUntil = quietUntil
@@ -895,6 +972,16 @@ function Overlord.Shard:IsMarkPinned(now)
     return (now or GetTime()) < (tonumber(self._markPinnedUntil) or 0)
 end
 
+-- A stronger mark met while our capture pins ours: proven ours now, taken when the pin ends
+-- (UpdateNow), whether its player is still in sight or not. Forgotten at every sign of a layer
+-- change (ClearSight).
+function Overlord.Shard:OweMark(id, now)
+    local owed = self._markOwed
+    if owed and owed.key == self.localContextKey and now - owed.at <= MARK.RELEASE_SEC
+        and MarkBeats(owed.mark, id) then return end
+    self._markOwed = { mark = id, at = now, key = self.localContextKey }
+end
+
 -- A player in sight carries this mark: one layer, one mark.
 function Overlord.Shard:MeetMark(peerId, now)
     local theirs = CoerceMark(peerId)
@@ -905,14 +992,17 @@ function Overlord.Shard:MeetMark(peerId, now)
     if mine == nil then
         self:SetMark(theirs)
     elseif MarkTag(mine) == MarkTag(theirs) then
-        if theirs % MARK_BASE > mine % MARK_BASE and not self:IsMarkPinned(now) then self:SetMark(theirs) end
+        if theirs % MARK_BASE > mine % MARK_BASE then
+            if self:IsMarkPinned(now) then self:OweMark(theirs, now) else self:SetMark(theirs) end
+        end
     elseif MarkBeats(theirs, mine) and not self:IsMarkPinned(now) then
         self.aliases[MarkTag(mine)] = now
         self:SetMark(theirs)
     else
         -- (Theirs lost to ours, or ours is pinned by our capture: their tag is our layer all
-        -- the same, and a stronger one is taken at a later sight, once the capture is over.)
+        -- the same, and a stronger one is taken once the capture is over.)
         self.aliases[MarkTag(theirs)] = now
+        if MarkBeats(theirs, mine) then self:OweMark(theirs, now) end
     end
     self._markConfirmedAt = now
     self:EnsureMarkNumber()
@@ -1168,10 +1258,17 @@ function Overlord.Shard:UpdateNow()
                 self.sightCount = math.max(0, self.sightCount - 1)
             end
         end
+        local owed = self._markOwed
+        if owed and not self:IsMarkPinned(now) then
+            self._markOwed = nil
+            if self.currentShardID ~= nil and owed.key == self.localContextKey
+                and now - owed.at <= MARK.RELEASE_SEC then self:MeetMark(owed.mark, now) end
+        end
         if self.currentShardID == nil and now >= (tonumber(self._markCreateAt) or 0) then
             self:SetMark(NewMark())
             self._markBornAt = now
         end
+        self:ShareWithGroup(now)
     end
     local mine = CoerceMark(self.currentShardID)
     -- A numbered mark nobody confirmed for a long time: its number goes back to the pool.
@@ -1549,7 +1646,7 @@ function Overlord.Shard:SyncLocalContext()
     end
     local front = Overlord.InActiveFront and Overlord.Fronts and Overlord.Fronts.GetCurrentFront
         and Overlord.Fronts:GetCurrentFront()
-    local frontId = front and front.id or Overlord.ClosedFrontHere
+    local frontId = front and front.id or Overlord.ClosedFrontHere or Overlord:GetOpeningFront()
     self:RefreshLocalContext(frontId and ("front:" .. tostring(frontId)) or "", true)
     return true
 end
@@ -1747,6 +1844,144 @@ function Overlord.Shard:IsPlayerOnDifferentShard(playerName)
     return not self:IsOurLayer(theirShard)
 end
 
+-- (Run in a pcall.)
+local function ReadMateName(unit)
+    if not UnitExists(unit) or UnitIsUnit(unit, "player") then return nil end
+    return Overlord.Sync:CanonicalForeverNameFromUnit(unit)
+end
+
+-- 3.0.1 (Bagun: three mates on one layer, the one on another point under another code): one group,
+-- one code. The game keeps a whole group on its leader's layer, so two mates far apart hold one
+-- mark as two players in sight do. The one exception is a player who has just joined: until the
+-- game moves him he is on the layer he comes from. The game says so twice, in the invitation
+-- (NoteInvitation) and by SHARD_TRANSFER_IMMINENT: until SHARD_TRANSFER he neither says his mark to
+-- the group nor takes the group's (GroupSettled). A 3.0.0 mate says and believes nothing of this.
+-- "G:<mark>:<place>" to the group, on the horns' prefix: when our mark is new to the group or beats
+-- the one just heard, after a random wait, and never if a mate said it first. Nobody answers else.
+
+-- The game's invitation: is its group on another layer (true, false, or nothing readable)?
+function Overlord.Shard:NoteInvitation(otherLayer)
+    if issecretvalue and issecretvalue(otherLayer) then otherLayer = nil end
+    self._invitedElsewhere = otherLayer == true and GetTime() or nil
+end
+
+-- A move announced and not made yet. Kept across a /reload: the game does not announce it again.
+function Overlord.Shard:SetGroupMove(waits)
+    if type(OverlordCharDB) == "table" then OverlordCharDB.layerWait = waits and GetServerTime() or nil end
+    self._groupMove = waits and true or nil
+end
+
+-- seconds: before the group is believed. nil: in no group any more.
+function Overlord.Shard:NoteGroup(seconds)
+    self._groupReadyAt = GetTime() + (seconds or 0)
+    self._groupTag, self._groupSayAt = nil, nil
+    if not seconds then self._groupHeard = nil end
+end
+
+function Overlord.Shard:GroupSettled(now)
+    if not (IsInGroup and IsInGroup()) or now < (tonumber(self._groupReadyAt) or 0) then return false end
+    local at = type(OverlordCharDB) == "table" and tonumber(OverlordCharDB.layerWait) or nil
+    if at then
+        local age = GetServerTime() - at
+        if age >= 0 and age < MARK.GROUP_WAIT then return false end
+        self:SetGroupMove(false)
+    end
+    return not self._groupMove
+end
+
+-- (Run in a pcall. What the game says against it: another phase, not in the group's layer, or a
+-- mate whose map it does not know yet, when the two first answers mean nothing.)
+local function ReadMateTogether(unit)
+    if UnitIsConnected and not UnitIsConnected(unit) then return false end
+    if UnitPhaseReason and UnitPhaseReason(unit) ~= nil then return false end
+    if UnitInPartyShard and not (UnitInPartyShard("player") and UnitInPartyShard(unit)) then return false end
+    return not (C_Map and C_Map.GetBestMapForUnit) or C_Map.GetBestMapForUnit(unit) ~= nil
+end
+
+function Overlord.Shard:TakeGroupMark(now)
+    local heard = self._groupHeard
+    if not heard then return false end
+    if now - heard.at > MARK.GROUP_HEARD or heard.place ~= self.localContextKey then
+        self._groupHeard = nil
+        return false
+    end
+    if now < math.max(tonumber(self._markQuietUntil) or 0, tonumber(self._markCreateAt) or 0)
+        or not self:GroupSettled(now) then return false end
+    local units = IsInRaid and IsInRaid() and MARK.raid or MARK.party
+    for i = 1, #units do
+        local ok, name = pcall(ReadMateName, units[i])
+        if ok and name == heard.name then
+            local read, together = pcall(ReadMateTogether, units[i])
+            if not read or not together then return false end
+            self._groupHeard = nil
+            self:MeetMark(heard.mark, now)
+            local mine = CoerceMark(self.currentShardID)
+            if mine and MarkTag(mine) == MarkTag(heard.mark) then
+                self._groupTag, self._groupSayAt = MarkTag(mine), nil
+            elseif mine and MarkBeats(mine, heard.mark) then
+                self._groupTag = nil
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- A mate's word (CallAnswer, heard in our party or raid only). The better of two is kept.
+function Overlord.Shard:HearGroupMark(name, mark, place)
+    local theirs, now = CoerceMark(mark), GetTime()
+    if not theirs or theirs % MARK_BASE < 1 or not (Overlord.IsShardHelperActive and Overlord:IsShardHelperActive())
+        or not self:SyncLocalContext() or self.localContextKey == "" or place ~= self.localContextKey then return false end
+    self:SetPlayerShard(name, theirs, true)
+    local heard = self._groupHeard
+    if not heard or heard.place ~= place or now - heard.at > MARK.GROUP_HEARD or heard.name == name
+        or not MarkBeats(heard.mark, theirs) then
+        self._groupHeard = { name = name, mark = theirs, place = place, at = now }
+    end
+    return self:TakeGroupMark(now)
+end
+
+-- The upkeep pass: the word a mate said before we were placed, and ours if the group lacks it.
+function Overlord.Shard:ShareWithGroup(now)
+    self:TakeGroupMark(now)
+    local mine = CoerceMark(self.currentShardID)
+    local CA = Overlord.CallAnswer
+    if not mine or not (CA and CA.TellGroup) or self.localContextKey == "" or not self:GroupSettled(now) then return false end
+    if self._groupTag == MarkTag(mine) then
+        -- (As long as the group holds it, this mark is in use: not given back to the pool.)
+        self._markConfirmedAt = now
+        return false
+    end
+    if not self._groupSayAt then
+        local raid = IsInRaid and IsInRaid()
+        self._groupSayAt = math.max(now + 1 + math.random() * (raid and 30 or 8), (tonumber(self._groupSaidAt) or -1e9) + MARK.GROUP_SAY_GAP)
+    end
+    if now < self._groupSayAt then return false end
+    mine = self:EnsureMarkNumber()
+    self._groupSayAt, self._groupSaidAt = nil, now
+    if not CA:TellGroup("G:" .. string.format("%d", mine) .. ":" .. self.localContextKey) then return false end
+    self._groupTag = MarkTag(mine)
+    return true
+end
+
+-- What each group mate said of his mark himself: { unit, name, mark, age }. For the badge's
+-- tooltip and /ov shard only.
+function Overlord.Shard:GroupMarks()
+    local list = {}
+    if not (IsInGroup and IsInGroup()) then return list end
+    local units = IsInRaid and IsInRaid() and MARK.raid or MARK.party
+    for i = 1, #units do
+        local ok, name = pcall(ReadMateName, units[i])
+        if ok and type(name) == "string" and name ~= "" then
+            local player = self:ResolveKnownShardPlayer(name, true)
+            local at = player and self.knownShardSaidAt[player]
+            list[#list + 1] = { unit = units[i], name = name, mark = at and self.saidMarks[player] or nil,
+                age = at and GetTime() - at or nil }
+        end
+    end
+    return list
+end
+
 -- The players the game shows us come by events (nameplate, target, mouseover); joining a group
 -- is the game's own way to another layer. Everything else is the upkeep pass (Shard:Update).
 local shardPulseFrame
@@ -1799,7 +2034,17 @@ end
 local function HandleShardPulseEvent(_, event, unit)
     if Overlord.InstanceSuspended then return end
     local shard = Overlord.Shard
+    if event == "SHARD_TRANSFER_IMMINENT" then return shard:SetGroupMove(true) end
+    if event == "GROUP_LEFT" then
+        shard:SetGroupMove(false)
+        return shard:NoteGroup(nil)
+    end
     if event == "GROUP_JOINED" then
+        -- (The invitation said that its group is on another layer: the game will move us.)
+        local invited = shard._invitedElsewhere
+        shard._invitedElsewhere = nil
+        shard:SetGroupMove(invited ~= nil and GetTime() - invited <= MARK.INVITED_SEC)
+        shard:NoteGroup(MARK.GROUP_SETTLE)
         -- (The game mostly moves the player who was invited, not the one who invites: during our own
         -- capture, or with a player who came for our layer, the leader of the new group keeps his
         -- code. Should the game move him all the same, SHARD_TRANSFER says so.)
@@ -1813,6 +2058,8 @@ local function HandleShardPulseEvent(_, event, unit)
     -- GROUP_JOINED was long over by then, and the mark of the layer he left went on living on the
     -- new one: one code on two layers, "(yours)" on a capture that was not.
     if event == "SHARD_TRANSFER" then
+        shard:SetGroupMove(false)
+        shard:NoteGroup(MARK.GROUP_MOVED)
         shard:NoteHop(MARK.MOVE_QUIET)
         shard:InvalidateLocalContext()
         return
@@ -1828,7 +2075,7 @@ local function HandleShardPulseEvent(_, event, unit)
 end
 
 Overlord.Shard.PULSE_EVENTS = { "UPDATE_MOUSEOVER_UNIT", "PLAYER_TARGET_CHANGED", "NAME_PLATE_UNIT_ADDED",
-    "GROUP_JOINED", "SHARD_TRANSFER" }
+    "GROUP_JOINED", "GROUP_LEFT", "SHARD_TRANSFER", "SHARD_TRANSFER_IMMINENT" }
 -- 2.6.0: in an instance the pulse leaves the event stream (its handler returned at once there,
 -- after the game had called it for every nameplate and mouseover of a battleground).
 function Overlord.Shard:SetPulseEvents(on)
@@ -1840,6 +2087,7 @@ function Overlord.Shard:SetPulseEvents(on)
 end
 
 function Overlord.Shard:Initialize()
+    self:NoteGroup(MARK.GROUP_SETTLE)
     ScheduleShardPeerMaintenance()
     if not shardPulseFrame then
         shardPulseFrame = CreateFrame("Frame")
@@ -2303,7 +2551,7 @@ local function CompleteResumeFromInstance(reason)
     if Overlord.Arena and Overlord.Arena.OnInstanceResume then
         pcall(Overlord.Arena.OnInstanceResume, Overlord.Arena)
     end
-    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
+    for _, name in ipairs({ "SideBoards", "FrontPush", "CityBosses", "HelpCall", "CampaignUI" }) do
         local module = Overlord[name]
         if module and module.OnInstanceResume then pcall(module.OnInstanceResume, module) end
     end
@@ -2486,7 +2734,7 @@ function Overlord:SuspendForInstance()
         if self.Arena and self.Arena.OnInstanceSuspend then
             pcall(self.Arena.OnInstanceSuspend, self.Arena)
         end
-        for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
+        for _, name in ipairs({ "SideBoards", "FrontPush", "CityBosses", "HelpCall", "CampaignUI" }) do
             local module = self[name]
             if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
         end
@@ -2553,7 +2801,7 @@ function Overlord:SuspendForInstance()
     if self.Arena and self.Arena.OnInstanceSuspend then
         pcall(self.Arena.OnInstanceSuspend, self.Arena)
     end
-    for _, name in ipairs({ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" }) do
+    for _, name in ipairs({ "SideBoards", "FrontPush", "CityBosses", "HelpCall", "CampaignUI" }) do
         local module = self[name]
         if module and module.OnInstanceSuspend then pcall(module.OnInstanceSuspend, module) end
     end
@@ -2699,7 +2947,7 @@ function Overlord:CheckSessionRuleset()
         self:NoteCampaignPurge(ok and count or 0, ok and "pause" or "pause-error")
     end
     if self.Lifetime and self.Lifetime.Disown then pcall(self.Lifetime.Disown, self.Lifetime) end
-    print("|cFF00FF00[Overlord]|r " .. ((L and L.RULESET_MISMATCH_RELOAD)
+    self:AddChatLine("|cFF00FF00[Overlord]|r " .. ((L and L.RULESET_MISMATCH_RELOAD)
         or "Overlord is paused for this session: your realm's rules were not known yet when it loaded. Type /reload to play in the right campaign."))
     return true
 end
@@ -3548,7 +3796,7 @@ function Overlord:PrintLoginInitStatus()
     if self._loginInitError then message = message .. ": " .. self._loginInitError end
     -- Toujours visible dans le chat general, meme si les notifications sont
     -- dirigees vers un autre onglet ou que le gestionnaire d'erreurs est indisponible.
-    print(message)
+    self:AddChatLine(message)
 end
 
 -- Initialisation de l'addon
@@ -3798,7 +4046,7 @@ function Overlord:Initialize()
 
     self.IsInitialized = true
     -- Toujours dans le chat general par defaut : repere visuel pour nouveau joueur /reload.
-    print("|cFF00FF00[Overlord]|r " .. string.format(L.ADDON_LOADED, self.Version))
+    self:AddChatLine("|cFF00FF00[Overlord]|r " .. string.format(L.ADDON_LOADED, self.Version))
 
     -- Message login : uniquement si les donnees locales sont vides/stale (pas les veterans a jour).
     if factionSwitched or poolChanged or self:ZonesNeedLoginSyncNotice() then
@@ -4743,7 +4991,7 @@ local function ApplySavedZoneState(zone, savedData, opts)
     if zone.status == "in_progress" and savedData.localCapture == true
         and opts.restoreOfflineProgress and Overlord.CaptureLease
         and Overlord.CaptureLease.RestoreLocalWave then
-        Overlord.CaptureLease:RestoreLocalWave(zone, savedData.localCaptureWaveId)
+        Overlord.CaptureLease:RestoreLocalWave(zone, savedData.localCaptureWaveId, savedData.chainSince)
     else
         zone._localCaptureWaveId = nil
     end
@@ -4768,6 +5016,13 @@ function Overlord:ForgetRedrawnFronts()
     OverlordDB.frontLayoutAt = nil
     for frontId, front in pairs(self.Fronts.Registry or {}) do
         local rev = tonumber(front.layoutRev)
+        if rev and tonumber(known[frontId]) ~= rev and self.Campaign and self.Campaign:KeepsPointsOf(front, known[frontId]) then
+            for _, zone in ipairs(front.zones or {}) do
+                local row = OverlordDB.zones[zone.id]
+                if type(row) == "table" and tonumber(row.layout) == tonumber(known[frontId]) then row.layout = rev end
+            end
+            known[frontId] = rev
+        end
         local stale = rev and tonumber(known[frontId]) ~= rev
         for _, zone in ipairs(rev and not stale and front.zones or {}) do
             local row = OverlordDB.zones[zone.id]
@@ -5091,6 +5346,8 @@ function Overlord:SaveState()
         row.assaultFromAvailable = persisted._assaultFromAvailable and true or nil
         row.localCapture = localCapture and true or nil
         row.localCaptureWaveId = localWaveId
+        -- (A capture carried on from an ally: when it really began, ZoneDefense ChainFate.)
+        row.chainSince = localWaveId and zone._chainSince and zone._chainSince.wave == localWaveId and zone._chainSince.at or nil
         row.captureNetworkWitnessRouteId = witnessRoute and witnessRoute.routeId or nil
         row.captureNetworkWitnessOriginGuid = witnessRoute and witnessRoute.originGuid or nil
         row.captureNetworkWitnessBaseline = witnessRoute and witnessRoute.baseline or nil
@@ -5210,6 +5467,11 @@ end
 
 function Overlord:IsPlayerInActiveFront()
     local reason, front = self:GetFrontDetectionBlockReason()
+    if reason then
+        self._frontOpeningId, self._frontOpeningAt = nil, nil
+    elseif front and self.ClosedFrontHere == front.id then
+        self._frontOpeningId, self._frontOpeningAt = front.id, GetTime()
+    end
     self.ClosedFrontHere = reason == "closed" and front.id or nil
     if reason then
         return false
@@ -5553,10 +5815,12 @@ local function FrontName(frontId)
     return Overlord.Fronts:GetFeaturedFrontDisplayName(frontId) or frontId
 end
 
--- Where the war of a continent is now: its open front, or its besieged city. nil: not known.
+-- Where the war of a continent is now: its open front (both, at a fork), or its besieged city. nil: not known.
 function Overlord:GetWarPlaceName(continent)
     local state = self.Campaign and self.Campaign:State(continent)
-    return state and (state.city and self.CityBosses:CityName(state.city) or FrontName(state.front)) or nil
+    if not state then return nil end
+    if state.city then return self.CityBosses:CityName(state.city) end
+    return self.Fronts:EitherName(state.front, state.other)
 end
 
 -- "This front is closed. Open: <the front open on its continent>" (short: for the one line under the
@@ -5569,7 +5833,7 @@ function Overlord:GetDayFrontClosedText(short, frontId)
     return name and text and string.format(text, name) or nil
 end
 
--- Why its points cannot be taken: not reached yet, or on no road this week.
+-- Why its points cannot be taken: not reached yet, or on no road of the war.
 function Overlord:GetClosedFrontText(frontId)
     return self.Campaign and not self.Campaign:ContinentOf(frontId) and L.UI_CAPTURE_OFF_ROAD or L.UI_CAPTURE_CLOSED
 end
@@ -5577,8 +5841,9 @@ end
 -- The only place that tells the news of the line: each once (Campaign:TakeNews), by its age. True
 -- when something was said. Steps of one continent are dated an hour apart at least: one told within ten
 -- minutes of another and dated less than that after it (a correction, or a made up one) moves the map
--- without a word. A real win is always told, even to who just caught up with the one before.
-local lineToldAt, lineToldTs = {}, {}
+-- without a word, unless the words told name another place than the map now: then said once.
+-- A real win is always told, even to who just caught up with the one before.
+local lineToldAt, lineToldTs, lineToldPlace = {}, {}, {}
 local function SayCampaignNews()
     local C, told = Overlord.Campaign, false
     local function say(key, icon, ...)
@@ -5597,9 +5862,14 @@ local function SayCampaignNews()
                 local fell = string.format(L.CAMPAIGN_CITY_FALLEN, Overlord.CityBosses:CityName(city), Overlord.CityBosses:LeaderName(city))
                 if age < NEWS_RED_SEC then Overlord:PrintRaidWarning(fell, true) end
                 if age < NEWS_CHAT_SEC then say("CAMPAIGN_RESTARTS", Overlord:FactionChatIcon(winner) .. fell .. " ", place) end
-            elseif age < NEWS_CHAT_SEC and not (lineToldAt[c] and GetTime() - lineToldAt[c] < NEWS_RED_SEC
-                and C:Get(c).ts - lineToldTs[c] < C.ASSAULT_SEC) then
-                lineToldAt[c], lineToldTs[c] = GetTime(), C:Get(c).ts
+            elseif age < NEWS_CHAT_SEC and lineToldAt[c] and GetTime() - lineToldAt[c] < NEWS_RED_SEC
+                and C:Get(c).ts - lineToldTs[c] < C.ASSAULT_SEC then
+                if kind == "fixed" and lineToldPlace[c] and lineToldPlace[c] ~= place then
+                    lineToldPlace[c] = nil
+                    say("CAMPAIGN_LINE_FIXED", "", place)
+                end
+            elseif age < NEWS_CHAT_SEC then
+                lineToldAt[c], lineToldTs[c], lineToldPlace[c] = GetTime(), C:Get(c).ts, kind ~= "fixed" and place or nil
                 if kind == "fixed" then
                     say("CAMPAIGN_LINE_FIXED", "", place)
                 else
@@ -5635,18 +5905,24 @@ local function RunCampaignTurn()
         local was, state, key = lineSeen[c], C:State(c), C:Key(c)
         seenNow[c] = was
         if key ~= was.key then
-            local front, openedAt = state and state.front, state and state.openedAt
-            seenNow[c] = { key = key, front = front, openedAt = openedAt }
-            local same = front ~= nil and front == was.front and math.abs(openedAt - was.openedAt) <= OPENING_SLACK_SEC
+            local openedAt = state and state.openedAt
+            seenNow[c] = { key = key, front = state and state.front, other = state and state.other, openedAt = openedAt }
+            -- (A front of both sets, opened at the same time, stays as it is.)
+            local since = openedAt and was.openedAt and math.abs(openedAt - was.openedAt) <= OPENING_SLACK_SEC
+            local moved = false
             -- (Not at the first look of a session: what the save gives back stands, and a map is asked.)
-            if was.key and state and not same then
-                if was.front then
-                    emptied[was.front] = true
-                    if Overlord.FrontActivity and Overlord.FrontActivity.KeepClosing then
-                        pcall(Overlord.FrontActivity.KeepClosing, Overlord.FrontActivity, was.front)
+            for _, pair in ipairs(was.key and state and { { was, state, true }, { state, was } } or {}) do
+                for _, slot in ipairs({ "front", "other" }) do
+                    local frontId = pair[1][slot]
+                    if frontId and not (since and C.IsOpen(pair[2], frontId)) then
+                        moved, emptied[frontId] = true, true
+                        if pair[3] and Overlord.FrontActivity and Overlord.FrontActivity.KeepClosing then
+                            pcall(Overlord.FrontActivity.KeepClosing, Overlord.FrontActivity, frontId)
+                        end
                     end
                 end
-                if front then emptied[front] = true end
+            end
+            if moved then
                 -- (Nor for an opening learnt late: a map is asked for as at any entry.)
                 if now - (openedAt or state.from) < TURN_QUIET_SEC then Overlord._turnQuietAt = GetTime() end
             end

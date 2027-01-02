@@ -162,12 +162,12 @@ for _, locale in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR"
     end
 end
 
--- 8. This week's lines: the front is on the Ironforge road only.
+-- 8. Its place on the roads of the Eastern Kingdoms.
 assert(loadfile("Campaign.lua"))()
 local C = Overlord.Campaign
-local ironforge, stormwind = C:Line("EK", 365), C:Line("EK", 364)
+local ironforge, stormwind = C:Roads("EK")[1], C:Roads("EK")[2]
 local function place(line) for i, id in ipairs(line.fronts) do if id == ID then return i end end end
-assert(place(ironforge) == PLACE and place(stormwind) == nil, "place on the lines")
+assert(place(ironforge) == PLACE and place(stormwind) == nil, "place on the roads")
 assert(ironforge.Horde == 1458 and ironforge.Alliance == 1455, "the cities of the Ironforge road")
 
 -- 9. Portraits, from the Classic sheet of the character creation.

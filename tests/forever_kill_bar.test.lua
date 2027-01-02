@@ -322,6 +322,7 @@ do
     ui.PaintSplitBar = function(_, b, _, _, label) b._paintKey, shown.label = label, label end
     Overlord.Campaign.State = function(_, c) return c == "K" and { n = kStep, city = "orgrimmar" } or { n = serial, front = "arathi" } end
     Overlord.Fronts.GetFeaturedFrontDisplayName = function(_, id) return "Front " .. id end
+    Overlord.Fronts.EitherName = function(_, id, other) return "Front " .. id .. (other and " / " .. other or "") end
     Overlord.CityBosses = { CityName = function(_, id) return "City " .. id end }
     Overlord.PlayerFaction = "Horde"
     bar.data, OverlordDB.killBar = nil, nil

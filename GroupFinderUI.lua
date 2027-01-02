@@ -1,6 +1,6 @@
 -- PvP group finder window (rules and protocol: GroupFinder.lua).
--- Left: the groups recruiting. Right: the player's own listing, or the form to publish
--- one. Built on first use; repainted only while shown and only when something changed
+-- Left: the groups recruiting, or the players alone (two tabs over one list). Right: the player's
+-- own listing, or the form to publish one. Built on first use; repainted only while shown and only when something changed
 -- (one coalesced pass, per-row paint keys, fixed row pool, no OnUpdate).
 Overlord = Overlord or {}
 local GFUI = Overlord.GroupFinderUI or {}
@@ -13,7 +13,7 @@ local K = {
     BAND_TOP = 34, BAND_H = 64, CLOTH_ALPHA = 0.95,
     BODY_TOP = 108,
     LIST_W = 396, CARD_W = 226, CARD_IN = 206,
-    HEAD_H = 24, ROW_H = 44, MAX_ROWS = 10,
+    HEAD_H = 24, TAB_W = 156, ROW_H = 44, MAX_ROWS = 10,
     REQ_MIN = 4, REQ_ROWS = 8, REQ_H = 24,
     -- The form, from the top of its card: five label + control blocks, the option and
     -- its help text; the button and the reason from the bottom. The help text ends
@@ -72,9 +72,15 @@ local EMPTY_KEY = {
     listening = { "GF_EMPTY_LISTENING", "Listening for groups…" },
     open = { "GF_EMPTY_TITLE", "No group is recruiting right now." },
 }
+-- ... and what it says of the players alone, where that differs.
+local SOLO_EMPTY_KEY = {
+    listening = { "GF_SOLO_LISTENING", "Listening for players…" },
+    open = { "GF_SOLO_EMPTY", "Nobody is looking for a group right now." },
+}
 
 local frame
 local boardBuf = {}
+GFUI.tab = GFUI.tab or "groups"     -- or "players"
 -- Rows shown: what the list's height holds (the pool is K.MAX_ROWS).
 GFUI.rows = GFUI.rows or math.floor((K.H - K.BODY_TOP - K.FOOT - K.HEAD_H - 4) / K.ROW_H)
 GFUI.reqRows = GFUI.reqRows or math.floor((K.H - K.BODY_TOP - K.FOOT - 206) / K.REQ_H)
@@ -86,6 +92,16 @@ end
 
 local function Finder()
     return Overlord.GroupFinder
+end
+
+function GFUI:Solo() return self.tab == "players" end
+-- The choices of the form shown: a group's, or those of the player alone.
+function GFUI:Data() return self:Solo() and self.soloForm or self.form end
+
+function GFUI:SetTab(name)
+    if self.tab == name then return end
+    self.tab, self.offset, self.formError = name, 0, nil
+    self:Refresh()
 end
 
 local function IntentText(intent)
@@ -394,7 +410,7 @@ local function BuildCheck(parent, text, onToggle)
     local label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     label:SetPoint("LEFT", box, "RIGHT", 2, 1)
     label:SetText(text)
-    box.check = check
+    box.check, box.label = check, label
     function box:SetChecked(value)
         self.checked = value and true or false
         self.check:SetShown(self.checked)
@@ -432,7 +448,7 @@ local function SortedSites()
 end
 
 function GFUI:SetFormTarget(kind, target)
-    local form = self.form
+    local form = self:Data()
     if not form then return end
     form.kind, form.target = kind, target or ""
     self.formError = nil
@@ -483,7 +499,7 @@ function GFUI:OpenTargetMenu(anchor)
         if ok then return end
     end
     -- No menu on this client: each click moves to the next whole front, then anywhere.
-    local form = self.form
+    local form = self:Data()
     local order = fronts.Order
     local nextIndex = 1
     if form.kind == "f" then
@@ -530,14 +546,21 @@ local function RowOnEnter(row)
         TipLine(string.format(T("GF_TIP_FRONT", "Front: %s"), info.frontName), "text")
     end
     local r, g, b = ClassRGB(gf.CLASSES[entry.class])
-    GameTooltip:AddLine(string.format(T("GF_TIP_LEADER", "Leader: %s"), entry.name) .. "  "
+    GameTooltip:AddLine((entry.solo and entry.name or string.format(T("GF_TIP_LEADER", "Leader: %s"), entry.name)) .. "  "
         .. string.format(T("GF_ROW_LEVEL", "level %d"), entry.level), r, g, b)
-    TipLine(string.format(T("GF_TIP_MEMBERS", "Members: %d / %d"), entry.count, entry.cap), "text")
-    if entry.minLevel > 0 then
-        TipLine(string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), entry.minLevel), "text")
+    if not entry.solo then
+        TipLine(string.format(T("GF_TIP_MEMBERS", "Members: %d / %d"), entry.count, entry.cap), "text")
+        if entry.minLevel > 0 then
+            TipLine(string.format(T("GF_ROW_MIN_LEVEL", "level %d+"), entry.minLevel), "text")
+        end
+        TipLine(ModeText(gf, entry), "text")
     end
-    TipLine(ModeText(gf, entry), "text")
-    if not entry.isOwn and gf:HoldsPlace(entry.key) then
+    if entry.solo then
+        if not entry.isOwn and not gf:SoloInvited(entry.key) then
+            local ok, reason = gf:CanInviteSolo(entry)
+            if not ok then TipLine(Reason(reason), "bad", true) end
+        end
+    elseif not entry.isOwn and gf:HoldsPlace(entry.key) then
         TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
     elseif not entry.isOwn then
         local ok, reason, arg = gf:CanSignUp(entry)
@@ -574,11 +597,12 @@ local function SignUpOnClick(btn)
     local entry = row and row.entry
     if not entry or not gf or entry.isOwn then return end
     ClickSound()
-    if gf:HoldsPlace(entry.key) then
+    if not entry.solo and gf:HoldsPlace(entry.key) then
         gf:CancelBooking()
         return GFUI:Refresh()
     end
-    local ok, reason, arg = gf:SignUp(entry.key)
+    local ok, reason, arg
+    if entry.solo then ok, reason = gf:InviteSolo(entry.key) else ok, reason, arg = gf:SignUp(entry.key) end
     if not ok and reason and Overlord.PrintNotification then
         Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. Reason(reason, arg))
     end
@@ -590,6 +614,11 @@ local function SignUpOnEnter(btn)
     local entry = row and row.entry
     if not entry or not gf or not GameTooltip then return end
     GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+    if entry.solo then
+        local can, why = gf:CanInviteSolo(entry)
+        TipLine(can and T("GF_ACCEPT", "Invite") or Reason(why), can and "gold" or "bad", true)
+        return GameTooltip:Show()
+    end
     local ok, reason, arg = gf:CanSignUp(entry)
     if gf:HoldsPlace(entry.key) then
         TipLine(T("GF_STATE_BOOKED", "Signed up"), "good")
@@ -676,7 +705,25 @@ local function BuildList(f)
     local list = Overlord.UI.CreateWC3SubPanel(f, K.LIST_W, K.H - K.BODY_TOP - K.FOOT)
     list:SetPoint("TOPLEFT", f, "TOPLEFT", K.PAD, -K.BODY_TOP)
     f.list = list
-    local _, head = BuildHead(list, K.LIST_W, T("GF_LIST_HEADER", "Groups recruiting"))
+    local _, head = BuildHead(list, K.LIST_W, "")
+    list.tabs = {}
+    for index, name in ipairs({ "groups", "players" }) do
+        local tab = CreateFrame("Button", nil, list)
+        tab:SetSize(K.TAB_W, K.HEAD_H - 4)
+        tab:SetPoint("LEFT", head, "LEFT", (index - 1) * K.TAB_W, 0)
+        tab.label = tab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        tab.label:SetPoint("LEFT", tab, "LEFT", 8, 0)
+        tab.label:SetWidth(K.TAB_W - 10)
+        tab.label:SetJustifyH("LEFT")
+        tab.label:SetWordWrap(false)
+        tab:SetScript("OnEnter", function(self) Color(self.label, "cream") end)
+        tab:SetScript("OnLeave", function(self) Color(self.label, GFUI.tab == name and "gold" or "muted") end)
+        tab:SetScript("OnClick", function()
+            ClickSound()
+            GFUI:SetTab(name)
+        end)
+        list.tabs[name] = tab
+    end
     list.page = list:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     list.page:SetPoint("RIGHT", head, "RIGHT", -8, 0)
     list.rows = {}
@@ -778,25 +825,89 @@ local function PaintRow(row, entry, index, gf)
     end
 end
 
+-- A player alone: no head count, no bar, and our invitation instead of a sign-up.
+local function PaintSolo(row, entry, index, gf)
+    row.entry = entry
+    local own = entry.isOwn
+    local invited = not own and gf:SoloInvited(entry.key)
+    local can, reason = true, nil
+    if not own and not invited then can, reason = gf:CanInviteSolo(entry) end
+    local key = "solo|" .. entry.key .. "|" .. entry.intent .. entry.kind .. entry.target .. "|" .. entry.class
+        .. "|" .. entry.level .. "|" .. (own and "own" or invited and "invited" or reason or "ok") .. "|" .. (index % 2)
+    if row.paintKey == key then return end
+    row.paintKey = key
+
+    local bg = own and P.rowOwn or ((index % 2 == 0) and P.rowEven or P.rowOdd)
+    row.bg:SetColorTexture(bg[1], bg[2], bg[3], bg[4])
+    row.icon:SetTexture(INTENT_ICON[entry.intent])
+    row.title:SetText(RowTitle(gf, entry, true))
+    Color(row.title, own and "gold" or "cream")
+    local token = gf.CLASSES[entry.class]
+    if Overlord.UI.SetClassIcon then Overlord.UI.SetClassIcon(row.classIcon, token) end
+    row.leader:SetText(entry.name .. "  " .. entry.level)
+    row.leader:SetTextColor(ClassRGB(token))
+    row.count:SetText("")
+    row.start:SetText("")
+    row.bar:Hide()
+    row.barBg:Hide()
+
+    local state = own and { "GF_STATE_OWN", "Your listing", "gold" } or invited and STATE_KEY.invited
+    if state then
+        row.button:Hide()
+        row.status:SetText(T(state[1], state[2]))
+        Color(row.status, state[3])
+        row.status:Show()
+    else
+        row.status:Hide()
+        row.button:Show()
+        row.button:SetAlpha(can and 1 or 0.45)
+        row.button.label:SetText(T("GF_ACCEPT", "Invite"))
+    end
+end
+
+-- The two tabs, with what each one holds (our own listing included).
+local function PaintTabs(list, gf)
+    local solos, own = gf.soloCount, gf.own
+    local groups = gf.boardCount - solos
+    if own then
+        if own.solo then solos = solos + 1 else groups = groups + 1 end
+    end
+    for name, tab in pairs(list.tabs) do
+        local solo, count = name == "players", name == "players" and solos or groups
+        if tab.count ~= count then
+            tab.count = count
+            tab.label:SetText((solo and T("GF_TAB_PLAYERS", "Solo players") or T("GF_TAB_GROUPS", "Groups"))
+                .. " (" .. count .. ")")
+        end
+        if tab.active ~= (GFUI.tab == name) then
+            tab.active = GFUI.tab == name
+            Color(tab.label, tab.active and "gold" or "muted")
+        end
+    end
+end
+
 local function PaintList(f, gf)
-    local list = f.list
-    local total, players = gf:FillBoard(boardBuf)
+    local list, solo = f.list, GFUI:Solo()
+    PaintTabs(list, gf)
+    local total, players
+    if solo then total, players = gf:FillSolos(boardBuf), 0 else total, players = gf:FillBoard(boardBuf) end
     -- (The place we hold, while its leader's listing has not been heard: it can be given up.)
-    local booking = gf:Booking()
-    local held = booking and not gf.board[booking.key] and gf:BookedRow(booking)
+    local booking = not solo and gf:Booking()
+    local heard = booking and gf.board[booking.key]
+    local held = booking and (not heard or heard.solo) and gf:BookedRow(booking)
     if held then
         table.insert(boardBuf, 1, held)
         total, players = total + 1, players + (held.count or 0)
     end
     local own = gf.own
     local ownRow
-    if own then
+    if own and (own.solo == true) == solo then
         -- The player's own listing heads the board (it is not read back from the channel).
         ownRow = GFUI.ownRow or { isOwn = true, key = "*own" }
         GFUI.ownRow = ownRow
         ownRow.intent, ownRow.kind, ownRow.target, ownRow.info = own.intent, own.kind, own.target, own.info
         ownRow.cap, ownRow.count, ownRow.minLevel, ownRow.auto = own.cap, gf:OwnCount(), own.minLevel, own.auto
-        ownRow.start = own.start
+        ownRow.start, ownRow.solo = own.start, own.solo
         ownRow.class, ownRow.level = gf:PlayerClassIndex(), gf:PlayerLevel()
         ownRow.name = gf:PlayerName() or ""
         players = players + ownRow.count
@@ -818,7 +929,7 @@ local function PaintList(f, gf)
         end
         local row = list.rows[index]
         if entry then
-            PaintRow(row, entry, at, gf)
+            (solo and PaintSolo or PaintRow)(row, entry, at, gf)
             row:Show()
         else
             row.entry, row.paintKey = nil, nil
@@ -828,12 +939,15 @@ local function PaintList(f, gf)
     local empty = shown == 0
     -- An empty board is only "nobody recruits" once the channel is open and has been
     -- listened to for a while; before that it says what it is waiting for.
-    local channelState = empty and gf:ChannelState() or "open"
+    local channelState = empty and gf:ChannelState(solo) or "open"
     list.channelState = empty and channelState or nil
-    if empty and list.emptyKey ~= channelState then
-        list.emptyKey = channelState
-        local text = EMPTY_KEY[channelState] or EMPTY_KEY.open
-        list.emptyTitle:SetText(T(text[1], text[2]))
+    local emptyText = solo and SOLO_EMPTY_KEY[channelState] or EMPTY_KEY[channelState] or EMPTY_KEY.open
+    if empty and list.emptyKey ~= emptyText then
+        list.emptyKey = emptyText
+        list.emptyTitle:SetText(T(emptyText[1], emptyText[2]))
+        list.emptyBody:SetText(solo
+            and T("GF_SOLO_EMPTY_BODY", "List yourself: group leaders can invite you. Only players on the latest version appear here.")
+            or T("GF_EMPTY_BODY", "Publish yours: every Overlord player of your faction will see it."))
     end
     list.emptyIcon:SetShown(empty)
     local pulse = list.emptyPulse
@@ -852,19 +966,24 @@ local function PaintList(f, gf)
     else
         list.page:SetText("")
     end
-    if shown > 0 then
+    if solo and (shown > 0 or channelState == "open") then
+        f.subtitle:SetText(string.format(T("GF_SUBTITLE_SOLO", "Looking for a group: %d"), shown))
+    elseif shown > 0 then
         f.subtitle:SetText(string.format(T("GF_SUBTITLE", "Groups: %d · Players: %d"), shown, players))
     elseif channelState == "open" then
         f.subtitle:SetText(T("GF_SUBTITLE_NONE", "No group is recruiting"))
     else
-        local text = EMPTY_KEY[channelState]
-        f.subtitle:SetText(T(text[1], text[2]))
+        f.subtitle:SetText(T(emptyText[1], emptyText[2]))
     end
 end
 
 -- ---------------------------------------------------------------------------
 -- The card (right): form, or the live listing with its requests
 -- ---------------------------------------------------------------------------
+
+local function SoloHelp()
+    return T("GF_SOLO_HELP", "Group leaders of your faction see you here and can invite you; you accept the game's invitation yourself. You leave the list when you join a group, are away or enter an instance, or after an hour. Until then your layer is not lent automatically.")
+end
 
 local function BuildForm(card)
     local form = CreateFrame("Frame", nil, card)
@@ -876,7 +995,7 @@ local function BuildForm(card)
     form.intent = BuildSegment(form, {
         { "a", IntentText("a") }, { "d", IntentText("d") }, { "h", IntentText("h") },
     }, K.CARD_IN, function(value)
-        GFUI.form.intent = value
+        GFUI:Data().intent = value
         GFUI:Refresh()
     end)
     form.intent.first:SetPoint("TOPLEFT", form, "TOPLEFT", 10, y - 14)
@@ -896,7 +1015,9 @@ local function BuildForm(card)
     form.place.label:SetWordWrap(false)
 
     y = y - K.FORM_PITCH
-    BuildLabel(form, T("GF_LABEL_SIZE", "Size"), y)
+    form.groupOnly = {}      -- what a player alone does not fill in
+    local function groupOnly(...) for _, item in ipairs({ ... }) do form.groupOnly[#form.groupOnly + 1] = item end end
+    groupOnly(BuildLabel(form, T("GF_LABEL_SIZE", "Size"), y))
     local gf = Finder()
     local sizes = {}
     for _, size in ipairs(gf and gf.SIZES or { 5, 10, 20, 40 }) do sizes[#sizes + 1] = { size, tostring(size) } end
@@ -908,7 +1029,7 @@ local function BuildForm(card)
     form.size.first:SetPoint("TOPLEFT", form, "TOPLEFT", 10, y - 14)
 
     y = y - K.FORM_PITCH
-    BuildLabel(form, T("GF_LABEL_LEVEL", "Minimum level"), y)
+    groupOnly(BuildLabel(form, T("GF_LABEL_LEVEL", "Minimum level"), y))
     local levels = {}
     for _, level in ipairs(gf and gf.MIN_LEVELS or { 0, 20, 40, 60 }) do
         levels[#levels + 1] = { level, level == 0 and T("GF_LEVEL_ANY", "Any") or (level .. "+") }
@@ -920,7 +1041,7 @@ local function BuildForm(card)
     form.level.first:SetPoint("TOPLEFT", form, "TOPLEFT", 10, y - 14)
 
     y = y - K.FORM_PITCH
-    BuildLabel(form, T("GF_LABEL_START", "Start"), y)
+    groupOnly(BuildLabel(form, T("GF_LABEL_START", "Start"), y))
     local delays = {}
     for _, minutes in ipairs(gf and gf.PLAN_DELAYS or { 0, 30, 60, 120, 180 }) do
         delays[#delays + 1] = { minutes, minutes == 0 and T("GF_START_NOW", "Now")
@@ -956,7 +1077,7 @@ local function BuildForm(card)
         local finder = Finder()
         if not finder then return end
         ClickSound()
-        local ok, err = finder:Publish(GFUI.form)
+        local ok, err = finder:Publish(GFUI:Data())
         -- Only what the live check below cannot say again by itself is kept.
         GFUI.formError = (not ok and (err == "GF_ERR_FORM" or err == "GF_ERR_GROUP_FULL")) and err or nil
         GFUI:Refresh()
@@ -970,6 +1091,15 @@ local function BuildForm(card)
     form.autoHelp:SetJustifyH("LEFT")
     form.autoHelp:SetJustifyV("TOP")
     form.autoHelp:SetText(autoHelp)
+    for _, segment in ipairs({ form.size, form.level, form.start }) do groupOnly(unpack(segment.buttons)) end
+    groupOnly(form.auto, form.auto.label, form.autoHelp)
+    form.soloHelp = form:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    form.soloHelp:SetPoint("TOPLEFT", form, "TOPLEFT", 12, K.FORM_TOP - 2 * K.FORM_PITCH - 8)
+    form.soloHelp:SetPoint("BOTTOMRIGHT", form.publish, "TOPRIGHT", -2, K.FORM_HELP_GAP)
+    form.soloHelp:SetJustifyH("LEFT")
+    form.soloHelp:SetJustifyV("TOP")
+    form.soloHelp:SetText(SoloHelp())
+    form.soloHelp:Hide()
     form.reason = form:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     form.reason:SetPoint("BOTTOM", form, "BOTTOM", 0, K.REASON_Y)
     form.reason:SetWidth(K.CARD_IN)
@@ -1068,6 +1198,7 @@ local function BuildLive(card)
     live.note = live:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     live.note:SetWidth(K.CARD_IN)
     live.note:SetJustifyH("LEFT")
+    live.note:SetJustifyV("TOP")
 
     live.unlist = Overlord.UI.CreateWC3Button(live, K.CARD_IN, 26, T("GF_UNLIST", "Withdraw the listing"), function()
         local gf = Finder()
@@ -1102,15 +1233,24 @@ local function PlaceText(gf, kind, target)
 end
 
 local function PaintForm(card, gf)
-    local form, data = card.form, GFUI.form
-    card.head:SetText(T("GF_CARD_CREATE", "Create my group"))
+    local form, data = card.form, GFUI:Data()
+    local solo = data.solo == true
+    card.head:SetText(solo and T("GF_SOLO_CARD", "Looking for a group") or T("GF_CARD_CREATE", "Create my group"))
     form.intent:Set(data.intent)
-    form.size:Set(data.cap)
-    form.level:Set(data.minLevel)
-    form.start:Set(data.delay or 0)
+    if form.solo ~= solo then
+        form.solo = solo
+        for _, item in ipairs(form.groupOnly) do item:SetShown(not solo) end
+        form.soloHelp:SetShown(solo)
+    end
+    if not solo then
+        form.size:Set(data.cap)
+        form.level:Set(data.minLevel)
+        form.start:Set(data.delay or 0)
+    end
     -- A planned group says when it starts, on the button (its place is on a quarter of an hour).
     local start = gf.PlanStart(data.delay)
-    form.publish.label:SetText(start and string.format(T("GF_PUBLISH_PLAN", "Plan for %s"), gf.Clock(start))
+    form.publish.label:SetText(solo and T("GF_SOLO_LIST_ME", "List me")
+        or start and string.format(T("GF_PUBLISH_PLAN", "Plan for %s"), gf.Clock(start))
         or T("GF_PUBLISH", "Publish"))
     -- (The quarter passes while the window stays open: the button says the next one.)
     if start and GFUI._planFor ~= start then
@@ -1130,9 +1270,9 @@ local function PaintForm(card, gf)
         form.placeText = place
         form.place.label:SetText(place)
     end
-    if form.auto.checked ~= data.auto then form.auto:SetChecked(data.auto) end
+    if not solo and form.auto.checked ~= data.auto then form.auto:SetChecked(data.auto) end
     local ok, err = gf:CheckPublish(data)
-    if GFUI.formError == "GF_ERR_GROUP_FULL" and gf:GroupSize() < data.cap then GFUI.formError = nil end
+    if not solo and GFUI.formError == "GF_ERR_GROUP_FULL" and gf:GroupSize() < data.cap then GFUI.formError = nil end
     local reason = GFUI.formError or ((not ok) and err) or nil
     form.publish:SetAlpha(ok and 1 or 0.45)
     form.reason:SetText(reason and Reason(reason) or "")
@@ -1140,6 +1280,28 @@ end
 
 local function PaintLive(card, gf, own)
     local live = card.live
+    live.requestsLabel:SetShown(not own.solo)
+    if own.solo then
+        card.head:SetText(T("GF_SOLO_CARD", "Looking for a group"))
+        live.icon:SetTexture(INTENT_ICON[own.intent])
+        live.title:SetText(RowTitle(gf, own))
+        live.facts:SetText(string.format(T("GF_ROW_LEVEL", "level %d"), gf:PlayerLevel()))
+        local state = LIVE_KEY[own.state] or LIVE_KEY.sending
+        if own.state == "channel" and gf:ChannelState() == "closed" then state = LIVE_KEY.closed end
+        live.state:SetText(T(state[1], state[2]))
+        Color(live.state, state[3])
+        live.convert:Hide()
+        for _, row in ipairs(live.rows) do
+            row.accept.app, row.decline.app = nil, nil
+            row:Hide()
+        end
+        live.note:SetText(SoloHelp())
+        Color(live.note, "muted")
+        live.note:ClearAllPoints()
+        live.note:SetPoint("TOPLEFT", live, "TOPLEFT", 10, -96)
+        live.note:SetPoint("BOTTOMRIGHT", live.unlist, "TOPRIGHT", 0, K.FORM_HELP_GAP)
+        return
+    end
     card.head:SetText(T("GF_CARD_MINE", "My group"))
     live.icon:SetTexture(INTENT_ICON[own.intent])
     live.title:SetText(RowTitle(gf, own))
@@ -1290,7 +1452,7 @@ function GFUI:EnsureForm(gf)
                 and gf:IsValidTarget("f", front.id) then form.kind, form.target = "f", front.id end
         end
     end
-    self.form = form
+    self.form, self.soloForm = form, gf:GetSoloForm()
 end
 
 function GFUI:Refresh()
@@ -1299,7 +1461,7 @@ function GFUI:Refresh()
     self._refreshedAt = GetTime()
     self:EnsureForm(gf)
     -- Listings by hand: an open window asks a contact for the best ones (paced inside).
-    if gf.MaybePull then gf:MaybePull() end
+    if gf.MaybePull then gf:MaybePull(self:Solo() or nil) end
     PaintList(frame, gf)
     local own = gf.own
     local card = frame.card
@@ -1327,7 +1489,7 @@ function GFUI:Refresh()
     if waiting and (waiting ~= "open" or gf:Mode() == "relay") and not self._channelTimer then
         local delay = waiting == "open" and 30 or 5
         if waiting == "listening" then
-            local _, remaining = gf:ChannelState()
+            local _, remaining = gf:ChannelState(self:Solo())
             delay = (remaining or 0) + 0.5
         end
         local token = {}
@@ -1539,4 +1701,4 @@ end
 
 -- (/ov perf mem: this file's own tables, out of reach of a walk from Overlord otherwise.)
 Overlord.MemoryParts = Overlord.MemoryParts or {}
-Overlord.MemoryParts["GroupFinderUI.lua"] = function() return { GFUI = GFUI, K = K, P = P, INTENT_ICON = INTENT_ICON, INTENT_KEY = INTENT_KEY, STATE_KEY = STATE_KEY, LIVE_KEY = LIVE_KEY, EMPTY_KEY = EMPTY_KEY, frame = frame, boardBuf = boardBuf, GfBuild = GfBuild } end
+Overlord.MemoryParts["GroupFinderUI.lua"] = function() return { GFUI = GFUI, K = K, P = P, INTENT_ICON = INTENT_ICON, INTENT_KEY = INTENT_KEY, STATE_KEY = STATE_KEY, LIVE_KEY = LIVE_KEY, EMPTY_KEY = EMPTY_KEY, SOLO_EMPTY_KEY = SOLO_EMPTY_KEY, frame = frame, boardBuf = boardBuf, GfBuild = GfBuild } end

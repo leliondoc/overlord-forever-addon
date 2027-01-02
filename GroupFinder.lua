@@ -30,6 +30,11 @@
 -- The start travels in the listing's flags (PackFlags): no message, field or re-send of its own,
 -- under PLAN_VERSION so that a client that does not know it leaves the listing alone.
 --
+-- Players alone: a player in no group may list himself, for the leaders to invite him. Same wire as a
+-- group of one place, under SOLO_VERSION: a client that does not know it leaves it alone. They slow
+-- each other down and never the groups (SoloInterval: 0.2 message per second for a full list of them).
+-- By hand they get fewer copies, and only what the groups leave of the bucket.
+--
 -- Fully cut in instances: nothing sent, read or invited (Overlord:SuspendForInstance).
 Overlord = Overlord or {}
 local GF = Overlord.GroupFinder or {}
@@ -54,7 +59,13 @@ end
 GF.PREFIX = "OverlordGF"
 GF.VERSION = "1"
 GF.PLAN_VERSION = "2"
-GF.VERSIONS = { [GF.VERSION] = true, [GF.PLAN_VERSION] = true }
+GF.SOLO_VERSION = "3"         -- a player alone, looking for a group (size 1, count 1)
+GF.VERSIONS = { [GF.VERSION] = true, [GF.PLAN_VERSION] = true, [GF.SOLO_VERSION] = true }
+GF.SOLO_MAX = 60              -- rows of the board they may hold; a group always takes their place
+GF.SOLO_MIN, GF.SOLO_PER_LISTING = 180, 5 -- their re-sends, as HEARTBEAT_MIN and HEARTBEAT_PER_LISTING
+GF.SOLO_FANS = { 6, 4, 3 }    -- contacts whispered at each hand at most, and no leaf copy
+GF.SOLO_RESERVE = 4           -- whispers left to the groups when a player alone is passed on, asked for or answered
+GF.SOLO_ANSWERS_PER_MIN = 3
 GF.PLAN_DELAYS = { 0, 30, 60, 120, 180 } -- minutes from now, up to the next quarter of an hour
 GF.PLAN_STEP = 900
 GF.PLAN_AHEAD = 4 * 3600      -- a start further away is not one of ours
@@ -117,7 +128,7 @@ GF.RESTORE_TRIES = 12         -- a listing put back after a reload waits that ma
 -- Hands (relay mode). Wire, whisper only, prefix OverlordGF:
 --   G:1:<hand>:<leader>:<rev>:<fields of L from the faction on>   a listing
 --   X:1:<hand>:<leader>:<rev>                                     its withdrawal
---   Q:1                                                           "your best listings?"
+--   Q:1                                                           "your best listings?" (Q:3: players alone)
 --   B:1:<leader>:<rev>:<age>:<fields>|...                         the answer, 2 per message
 -- rev: the leader's server time when it sent (mod 10^6, one more when two fall in the
 -- same second): a newer copy of a listing always has a newer rev, across reloads too.
@@ -189,10 +200,12 @@ GF.UNPUBLISH_TEXT = {
     lead = { "GF_CHAT_LEAD", "Your listing was withdrawn: you no longer lead the group." },
     expired = { "GF_CHAT_EXPIRED", "Your listing expired after an hour without a new member." },
     afk = { "GF_CHAT_AFK", "Your listing was withdrawn: you are away." },
+    soloExpired = { "GF_CHAT_SOLO_EXPIRED", "You are no longer listed: an hour has passed." },
 }
 
 GF.board = GF.board or {}             -- [key] = listing heard on the channel
 GF.boardCount = GF.boardCount or 0
+GF.soloCount = GF.soloCount or 0      -- ... of which players alone
 GF.pending = GF.pending or {}         -- sign-ups waiting for the leader (array)
 GF.pendingByKey = GF.pendingByKey or {}
 GF.outstanding = GF.outstanding or {} -- [key] = { at, raw }: invited, not in the group yet
@@ -225,6 +238,7 @@ GF.books = GF.books or {
     intake = NewBook(64, 60),                   -- [sender] = { count }: messages read this minute
     gateway = NewBook(64, 60),                  -- [sender] = { count }: new rows this minute
     answered = NewBook(64, GF.PULL_ANSWER_GAP), -- [asker]: last answer
+    soloKnown = NewBook(256, 86400),            -- players whose client reads SOLO_VERSION
 }
 GF.handStats = GF.handStats or { own = 0, forwarded = 0, whispers = 0, stranger = 0, capped = 0,
     pulls = 0, answers = 0, pulledRows = 0, withdrawn = 0, refused = 0 }
@@ -649,8 +663,13 @@ end
 -- ---------------------------------------------------------------------------
 
 function GF:HeartbeatInterval()
-    local interval = self.HEARTBEAT_BASE + self.HEARTBEAT_PER_LISTING * (self.boardCount + 1)
+    local interval = self.HEARTBEAT_BASE + self.HEARTBEAT_PER_LISTING * (self.boardCount - self.soloCount + 1)
     return math.max(self.HEARTBEAT_MIN, math.min(self.HEARTBEAT_MAX, interval))
+end
+
+function GF:SoloInterval()
+    return math.max(self.SOLO_MIN, math.min(self.HEARTBEAT_MAX,
+        self.HEARTBEAT_BASE + self.SOLO_PER_LISTING * (self.soloCount + 1)))
 end
 
 function GF:ScheduleSend(delay)
@@ -674,6 +693,7 @@ end
 -- his place is given up (otherwise the boards would say 1/40 while forty come in).
 function GF:OwnCount()
     local own = self.own
+    if own and own.solo then return 1 end
     if not own or not (own.start or own.planned) then return self:GroupSize() end
     -- (Before the start the leader may be in somebody else's group.)
     local lead = self:CanLead()
@@ -689,7 +709,10 @@ function GF:OwnCount()
     return math.min(own.cap, count)
 end
 
-function GF:OwnVersion() return GF.Ahead(self.own) and self.PLAN_VERSION or self.VERSION end
+function GF:OwnVersion()
+    if self.own.solo then return self.SOLO_VERSION end
+    return GF.Ahead(self.own) and self.PLAN_VERSION or self.VERSION
+end
 
 -- The listing's fields from the faction on (L and G share them).
 function GF:OwnBody(faction, count, raid, ttl)
@@ -702,12 +725,14 @@ end
 function GF:TrySend()
     local own = self.own
     if not own or InInstance() then return end
+    -- (The group just withdrawn says so first: an older client would keep it, see SendTombstone.)
+    if own.solo and self._farewell then return self:ScheduleSend(1) end
     local faction = self:FactionCode()
     if not faction then return self:ScheduleSend(5) end
     local mode = self:Mode()
     if mode ~= "channel" then return self:TrySpread(own, faction, mode) end
     local now = GetTime()
-    local interval = self:HeartbeatInterval()
+    local interval = own.solo and self:SoloInterval() or self:HeartbeatInterval()
     local count, raid = self:OwnCount(), self:IsRaid()
     local msg = "L:" .. self:OwnVersion() .. ":" .. self:OwnBody(faction, count, raid, math.floor(interval * 2 + 30))
     local ok, why = self:SendToChannel(msg)
@@ -759,6 +784,7 @@ end
 function GF:CheckPublish(spec)
     if InInstance() then return false, "GF_ERR_INSTANCE" end
     if not self:FactionCode() or not self:PlayerName() then return false, "GF_ERR_NOT_READY" end
+    if spec and spec.solo and self:IsGrouped() then return false, "GF_ERR_IN_GROUP" end
     -- (A group planned for later is published from inside somebody else's: he leads his own then.)
     if not self:CanLead() and not (spec and (GF.Ahead(spec) or (tonumber(spec.delay) or 0) > 0)) then
         return false, "GF_ERR_NOT_LEADER"
@@ -772,11 +798,13 @@ end
 -- yet, or no contact yet in relay mode), "listening" (inside for less than a minute and
 -- a half: the listings already published have not all been heard yet; in relay mode, a
 -- few seconds after asking a contact) or "open". Second value: seconds of listening left.
-function GF:ChannelState()
+-- solo: for the list of the players alone (by hand it is asked for apart).
+function GF:ChannelState(solo)
     local mode = self:Mode()
     if mode == "wait" then return "connecting" end
     if mode == "relay" then
         local untilAt, now = self._pullListenUntil, GetTime()
+        if solo then untilAt = self._soloPullListenUntil end
         if untilAt and now < untilAt then return "listening", untilAt - now end
         return "open"
     end
@@ -803,8 +831,12 @@ function GF:SaveOwn()
         db.own = nil
         return
     end
-    db.form = { intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
-        minLevel = own.minLevel, auto = own.auto }
+    if own.solo then
+        db.soloForm = { intent = own.intent, kind = own.kind, target = own.target }
+    else
+        db.form = { intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
+            minLevel = own.minLevel, auto = own.auto }
+    end
     -- (The copies by hand too: after a reload their withdrawal still reaches who holds them.)
     -- (Just started, with players still to invite: those come back too.)
     local start, bookings = own.start, own.bookings
@@ -816,7 +848,7 @@ function GF:SaveOwn()
             end
         end
     end
-    db.own = { intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
+    db.own = { solo = own.solo, intent = own.intent, kind = own.kind, target = own.target, cap = own.cap,
         minLevel = own.minLevel, auto = own.auto, by = self:PlayerName(), at = ServerNow(),
         start = start, reminded = own.reminded, bookings = bookings,
         rev = own.spreadLive and own.rev or nil, heldLast = own.spreadLive and own.heldLast or nil,
@@ -877,6 +909,8 @@ end
 function GF:Publish(spec, restored)
     local ok, err = self:CheckPublish(spec)
     if not ok then return false, err end
+    if type(spec) == "table" and spec.solo then return self:PublishSolo(spec, restored) end
+    if self.own and self.own.solo then return false, "GF_ERR_FORM" end -- (withdrawn first: the window does)
     if type(spec) ~= "table" or not self.INTENTS[spec.intent] or not self.KINDS[spec.kind]
         or not self.SIZE_OK[spec.cap] or not self:IsValidTarget(spec.kind, spec.target or "") then
         return false, "GF_ERR_FORM"
@@ -922,6 +956,22 @@ function GF:Publish(spec, restored)
     self:EnsureTicker()
     self:ScheduleSend(restored and 3 or 0.2)
     if self.own.start then self:PlanChanged() end
+    self:Touch()
+    return true
+end
+
+-- The player alone on the list: spec = { solo = true, intent, kind, target }
+function GF:PublishSolo(spec, restored)
+    local target = spec.target or ""
+    if self.own or not self.INTENTS[spec.intent] or not self.KINDS[spec.kind]
+        or not self:IsValidTarget(spec.kind, target) then return false, "GF_ERR_FORM" end
+    self.own = { solo = true, intent = spec.intent, kind = spec.kind, target = target, cap = 1, minLevel = 0,
+        auto = false, activityAt = GetTime(), seenCount = 1, state = "sending", tries = 0 }
+    self.own.info = self:DescribeTarget(spec.kind, target)
+    if restored then self:RestoreSpread(self.own, spec) end
+    self:SaveOwn()
+    self:EnsureTicker()
+    self:ScheduleSend(restored and 3 or 0.2)
     self:Touch()
     return true
 end
@@ -995,11 +1045,15 @@ end
 -- The farewell is best effort: a listing dies of its own on every board once its
 -- lifetime (sent with it) runs out, which is all an instance or a logout leaves.
 function GF:SendTombstone(attempt)
-    if self.own or InInstance() or self:Mode() ~= "channel" then return end
+    local own = self.own
+    self._farewell = nil
+    -- (A player who lists himself right after waits for it: see TrySend.)
+    if own and not (own.solo and not own.live) or InInstance() or self:Mode() ~= "channel" then return end
     local faction = self:FactionCode()
     if not faction then return end
     local ok, why = self:SendToChannel("X:" .. self.VERSION .. ":" .. faction)
     if not ok and (why == "busy" or why == "refused") and attempt < 3 then
+        self._farewell = true
         C_Timer.After(2.5 + attempt, function() GF:SendTombstone(attempt + 1) end)
     end
 end
@@ -1402,6 +1456,7 @@ function GF:RemoveEntry(key)
     end
     self.board[key] = nil
     self.boardCount = self.boardCount - 1
+    if entry.solo then self.soloCount = self.soloCount - 1 end
     local apply = self.apply
     if apply and apply.key == key and (apply.status == "sent" or apply.status == "pending") then
         apply.status = "gone"
@@ -1426,11 +1481,14 @@ end
 -- The fields of a listing from the faction on (L, G and B share them), checked: a table
 -- of values, or nil when malformed. ttlMax: 999 on the channel, HAND_TTL_MAX by hand.
 function GF:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, class, level, ttl, extra, ttlMax, ver)
-    cap, count, minLevel = Int(cap, 5, 40), Int(count, 1, 40), Int(minLevel, 0, self.LEVEL_MAX)
-    flags, class = Int(flags, 0, 387), Int(class, 0, #self.CLASSES)
+    -- (A player alone: one place, one player, no level asked.)
+    local solo = ver == self.SOLO_VERSION or nil
+    cap, count = Int(cap, solo and 1 or 5, solo and 1 or 40), Int(count, 1, solo and 1 or 40)
+    minLevel, flags = Int(minLevel, 0, solo and 0 or self.LEVEL_MAX), Int(flags, 0, solo and 3 or 387)
+    class = Int(class, 0, #self.CLASSES)
     level, ttl = Int(level, 1, self.LEVEL_MAX), Int(ttl, 1, ttlMax, ttlMax > 999 and 4 or 3)
     if extra or not (cap and count and minLevel and flags and class and level and ttl)
-        or not self.SIZE_OK[cap] or not self.INTENTS[intent] or not self.KINDS[kind]
+        or not (solo or self.SIZE_OK[cap]) or not self.INTENTS[intent] or not self.KINDS[kind]
         or (fac ~= "A" and fac ~= "H")
         or (kind == "w" and target ~= "") or (kind ~= "w" and not IsPlaceId(target)) then
         return nil
@@ -1440,8 +1498,22 @@ function GF:ParseBody(fac, intent, kind, target, cap, count, minLevel, flags, cl
     local start = GF.UnpackStart(flags)
     if start == false then return nil end
     flags = flags % 4
-    return { fac = fac, start = start, intent = intent, kind = kind, target = target, cap = cap, count = count,
+    return { fac = fac, solo = solo, start = start, intent = intent, kind = kind, target = target, cap = cap, count = count,
         minLevel = minLevel, flags = flags, class = class, level = level, ttl = ttl }
+end
+
+-- That player's client reads the players alone: asked for them, and given theirs, before others.
+function GF:KnowSolo(key, now)
+    if not BookGet(self.books.soloKnown, key, now) then BookPut(self.books.soloKnown, key, { at = now }, now) end
+end
+
+-- A group that became a player alone, or the reverse: another row (its chat line, its holders and
+-- who may withdraw it start afresh).
+function GF:SwitchKind(entry, p)
+    if not entry or entry.solo == p.solo then return entry end
+    self:RemoveEntry(entry.key)
+    self:Touch()
+    return nil
 end
 
 function GF:OnListing(text, sender)
@@ -1461,6 +1533,8 @@ function GF:OnListing(text, sender)
     if p.fac ~= self:FactionCode() then return end
     -- A place this version does not know cannot be worded: no row, no blame.
     if not self:IsValidTarget(p.kind, p.target) then return end
+    if p.solo then self:KnowSolo(key, now) end
+    self:SwitchKind(entry, p)
     local changed
     entry, changed = self:PutEntry(key, canon, sender, p, now,
         now + math.max(self.TTL_MIN, math.min(self.TTL_MAX, p.ttl)))
@@ -1481,27 +1555,36 @@ function GF:PutEntry(key, canon, raw, p, now, expires, hearsayOnly)
     if not entry then
         local sync = Overlord.Sync
         if sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(canon) then return nil end
+        if p.solo and self.soloCount >= self.SOLO_MAX then
+            self:SweepBoard(now)
+            if self.soloCount >= self.SOLO_MAX then return nil end
+        end
         if self.boardCount >= self.BOARD_MAX then
             self:SweepBoard(now)
             if self.boardCount >= self.BOARD_MAX then
-                -- Full board: a group with room takes the row of a full one (never the
-                -- one the player signed up to); a full group waits for a free row.
-                if count >= cap then return nil end
+                -- Full board: a group takes the row of a player alone, a group with room that
+                -- of a full one (never the one the player signed up to).
+                if p.solo then return nil end
                 local applied, victim = self.apply and self.apply.key, nil
                 for otherKey, other in pairs(self.board) do
                     -- (A pull answer may only take the place of another hearsay row.)
-                    if other.count >= other.cap and otherKey ~= applied and (not hearsayOnly or other.hearsay) then
-                        victim = otherKey
-                        break
+                    if otherKey ~= applied and (not hearsayOnly or other.hearsay) then
+                        if other.solo then
+                            victim = otherKey
+                            break
+                        elseif count < cap and other.count >= other.cap then
+                            victim = victim or otherKey
+                        end
                     end
                 end
                 if not victim then return nil end
                 self:RemoveEntry(victim)
             end
         end
-        entry = { key = key, name = canon, bornAt = now }
+        entry = { key = key, name = canon, bornAt = now, solo = p.solo }
         self.board[key] = entry
         self.boardCount = self.boardCount + 1
+        if p.solo then self.soloCount = self.soloCount + 1 end
         changed = true
     end
     local intent, minLevel, class, level = p.intent, p.minLevel, p.class, p.level
@@ -1572,7 +1655,7 @@ function GF:OnSignup(text, sender)
     local own = self.own
     -- The listing the player saw is gone or changed. (A place in a planned group is only taken by
     -- one who saw its start: PLAN_VERSION.)
-    if not own or own.intent ~= intent or own.kind ~= kind or own.target ~= target
+    if not own or own.solo or own.intent ~= intent or own.kind ~= kind or own.target ~= target
         or own.start and (ver ~= self.PLAN_VERSION or slot ~= GF.SlotOf(own.start)) or not (own.start or self:CanLead()) then
         return self:Reply(canon, "x")
     end
@@ -2027,7 +2110,7 @@ function GF:Contacts()
 end
 
 -- Contacts whispered at a hand (1: the leader's own copy), by size of the member list.
-function GF:FanFor(hand)
+function GF:FanFor(hand, solo)
     local dir = Overlord.ChannelDirectory
     local size = dir and type(dir.names) == "table" and #dir.names or 0
     local fans = self.HAND_FANS[#self.HAND_FANS][2]
@@ -2037,7 +2120,8 @@ function GF:FanFor(hand)
             break
         end
     end
-    return fans[math.min(math.max(hand, 1), #fans)]
+    local fan = fans[math.min(math.max(hand, 1), #fans)]
+    return solo and math.min(fan, self.SOLO_FANS[math.min(math.max(hand, 1), #self.SOLO_FANS)]) or fan
 end
 
 -- Whispers granted out of the hands' bucket: none while it is stopped after a refusal,
@@ -2045,7 +2129,8 @@ end
 -- whisper wanted or none (the leader's own copy): short, the bucket refills for it alone
 -- HAND_HOLD seconds (copies and withdrawals of others are not passed on meanwhile: that hop is
 -- skipped, others carry them), so that a busy client's forwards cannot starve its own listing.
-function GF:TakeHandTokens(wanted, now, all)
+-- reserve: whispers left in the bucket.
+function GF:TakeHandTokens(wanted, now, all, reserve)
     if wanted <= 0 or (self._handStopUntil or 0) > now then return 0 end
     local dir = Overlord.ChannelDirectory
     local chain = dir and dir.chain
@@ -2064,7 +2149,7 @@ function GF:TakeHandTokens(wanted, now, all)
     local tokens = math.min(self.HAND_BURST,
         (self._handTokens or self.HAND_BURST) + math.max(0, now - (self._handTokensAt or now)) * self.HAND_RATE)
     self._handTokensAt = now
-    local granted = math.min(wanted, math.floor(tokens))
+    local granted = math.min(wanted, math.max(0, math.floor(tokens) - (reserve or 0)))
     if all then
         if granted < wanted then granted = 0 end
         self._handHoldUntil = granted == 0 and now + self.HAND_HOLD or nil
@@ -2074,16 +2159,18 @@ function GF:TakeHandTokens(wanted, now, all)
     return granted
 end
 
--- n names of view at random; those in `prefer` (a lowercase set) drawn first.
+-- n names of view at random; those in `prefer` (a lowercase set) drawn first: true, then any
+-- other mark.
 local function Draw(view, n, prefer, random)
     local groups = { view }
     if prefer then
-        local first, rest = {}, {}
+        local first, second, rest = {}, {}, {}
         for _, name in ipairs(view) do
-            local into = prefer[name:lower()] and first or rest
+            local mark = prefer[name:lower()]
+            local into = mark == true and first or mark and second or rest
             into[#into + 1] = name
         end
-        groups = { first, rest }
+        groups = { first, second, rest }
     end
     local out = {}
     for _, group in ipairs(groups) do
@@ -2106,6 +2193,13 @@ function GF:PickContacts(n, skipA, skipB, prefer)
         if lower ~= skipA and lower ~= skipB then view[#view + 1] = name end
     end
     return Draw(view, n, prefer, self.Random)
+end
+
+-- A player alone goes first to those who read them: an older client neither shows nor passes him on.
+function GF:SoloFirst(prefer)
+    prefer = prefer or {}
+    for name in pairs(self.books.soloKnown.rows) do prefer[name] = prefer[name] or 2 end
+    return prefer
 end
 
 -- Up to n players that greeted us and the member list does not show (SyncDirectory LeafNames), at
@@ -2165,6 +2259,8 @@ function GF:TrySpread(own, faction, mode)
         end
         return self:ScheduleSend(15)
     end
+    -- (The group just withdrawn is still being taken back from its holders: see SpreadWithdraw.)
+    if own.solo and (self._soloWaitUntil or 0) > now then return self:ScheduleSend(self._soloWaitUntil - now + 1) end
     local count, raid = self:OwnCount(), self:IsRaid()
     local changed = not own.spreadAt or count ~= own.sentCount or raid ~= own.sentRaid
     if not changed and not own.forceSpread and now - own.spreadAt < 2 * self.HAND_INTERVAL - 90 then
@@ -2208,14 +2304,18 @@ function GF:SpreadOwn(own, faction, count, raid, now, changed)
     -- Every copy goes first to those holding the last ones: theirs came from us, and a copy from one
     -- other hand alone does not replace it (OnSpreadListing). 2.3.0: the unchanged copy too (drawn
     -- afresh, a holder it missed kept the old row until it ran out, then had none for a turn).
-    local prefer
+    local solo, prefer = own.solo, nil
     if own.heldLast or own.heldPrev then
         prefer = {}
-        for _, name in ipairs(MergeNames(own.heldLast, own.heldPrev)) do prefer[name:lower()] = true end
+        for _, name in ipairs(MergeNames(own.heldLast, own.heldPrev)) do
+            local lower = name:lower()
+            if not solo or self.books.soloKnown.rows[lower] then prefer[lower] = true end
+        end
     end
-    local picked = self:PickContacts(self:FanFor(1), nil, nil, prefer)
+    if solo then prefer = self:SoloFirst(prefer) end
+    local picked = self:PickContacts(self:FanFor(1, solo), nil, nil, prefer)
     -- (Leaves get the last hand: they keep it and never pass it on, their contacts do not list them.)
-    local leaves = self:PickLeaves(self.LEAF_COPIES, nil, nil, prefer)
+    local leaves = self:PickLeaves(solo and 0 or self.LEAF_COPIES, nil, nil, prefer)
     -- 2.2.2: the whole first hand or nothing (TrySpread looks again 20-30 s later): a copy
     -- that reached a few contacts would stand for the listing until its next turn.
     -- (At most HAND_BURST: a fan of 12 goes to 10 contacts, and the leaf only gets what the
@@ -2274,6 +2374,7 @@ function GF:SpreadWithdraw(rev, attempt, held)
     if sent < #picked and (sent > 0 or attempt < self.WITHDRAW_TRIES) then
         local rest, nextTry = {}, sent > 0 and attempt or attempt + 1
         for i = sent + 1, #picked do rest[#rest + 1] = picked[i] end
+        self._soloWaitUntil = GetTime() + self.WITHDRAW_RETRY * attempt + 1
         C_Timer.After(self.WITHDRAW_RETRY * attempt, function() GF:SpreadWithdraw(rev, nextTry, rest) end)
     end
 end
@@ -2287,12 +2388,15 @@ function GF:TakeIntake(key, now)
     return true
 end
 
--- A new row on the board by hand: PER_GATEWAY a minute per sender, PER_MIN in all.
-function GF:TakeNewRow(gatewayKey, now)
-    local minute = self._newRowsMinute
+-- A new row on the board by hand: PER_GATEWAY a minute per sender, PER_MIN in all (the players
+-- alone have a count of their own).
+function GF:TakeNewRow(gatewayKey, now, solo)
+    local slot = solo and "_newSolosMinute" or "_newRowsMinute"
+    if solo then gatewayKey = gatewayKey .. "|s" end
+    local minute = self[slot]
     if not minute or now - minute.at >= 60 then
         minute = { at = now, count = 0 }
-        self._newRowsMinute = minute
+        self[slot] = minute
     end
     local books = self.books
     local row = BookGet(books.gateway, gatewayKey, now)
@@ -2327,11 +2431,11 @@ function GF:HandSources(sender, leader, now)
     return key, canon, leaderKey, leaderCanon
 end
 
--- Live rows of the board a sender brought (by hand or in a pull answer).
-function GF:GatewayRows(key)
+-- Live rows of the board a sender brought (by hand or in a pull answer): groups, or players alone.
+function GF:GatewayRows(key, solo)
     local count = 0
     for _, entry in pairs(self.board) do
-        if entry.gateway == key then count = count + 1 end
+        if entry.gateway == key and entry.solo == solo then count = count + 1 end
     end
     return count
 end
@@ -2355,6 +2459,7 @@ function GF:OnSpreadListing(text, sender, viaGuild)
     -- On the guild: the leader's own copy at the last hand only.
     if viaGuild and (key ~= leaderKey or handN ~= self.HANDS) then return end
     if p.fac ~= self:FactionCode() or not self:IsValidTarget(p.kind, p.target) or not self:RevFresh(rev) then return end
+    if p.solo then self:KnowSolo(key, now) end
     local books = self.books
     local seenKey = leaderKey .. "|" .. rev
     if BookGet(books.seen, seenKey, now) then return end
@@ -2367,7 +2472,7 @@ function GF:OnSpreadListing(text, sender, viaGuild)
         and not ((entry.hearsay or (entry.guild and not viaGuild)) and rev == entry.rev) then
         return
     end
-    if not entry and (self:GatewayRows(key) >= self.HAND_ROWS_PER_GATEWAY or not self:TakeNewRow(key, now)) then
+    if not entry and (self:GatewayRows(key, p.solo) >= self.HAND_ROWS_PER_GATEWAY or not self:TakeNewRow(key, now, p.solo)) then
         self.handStats.capped = self.handStats.capped + 1
         return
     end
@@ -2384,6 +2489,7 @@ function GF:OnSpreadListing(text, sender, viaGuild)
     -- (Seen only once taken: a copy refused by the caps may still come by another hand. Not a
     -- guild copy: the same copy by whisper is still passed on.)
     if not viaGuild then BookPut(books.seen, seenKey, { at = now }, now) end
+    entry = self:SwitchKind(entry, p)
     -- (A row new to us, or only heard of in a pull: this hand is the one its withdrawal is
     -- believed from. A newer copy by another hand changes the row, not who may withdraw it.)
     -- (A pull with a newer rev over a row a hand brought keeps that hand's right.)
@@ -2402,11 +2508,12 @@ end
 function GF:ForwardSpread(text, hand, gatewayKey, leaderKey, now)
     local books = self.books
     if BookGet(books.forwarded, leaderKey, now) then return end
-    local picked = self:PickContacts(self:FanFor(hand + 1), gatewayKey, leaderKey)
+    local solo = text:sub(3, 3) == self.SOLO_VERSION or nil
+    local picked = self:PickContacts(self:FanFor(hand + 1, solo), gatewayKey, leaderKey, solo and self:SoloFirst() or nil)
     -- (2.3.0: a leaf at every hand. From the first two only, the players out of the member list (about
     -- a third, no contact's place in the hands) got ~9 copies for ~25 of them: 64/83 boards.)
-    local leaves = self:PickLeaves(self.LEAF_COPIES, gatewayKey, leaderKey)
-    local granted = self:TakeHandTokens(#picked + #leaves, now)
+    local leaves = self:PickLeaves(solo and 0 or self.LEAF_COPIES, gatewayKey, leaderKey)
+    local granted = self:TakeHandTokens(#picked + #leaves, now, nil, solo and self.SOLO_RESERVE)
     if granted == 0 then return end
     BookPut(books.forwarded, leaderKey, { at = now }, now)
     local head = text:sub(1, 4)     -- "G:" and the listing's own version
@@ -2485,33 +2592,40 @@ end
 
 -- The window opens in relay mode: one contact is asked for the best listings it holds.
 -- An empty board asks again after PULL_GAP, one with rows after PULL_FRESH.
-function GF:MaybePull()
+-- solo: the players alone, a question of its own (never in an answer to Q:1: an older client counts
+-- that answer before it drops it, and would ask nobody else).
+function GF:MaybePull(solo)
     if InInstance() or self:Mode() ~= "relay" then return false end
     local now = GetTime()
-    local last = self._pullAt
+    local slot, rows = "_pull", self.boardCount - self.soloCount
+    if solo then slot, rows = "_soloPull", self.soloCount end
+    local last = self[slot .. "At"]
     -- 2.5.0: a contact that holds no listing says nothing, and the hands leave about one board in
     -- five without a copy: one window in three that opened empty stayed empty for PULL_GAP while
     -- a group was listed (bench, 36 clients). A board still empty PULL_LISTEN after its question,
     -- without a word from the contact asked, asks another one: PULL_ASKS contacts in all, then
     -- PULL_GAP as before, counted from the last question (three in any two minutes at most).
-    local pull = self._pull
-    local again = last ~= nil and pull ~= nil and self.boardCount == 0 and pull.msgs == 0
+    local pull = self[slot]
+    local again = last ~= nil and pull ~= nil and rows == 0 and pull.msgs == 0
         and (pull.asks or 1) < self.PULL_ASKS and now - pull.at >= self.PULL_LISTEN
-    if last and not again and (now - last < self.PULL_GAP or (self.boardCount > 0 and now - last < self.PULL_FRESH)) then
+    if last and not again and (now - last < self.PULL_GAP or (rows > 0 and now - last < self.PULL_FRESH)) then
         return false
     end
-    local picked = self:PickContacts(1, again and pull.key or nil, again and pull.first or nil)
-    if not picked[1] or self:TakeHandTokens(1, now) == 0 then return false end
-    self._pullAt = now
-    if not self:Whisper(picked[1], "Q:" .. self.VERSION) then return false end
+    -- (The players alone: those known to read them first, then any contact, or a window that no copy
+    -- reached would stay empty. An older client drops the question, and the next contact is asked.)
+    local picked = self:PickContacts(1, again and pull.key or nil, again and pull.first or nil,
+        solo and self:SoloFirst() or nil)
+    if not picked[1] or self:TakeHandTokens(1, now, nil, solo and self.SOLO_RESERVE) == 0 then return false end
+    self[slot .. "At"] = now
+    if not self:Whisper(picked[1], "Q:" .. (solo and self.SOLO_VERSION or self.VERSION)) then return false end
     -- (asked: when each contact of this round was asked; its answer is read PULL_WAIT from then,
     -- the next contact asked meanwhile or not.)
     local asked = again and pull.asked or {}
     if again and not pull.asked then asked[pull.key] = pull.at end
     asked[picked[1]:lower()] = now
-    self._pull = { key = picked[1]:lower(), at = now, msgs = 0, asked = asked,
+    self[slot] = { key = picked[1]:lower(), at = now, msgs = 0, asked = asked,
         asks = again and (pull.asks or 1) + 1 or 1, first = again and (pull.first or pull.key) or nil }
-    self._pullListenUntil = now + self.PULL_LISTEN
+    self[slot .. "ListenUntil"] = now + self.PULL_LISTEN
     self.handStats.pulls = self.handStats.pulls + 1
     return true
 end
@@ -2530,9 +2644,11 @@ end
 
 -- "Q": a contact asks for our best listings (our own first, then those with room, the
 -- newest first). Answered once a minute per contact, PULL_ANSWERS_PER_MIN in all, only
--- with a live listing in hand; PULL_ROWS rows at most, two per whisper.
+-- with a live listing in hand; PULL_ROWS rows at most, two per whisper. Q:3: the players alone, and
+-- only them, counted apart.
 function GF:OnPull(text, sender)
-    if text ~= "Q:" .. self.VERSION or self:Mode() ~= "relay" then return end
+    local solo = text == "Q:" .. self.SOLO_VERSION or nil
+    if not solo and text ~= "Q:" .. self.VERSION or self:Mode() ~= "relay" then return end
     local key, canon = self:SenderKey(sender)
     local now = GetTime()
     if not key or self:IsStruck(key, now) then return end
@@ -2542,21 +2658,26 @@ function GF:OnPull(text, sender)
         local okLeaf, leaf = pcall(function() return dir and dir.IsLeaf and dir:IsLeaf(canon) end)
         if not (okLeaf and leaf) then return end
     end
-    local books = self.books
-    if BookGet(books.answered, key, now) then return end
-    local minute = self._answersMinute
+    local books, askedKey = self.books, key
+    local slot, most = "_answersMinute", self.PULL_ANSWERS_PER_MIN
+    if solo then
+        self:KnowSolo(key, now)
+        askedKey, slot, most = key .. "|s", "_soloAnswersMinute", self.SOLO_ANSWERS_PER_MIN
+    end
+    if BookGet(books.answered, askedKey, now) then return end
+    local minute = self[slot]
     if not minute or now - minute.at >= 60 then
         minute = { at = now, count = 0 }
-        self._answersMinute = minute
+        self[slot] = minute
     end
-    if minute.count >= self.PULL_ANSWERS_PER_MIN then return end
+    if minute.count >= most then return end
     local faction = self:FactionCode()
     if not faction then return end
     local rows = {}
     for leaderKey, entry in pairs(self.board) do
         local age = now - (entry.sentAt or now)
         -- (Rows heard in a pull answer are never served again: their withdrawal may have missed us.)
-        if entry.rev and not entry.hearsay and leaderKey ~= key and entry.expires > now
+        if entry.solo == solo and entry.rev and not entry.hearsay and leaderKey ~= key and entry.expires > now
             and age < (entry.ttl or 0) - 30 then
             rows[#rows + 1] = { open = entry.count < entry.cap, sentAt = entry.sentAt, entry = entry, plan = GF.Ahead(entry) ~= nil,
                 text = self:BundleItem(entry.name, entry.rev, age, string.format("%s:%s:%s:%s:%d:%d:%d:%d:%d:%d:%d",
@@ -2566,12 +2687,12 @@ function GF:OnPull(text, sender)
     end
     table.sort(rows, GF.CompareForPull)
     local own, me = self.own, self:PlayerName()
-    if own and own.spreadLive and own.rev and me and now - (own.spreadAt or -1e9) < self.HAND_TTL - 30 then
+    if own and own.solo == solo and own.spreadLive and own.rev and me and now - (own.spreadAt or -1e9) < self.HAND_TTL - 30 then
         table.insert(rows, 1, { own = own, plan = GF.Ahead(own) ~= nil, text = self:BundleItem(me, own.rev, now - own.spreadAt,
             self:OwnBody(faction, own.sentCount, own.sentRaid, self.HAND_TTL)) })
     end
     if not rows[1] then return end
-    BookPut(books.answered, key, { at = now }, now)
+    BookPut(books.answered, askedKey, { at = now }, now)
     minute.count = minute.count + 1
     -- (Planned and open rows never share a message: its version speaks for both.)
     local messages, current, inCurrent = {}, nil, 0
@@ -2591,15 +2712,15 @@ function GF:OnPull(text, sender)
                 current = nil
                 break
             end
-            current, inCurrent, carried = "B:" .. (rows[i].plan and self.PLAN_VERSION or self.VERSION) .. ":" .. item,
-                1, { rows[i] }
+            current, inCurrent, carried = "B:" .. (solo and self.SOLO_VERSION or rows[i].plan and self.PLAN_VERSION
+                or self.VERSION) .. ":" .. item, 1, { rows[i] }
         end
     end
     if current and #messages < self.PULL_MSGS then
         local at = #messages + 1
         messages[at], rowsOf[at] = current, carried
     end
-    local granted = self:TakeHandTokens(#messages, now)
+    local granted = self:TakeHandTokens(#messages, now, nil, solo and self.SOLO_RESERVE)
     for i = 1, granted do
         if not self:Whisper(canon, messages[i], true) then break end
         self.handStats.whispers = self.handStats.whispers + 1
@@ -2616,7 +2737,9 @@ end
 -- most within PULL_WAIT. Its rows are hearsay: shown, never passed on; they die when the
 -- leader's copy would (ttl - age), and a newer copy or a withdrawal takes them over.
 function GF:OnBundle(text, sender)
+    local solo = text:sub(3, 3) == self.SOLO_VERSION or nil
     local pull = self._pull
+    if solo then pull = self._soloPull end
     local now = GetTime()
     local key, canon = self:SenderKey(sender)
     local askedAt = pull and key and ((pull.asked and pull.asked[key]) or (pull.key == key and pull.at)) or nil
@@ -2625,11 +2748,12 @@ function GF:OnBundle(text, sender)
     pull.msgs = pull.msgs + 1
     local head = text:sub(1, 4)
     if not self.VERSIONS[text:sub(3, 3)] or text:sub(4, 4) ~= ":" then return end
+    if solo then self:KnowSolo(key, now) end
     local faction, books, sync = self:FactionCode(), self.books, Overlord.Sync
     local items, changedAny = 0, false
     -- Rows this contact already brought (hand copies and earlier answers): a made-up board is
     -- bounded across answers, a real one (PULL_ROWS an answer) fits several times over.
-    local held = self:GatewayRows(key)
+    local held = self:GatewayRows(key, solo)
     for item in (text:sub(#head + 1) .. "|"):gmatch("([^|]*)|") do
         items = items + 1
         if items > self.PULL_PER_MSG then break end
@@ -2650,6 +2774,7 @@ function GF:OnBundle(text, sender)
             and not (entry and entry.firstHand and leaderKey ~= key) then
             local sentAt = now - age
             local changed
+            entry = self:SwitchKind(entry, p)
             local isNew = not entry
             -- (The contact's own listing is one row, outside the cap.)
             if isNew and leaderKey ~= key and held >= self.PULL_ROWS_PER_GATEWAY then
@@ -2735,14 +2860,14 @@ function GF:AnnounceNew(now)
     local shard = Overlord.Shard
     local deafUntil = (self._startedAt or now) + (self:Mode() == "channel" and self.ANNOUNCE_DEAF or self.ANNOUNCE_DEAF_HANDS)
     local ui, best = Overlord.GroupFinderUI, nil
-    local seen = ui and ui.IsShown and ui:IsShown()
+    local seen = ui and ui.IsShown and ui:IsShown() and not (ui.Solo and ui:Solo())
     for key, entry in pairs(self.board) do
-        if not entry.told then
+        if not entry.told and not entry.solo then
             -- (The window shows it, or he was told of this leader's last listing.)
             if seen or entry.bornAt < deafUntil or now - entry.bornAt > self.ANNOUNCE_FRESH
                 or BookGet(self.books.announced, key, now) then
                 entry.told = true
-            elseif not self.own and self:CanSignUp(entry) and (not best or entry.bornAt > best.bornAt)
+            elseif (not self.own or self.own.solo) and self:CanSignUp(entry) and (not best or entry.bornAt > best.bornAt)
                 -- (Passed on by somebody else: only a leader this client knows of for himself.)
                 and (entry.via == nil or entry.firstHand or (shard and shard.RunsOverlord and shard:RunsOverlord(entry.name))) then
                 best = entry
@@ -2774,11 +2899,12 @@ end
 function GF:OnAnnounceLink(id)
     if InInstance() then return false end
     local key, ui = self._announceLinks and self._announceLinks[tonumber(id) or 0], Overlord.GroupFinderUI
-    if not key or not self.board[key] then
+    if not key or not self.board[key] or self.board[key].solo then
         Notify(T("GF_CHAT_GONE", "This group is no longer recruiting."))
         return false
     end
     local ok, reason, arg = self:SignUp(key)
+    if ui and ui.SetTab then ui:SetTab("groups") end
     if ui and ui.Show then ui:Show() end
     if not ok and reason ~= "GF_ERR_WAIT" and ui and ui.ReasonText then Notify(ui.ReasonText(reason, arg)) end
     return ok
@@ -2886,7 +3012,7 @@ function GF:FillBoard(out)
     local continent = Overlord.GetPlayerContinent and Overlord:GetPlayerContinent() or nil
     local n, players = 0, 0
     for _, entry in pairs(self.board) do
-        if entry.expires > now then
+        if entry.expires > now and not entry.solo then
             n = n + 1
             out[n] = entry
             players = players + entry.count
@@ -2914,6 +3040,74 @@ function GF:GetForm()
         form.auto = saved.auto == true
     end
     return form
+end
+
+-- The players alone: those of this continent first, then the highest level.
+function GF.CompareSolos(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    if a.level ~= b.level then return a.level > b.level end
+    return a.key < b.key
+end
+
+function GF:FillSolos(out)
+    local now, n = GetTime(), 0
+    local continent = Overlord.GetPlayerContinent and Overlord:GetPlayerContinent() or nil
+    for _, entry in pairs(self.board) do
+        if entry.solo and entry.expires > now then
+            n = n + 1
+            out[n] = entry
+            local place = self:TargetContinent(entry.info)
+            entry.rank = continent ~= nil and place ~= nil and place ~= continent and 1 or 0
+        end
+    end
+    for index = #out, n + 1, -1 do out[index] = nil end
+    table.sort(out, self.CompareSolos)
+    return n
+end
+
+function GF:GetSoloForm()
+    local db = self:DB()
+    local saved, form = db and db.soloForm, { solo = true, intent = "h", kind = "w", target = "" }
+    if type(saved) == "table" and self.INTENTS[saved.intent] and self.KINDS[saved.kind]
+        and self:IsValidTarget(saved.kind, saved.target or "") then
+        form.intent, form.kind, form.target = saved.intent, saved.kind, saved.target or ""
+    end
+    return form
+end
+
+-- Invited less than five minutes ago, since he is on the list (one memory with the horns:
+-- CallAnswer.lua; a guest who came for our layer, left and listed himself is asked anew).
+function GF:SoloInvited(key)
+    local CA = Overlord.CallAnswer
+    local at, entry = CA and CA.invitedAt and CA.invitedAt[key], self.board[key]
+    return at ~= nil and entry ~= nil and at >= (entry.bornAt or 0) and GetTime() - at < self.DECLINE_MUTE
+end
+
+-- ok, reasonKey
+function GF:CanInviteSolo(entry)
+    local CA = Overlord.CallAnswer
+    if not CA or not entry or not entry.solo or self.board[entry.key] ~= entry then return false, "GF_SOLO_GONE" end
+    if InInstance() then return false, "GF_ERR_INSTANCE" end
+    if not CA.MayInvite() then return false, "GF_ERR_INVITE_LEADER" end
+    if InOurGroup(entry) then return false, "GF_ERR_IN_GROUP" end
+    if self:SoloInvited(entry.key) then return false, "GF_ERR_WAIT" end
+    self:PruneOutstanding(GetTime())
+    local own = self.own
+    if own and not own.solo and not GF.Ahead(own) and not self:HasRoom() then return false, "GF_ERR_GROUP_FULL" end
+    -- (Asked here: CA:Invite would whisper him that the group is full.)
+    if not CA:HasRoom() then return false, self:IsRaid() and "GF_ERR_GROUP_FULL" or "GF_NEED_RAID" end
+    return true
+end
+
+-- The leader's click on a player alone: the game's own invitation.
+function GF:InviteSolo(key)
+    local entry = self.board[key]
+    local ok, reason = self:CanInviteSolo(entry)
+    if not ok then return false, reason end
+    if not Overlord.CallAnswer:Invite(entry.name, true) then return false, "GF_ERR_SEND" end
+    C_Timer.After(self.DECLINE_MUTE + 0.5, function() GF:Touch() end)
+    self:Touch()
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -2964,7 +3158,7 @@ function GF:OnTick()
         end
     end
     if own and now - own.activityAt > self.LISTING_LIFETIME then
-        self:Unpublish("expired")
+        self:Unpublish(own.solo and "soloExpired" or "expired")
         own = nil
     end
     if own then
@@ -3035,7 +3229,10 @@ function GF:OnRosterSettled()
     self:PruneOutstanding(now)
     if Overlord.CallAnswer and Overlord.CallAnswer.OnRoster then Overlord.CallAnswer:OnRoster() end
     local own = self.own
-    if own then
+    if own and own.solo then
+        -- (In a group, whichever: no longer alone. He knows: no chat line.)
+        if grouped then self:Unpublish("joined") end
+    elseif own then
         if grouped and not self:IsLeader() and not own.start then
             self:Unpublish("lead")
             return
@@ -3231,12 +3428,13 @@ function GF:OnInstanceSuspend()
     self.own, self.apply = nil, nil
     self._listenUntil = nil
     self._pull, self._pullListenUntil, self._contacts = nil, nil, nil
+    self._soloPull, self._soloPullListenUntil, self._farewell, self._soloWaitUntil = nil, nil, nil, nil
     self.declinedBy, self.declinedCount = {}, 0
     self._invitesSeen, self._inviteSeenAt = {}, nil
     self._invitedBy = {}
     self:ClearPending()
     for key in pairs(self.board) do self.board[key] = nil end
-    self.boardCount = 0
+    self.boardCount, self.soloCount = 0, 0
     -- (A planned group is put back on the way out: OnInstanceResume.)
     local db = self:DB()
     if db and db.own and not db.own.start then db.own = nil end

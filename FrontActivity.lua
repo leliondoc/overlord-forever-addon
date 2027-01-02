@@ -1413,8 +1413,10 @@ function FA:KeepClosing(frontId)
     local campaign = Overlord.Campaign
     local continent = campaign and campaign:ContinentOf(frontId)
     local r = continent and campaign:Get(continent)
-    if r and campaign._CODES[math.floor(r.o / 2) + 1] == frontId then
-        local horde = r.o % 2 == 1
+    local won, winner = nil, nil
+    if r then won, winner = campaign:Won(continent, r) end
+    if won == frontId then
+        local horde = winner == "Horde"
         local capital, known = front.hordeCapitalId, false
         if horde then capital = front.allianceCapitalId end
         for i = 1, #list do known = known or list[i].zone == capital end

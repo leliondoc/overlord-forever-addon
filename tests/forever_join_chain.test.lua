@@ -623,6 +623,13 @@ do
     fresh()
     at = seat({ [1] = "LocalDefense", [2] = "General - Elwynn Forest" }, nil, 20)
     assert(at == 3 and #swaps == 0 and held[1] == "LocalDefense", "ours on /3 swapped the player's /1 and /2")
+    fresh()
+    local distinct = ChatTypeInfo
+    ChatTypeInfo = {}
+    for n = 1, 20 do ChatTypeInfo["CHANNEL" .. n] = { r = 1, g = 0.75, b = 0.75 } end
+    at = seat({ [2] = "General - Elwynn Forest", [4] = "LocalDefense" }, { [3] = "Trade" }, 20)
+    assert(#swaps == 1 and #colours == 0, "equal colours were written again")
+    ChatTypeInfo = distinct
     -- A protected name is never read, and an instance swaps nothing.
     fresh()
     canaccessvalue = function(v) return v ~= "General - Elwynn Forest" end

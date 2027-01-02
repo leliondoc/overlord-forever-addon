@@ -314,7 +314,7 @@ local srEvidencePageNonce = 0
 -- d'une meme requete a choisir le meme bloc de lignes LOC au lieu de curseurs divergents.
 local function SRPayload(requestMode, noFrontMarks)
     local campaign = Overlord.Campaign
-    local steps = campaign and (campaign:Full("EK") .. ":" .. campaign:Full("K")) or ":"
+    local steps = campaign and (campaign:Asked("EK") .. ":" .. campaign:Asked("K")) or ":"
     local persistedNonce = OverlordDB and tonumber(OverlordDB.syncEvidencePageNonce)
     if persistedNonce and persistedNonce >= 0 and persistedNonce <= 2147483646 then
         srEvidencePageNonce = math.floor(persistedNonce)
@@ -519,7 +519,8 @@ Overlord.Sync.TRUCELESS_VERSION = "2.0.2"
 -- 2.9.0: Riverglades, the ninth front; Arathi (layoutRev 2) and Tanaris redrawn.
 -- 2.12.0: one front per day (Fronts DAY_TOKEN).
 -- 3.0.0: the moving front (Campaign.lua), two more fronts (Tirisfal, Dun Morogh).
-Overlord.Sync.MAP_LAYOUT_VERSION = "3.0.0"
+-- 3.0.1: the fork of the roads (Campaign RULES 2), Stonetalon redrawn.
+Overlord.Sync.MAP_LAYOUT_VERSION = "3.0.1"
 -- The oldest version whose keep and outpost history request (SR "H") is answered.
 Overlord.Sync.HISTORY_MIN_VERSION = "2.6.0"
 function Overlord.Sync:IsOutdatedMapPeer(name, version)
@@ -2539,7 +2540,7 @@ Overlord.Sync.CHANNEL_KILL_INTERVAL = 30
 -- 2.8.2: the Gurubashi Arena (AC, AQ, AL) neither: the channel's and the group's one message a
 -- second belongs to the kills (SyncRelay ARENA).
 Overlord.Sync.CHANNEL_OFF_KINDS = { GK = true, GC = true, GA = true, GH = true, G7 = true, LO = true, LOC = true, LK = true, LC = true, LR = true, ZA = true,
-    AC = true, AQ = true, AL = true, SQ = true, SL = true }
+    AC = true, AQ = true, AL = true, SQ = true, SL = true, PS = true }
 
 function Overlord.Sync:TakeChannelToken(critical)
     local now = GetTime()
@@ -3233,6 +3234,8 @@ function Overlord.Sync:DispatchBNetMessage(msgType, payload, sender, senderID, b
         Overlord.GuildKillAlert:OnReceiveNetworkAlert(payload or "", sender, "BNET")
     elseif msgType == "BC" and Overlord.CityBosses then
         Overlord.CityBosses:OnReceive(msgType, payload or "", ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender, "BNET")
+    elseif msgType == "PS" and Overlord.FrontPush then
+        Overlord.FrontPush:OnReceive(payload, ResolveBNetGameplaySender(self, senderID, bnetInfo) or sender, "BNET")
     elseif msgType == "FK" and Overlord.FrontActivity then
         Overlord.FrontActivity:OnReceiveKillBracket(payload or "", sender, "BNET")
     end
@@ -3335,6 +3338,10 @@ function Overlord.Sync:OnAddonMessage(prefix, message, channel, sender)
         -- 2.4.0: defenders the capturer cannot see (ZoneDefense.lua).
         if Overlord.ZoneDefense and Overlord.ZoneDefense.OnReport then
             ok, err = pcall(Overlord.ZoneDefense.OnReport, Overlord.ZoneDefense, payload or "", sender, channel)
+        end
+    elseif msgType == "PS" then
+        if Overlord.FrontPush then
+            ok, err = pcall(Overlord.FrontPush.OnReceive, Overlord.FrontPush, payload, sender, channel)
         end
     elseif msgType == "NR" then
         ok, err = pcall(self.OnReceiveCaptureNetworkProbeReply,
@@ -3745,6 +3752,56 @@ local function ApplyInactiveFrontCapture(zoneId, newOwner, ts)
     if zoneFront and Overlord.Zones.RefreshInactiveFrontAvailability then
         Overlord.Zones:RefreshInactiveFrontAvailability(zoneFront.id)
     end
+    return true
+end
+
+-- A point that fell by the kills of its front (FrontPush.lua): its owner and its date, the newest one
+-- as for any capture, and nothing else. Nobody captured it: no capturer, no count, no platinum, no
+-- guild. A capture under way on it goes on, from that owner (Lease MoveBaseUnder).
+function Overlord.Sync:ApplyFrontFall(zoneId, side, ts)
+    if Overlord.InstanceSuspended or (side ~= "Alliance" and side ~= "Horde") then return false end
+    local fronts, zones, lease = Overlord.Fronts, Overlord.Zones, Overlord.CaptureLease
+    local stored, front = fronts:GetZone(zoneId)
+    ts = math.floor(tonumber(ts) or 0)
+    if not stored or stored.isCapital or fronts:IsFactDateOpen(front.id, ts) ~= true
+        or ts > Overlord.ServerNow() + 60 then return false end
+    local live = zones:GetZone(zoneId)
+    local zone = live or stored
+    local before = zones:GetStableZoneView(zone)
+    local oldOwner, applied = before and before.owner, false
+    if zone.status == "in_progress" and lease:HasBase(zone) then
+        applied = lease:MoveBaseUnder(zone, side, ts)
+        if applied then PersistSyncedZoneState(zone) end
+    elseif not live then
+        applied = ApplyInactiveFrontCapture(zoneId, side, ts)
+    else
+        local unsure = (zone._loginSyncUnconfirmed and not self:LoginSaveKeepsItsDate(zone)) or zone._captureFinalUnattested
+        local held = (unsure or not zone.owner) and 0 or tonumber(zone.capturedTime) or 0
+        if held > ts or (held == ts and (zone.owner == side or self:DeterministicCaptureTieOwner(zoneId, ts) ~= side)) then
+            return false
+        end
+        -- (The same fields as OnReceiveCapture.)
+        local unconfirmed = zone._loginSyncUnconfirmed
+        lease:Complete(zone)
+        zones:ClearCaptureFinalUnattestedState(zone)
+        zone._loginSyncUnconfirmed = unconfirmed
+        zone.owner, zone.status, zone.capturedTime, zone.updatedAt = side, "captured", ts, ts
+        zone.previousOwner, zone.holdAuthorityLocal, zone.holdStartTime = nil, nil, nil
+        zone.isHolding, zone.isContested, zone.isPaused = false, false, false
+        zone.holdTimeElapsed, zone.holdTimeRequired = 0, 120
+        self:ClearPointSyncLoginQuarantine(zone)
+        PersistSyncedZoneState(zone)
+        applied = true
+    end
+    if not applied then return false end
+    -- (A capture that goes on over it was announced already.)
+    if zone.status ~= "in_progress" then priv.enemyAlertEmitted[zoneId], priv.enemyAlertSkipUntil[zoneId] = nil, nil end
+    if live then zones:UpdateAvailableZones() end
+    self._lastAcceptedZaPayload = nil
+    if Overlord.Relay and Overlord.Relay.MapChanged then Overlord.Relay:MapChanged() end
+    Overlord:MarkDirty()
+    if Overlord.UI then Overlord.UI:RequestRefresh() end
+    if oldOwner ~= side and priv.CaptureIsFresh(ts, 120) then priv.PrintCaptureChatOnce(zone, side, nil, ts, true) end
     return true
 end
 
@@ -4494,7 +4551,8 @@ local function RememberCaptureChatTimestamp(tsKey, now)
     return true
 end
 
-local function PrintCaptureChatOnce(zone, newOwner, capturerName, captureTs)
+-- byKills: nobody captured it, the kills of its front did (FrontPush.lua).
+local function PrintCaptureChatOnce(zone, newOwner, capturerName, captureTs, byKills)
     if not zone or not zone.id or not newOwner then return end
     local zoneFront
     if Overlord.Fronts and Overlord.Fronts.GetZone then
@@ -4533,6 +4591,14 @@ local function PrintCaptureChatOnce(zone, newOwner, capturerName, captureTs)
     local mapName = zoneFront and zoneFront.mapName
     if type(mapName) == "string" and mapName ~= "" and mapName ~= zoneLabel then
         zoneLabel = zoneLabel .. " (" .. mapName .. ")"
+    end
+    if byKills then
+        local ours = newOwner == Overlord.PlayerFaction
+        Overlord:PrintNotification((ours and "|cFF00FF00" or "|cFFFF4444") .. "[Overlord]|r "
+            .. (ours and Overlord:FactionChatIcon(Overlord.PlayerFaction) or Overlord:EnemyFactionChatIcon())
+            .. string.format(L.PUSH_FELL or "%s: %s", zoneLabel,
+                ours and Overlord.Zones:GetFactionName() or Overlord.Zones:GetEnemyFactionName()))
+        return
     end
 
     -- The capturer's name when there is one (2.7.0: the name itself, priv.NameForChat).
@@ -6846,6 +6912,8 @@ function Overlord.Sync:OnSyncRequest(sender, payload, channel, replyToOverride)
     local senderVersion, senderEvidencePage = tostring(senderVersionField or ""):match("^(.-)~(%d+)$")
     local hasEvidencePage = senderEvidencePage ~= nil
     if not senderVersion then senderVersion = senderVersionField end
+    local campaign = Overlord.Campaign
+    saidEK, saidK = campaign and campaign.ReadAsked(saidEK), campaign and campaign.ReadAsked(saidK)
     -- His steps first: most requests heard are not answered, each one teaches them.
     if not self:IsOutdatedMapPeer(replyToOverride or sender, senderVersion) then
         self:HearRegisters(sender, saidEK, saidK)
@@ -8491,6 +8559,10 @@ function Overlord.Sync:OnReceiveZoneState(payload, sender, sourceChannel)
                 "ZS", frontMark and "otherFront" or "unmarked")
         end
         return
+    end
+    -- A point that fell by the kills of its front: its own path, no capture to credit anybody with.
+    if status == "captured" and Overlord.FrontPush and Overlord.FrontPush.IsFallWave(zsWaveId) then
+        return Overlord.FrontPush:OnFallState(zoneId, ownerCode, rawStateTs, zsWaveId, zsCapturerName, sender)
     end
     local remoteSiegePhase = tonumber(siegePhaseStr) or 0
     local remoteHoldParsed = tonumber(remoteHoldReqStr)
@@ -11568,7 +11640,7 @@ function Overlord.Sync:BroadcastCapture(zoneId, completedRequirement)
     local campaign = Overlord.Campaign
     local continent = campaign and zone and zone.isCapital and front and campaign:ContinentOf(front.id)
     local step = continent and campaign:Get(continent)
-    local stepKey = step and step.ts == ts and campaign._CODES[math.floor(step.o / 2) + 1] == front.id
+    local stepKey = step and step.ts == ts and campaign:Won(continent, step) == front.id
         and self:CampaignStepKey(continent) or nil
     local function stepStands()
         return not Overlord.InstanceSuspended and Overlord.Sync:CampaignStepKey(continent) == stepKey

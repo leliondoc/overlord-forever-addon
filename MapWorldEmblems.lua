@@ -1,7 +1,7 @@
 -- MapWorldEmblems.lua - Blasons de continent sur la carte du monde (1.8.0)
 -- Sur la carte Azeroth, un grand logo de faction sur Kalimdor et sur les Royaumes de
--- l'Est : la faction qui tient le plus de fronts de la ligne du continent (Campaign.lua ;
--- le front ouvert n'est a personne). Egalite, ou ligne inconnue : pas de blason. Chunk separe :
+-- l'Est : la faction qui a pousse la ligne du continent au-dela de son milieu, ou qui y
+-- assiege une capitale (Campaign.lua). Au milieu, ou ligne inconnue : pas de blason. Chunk separe :
 -- MapMarkers.lua est proche de la limite de 200 locales.
 -- Aucun OnUpdate propre : le driver de la carte appelle RefreshWorldEmblems a chaque
 -- tick ; hors carte du monde c'est une comparaison d'id, et le blason n'est repeint
@@ -83,29 +83,9 @@ local function ContinentPoint(continent, worldID)
     return nil
 end
 
--- Faction qui tient le plus de fronts du continent ; nil a egalite.
+-- La faction qui a pousse la ligne du continent au-dela de son milieu ; nil a egalite.
 local function ContinentDominantFaction(continentKey)
-    local fronts, campaign = Overlord.Fronts, Overlord.Campaign
-    if not campaign or not fronts or not fronts.Order or not fronts.Registry or not fronts.GetMapID
-        or not Overlord.GetMapContinent then
-        return nil
-    end
-    local alliance, horde = 0, 0
-    for _, frontId in ipairs(fronts.Order) do
-        local front = fronts.Registry[frontId]
-        local mapID = front and fronts:GetMapID(front.id)
-        if mapID and Overlord:GetMapContinent(mapID) == continentKey then
-            local faction = campaign:Holder(front.id)
-            if faction == "Alliance" then
-                alliance = alliance + 1
-            elseif faction == "Horde" then
-                horde = horde + 1
-            end
-        end
-    end
-    if alliance > horde then return "Alliance" end
-    if horde > alliance then return "Horde" end
-    return nil
+    return Overlord.Campaign and Overlord.Campaign:Ahead(continentKey)
 end
 
 local function EmblemFrame(key, parent)

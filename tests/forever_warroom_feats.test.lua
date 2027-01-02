@@ -571,7 +571,9 @@ do
     function C:Key() return siege and "s" or "a" end
     function C:State(c) return c == "EK" and (siege or { front = "arathi" }) or nil end
     local road = { Horde = 1458, Alliance = 1455, fronts = { "hillsbrad", "arathi" } }
-    function C:Line(c) return c == "EK" and road or nil end
+    function C:Roads(c) return c == "EK" and { road } or nil end
+    function C.IsOpen(state, id) return state ~= nil and id ~= nil and (state.front == id or state.other == id) end
+    function C:GateOf() return "arathi" end
     function C:Holder(id) return id == "hillsbrad" and "Horde" or nil end
     function C:FallenCity() return nil end
     Overlord.CampaignUI = { HEAD_ART = {}, Clock = function(sec) return sec .. " s" end, FallenText = function() return "fallen" end }
@@ -605,7 +607,7 @@ assert(vic[1].art.shown and vic[1].title.text == "Arathi" and vic[1].count.text:
     and vic[1].wins.text:find("1", 1, true) and not vic[1].banner.shown, "the open front in full light")
 assert(vic[2].banner.shown and not vic[2].art.shown and vic[2].name.text == "Hillsbrad" and east.tints.hillsbrad[1].shown
     and east.tints.hillsbrad[1].rgb[1] > east.tints.hillsbrad[1].rgb[3], "a held front: its banner, its land in red")
-assert(east.pins[1455].shown and east.pins[1458].name.text == "City 1458" and not east.pins[1453].shown, "the two cities of the road alone")
+assert(east.pins[1455].shown and east.pins[1458].name.text == "City 1458" and east.pins[1453].shown, "the cities of the continent")
 assert(#east.dots > 0 and east.dots[1][1].shown, "the road is drawn")
 assert(pane.marks[1].shown and pane.marks[1].pct.text == "90%" and not pane.marks[2].shown, "the besieged outpost on the table")
 pane.marks[1].scripts.OnEnter(pane.marks[1])

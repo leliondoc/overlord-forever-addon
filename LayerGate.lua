@@ -37,6 +37,7 @@ local SB = Overlord.SideBoards
 Gate.LIVE_SEC = 90           -- a capture under way whose lines stopped is forgotten after that
 Gate.ENDED_SEC = 25          -- ... or after that, when our own map says it is over
 Gate.DONE_SEC = 180          -- a point taken stays listed that long (its capturer is still there)
+Gate.OWN_SEC = 300           -- one we took ourselves: as long as the line that offers it (CallAnswer SITE_SEC)
 Gate.NAME_HOLD = 30          -- a raid's lines name each member in turn: the first name holds the row
 Gate.MET_SEC, Gate.MET_MAX = 120, 240
 Gate.HOST_SEC = 240          -- we saw him that long ago at most: his layer is still ours to give
@@ -68,10 +69,12 @@ Gate.JOIN_MIN = 10           -- a place of Recent activity with that many honora
 Gate.READY_SEC = 150         -- ... lit by an ally heard there that long ago at most (asked: KILL_SEC)
 Gate.FRESH_SEC = 60          -- ... one heard live that long ago is asked first, any of them
 Gate.HERE_SEC = 90           -- a kill of ours there that long ago: we are in it, no button
+Gate.FOE_SEC, Gate.FOES_MAX = 600, 40     -- the enemies heard at a place (the Layers window), that long, that many
 Gate.TRAVEL_SEC = 900        -- in the group, still on the way: the place is given back after that
 
 Gate.rows = {}
-Gate.met, Gate.metCount = {}, 0
+Gate.met, Gate.metCount, Gate.metNoted = {}, 0, {}
+Gate.foes = {}               -- battle -> the enemies heard there, as Gate.fighters
 Gate.host, Gate.saidAt, Gate.armed, Gate.shortSince = {}, {}, {}, {}
 Gate.witnesses = {}
 Gate.wanted = {}             -- enemy key -> place, for the captures of rows
@@ -136,7 +139,14 @@ function Gate:NoteCapture(place, faction, name, final)
     if row and row.raw == name then key, canon = row.key, row.name else key, canon = KeyOf(name) end
     if not key then return false end
     -- (On a keep every member of the raid sends his own line: any of them in sight will do.)
-    if enemy then self:Watch(place, key, canon) end
+    if enemy then
+        self:Watch(place, key, canon)
+        -- (A front's point says where he is; a keep's capturer stays in the list of captures.)
+        local FA = Overlord.FrontActivity
+        if place:sub(1, 2) == "z." and FA and FA.FightKey then
+            self:NoteFoe(FA:FightKey(place:sub(3)), canon, now)
+        end
+    end
     if row and row.key ~= key and row.faction == faction and not row.final and not final
         and now - row.at < self.NAME_HOLD then
         row.lineAt = now
@@ -211,7 +221,7 @@ function Gate:Meet(name)
             local kept = 0
             for other, at in pairs(self.met) do
                 -- (Never the capturers looked for; the others as they age.)
-                if now - at > self.MET_SEC / 2 and not self.wanted[other] then self.met[other] = nil else kept = kept + 1 end
+                if now - at > self.MET_SEC / 2 and not self.wanted[other] then self.met[other], self.metNoted[other] = nil, nil else kept = kept + 1 end
             end
             self.metCount = kept
             if kept >= self.MET_MAX and not self.wanted[key] then return end
@@ -219,13 +229,17 @@ function Gate:Meet(name)
         self.metCount = self.metCount + 1
     end
     self.met[key] = now
+    if now - (self.metNoted[key] or -1e9) >= 30 then
+        self.metNoted[key] = now
+        if not InInstance() then self:NoteFoe(self:LocalFight(), name, now) end
+    end
     local place = self.wanted[key]
     if place then self:Watch(place, key, name) end
 end
 
 -- Shard:ClearSight: whoever we saw may be on the layer we just left.
 function Gate:ForgetMet()
-    if self.metCount > 0 then self.met, self.metCount = {}, 0 end
+    if self.metCount > 0 then self.met, self.metCount, self.metNoted = {}, 0, {} end
 end
 
 -- We changed layer for sure (the game said so), or left the place: what we could give is gone.
@@ -337,7 +351,7 @@ end
 -- Are we the ally who takes this front point, now or a moment ago?
 function Gate:TakesZone(zoneId)
     local at = self.ownTaken[zoneId]
-    if at and GetTime() - at <= self.DONE_SEC then return true end
+    if at and GetTime() - at <= self.OWN_SEC then return true end
     local zones = Overlord.Zones
     local zone = zones and zones.GetZone and zones:GetZone(zoneId)
     return zone ~= nil and zone.holdAuthorityLocal == true and zone.isHolding == true
@@ -386,31 +400,114 @@ end
 
 -- An ally whose kill at that place was heard, the newest first. fed: from the ranking feed, so older
 -- than the kills his own client says. Rows are used again: nothing is allocated for a known name.
-function Gate:NoteFighter(key, name, now, fed)
-    local list = self.fighters[key]
+-- book, max: the table to write in and its size per place (the enemies: NoteFoe).
+function Gate:NoteFighter(key, name, now, fed, book, max)
+    book, max = book or self.fighters, max or self.FIGHTERS_MAX
+    local list = book[key]
     if not list then
         local count, oldest, oldestAt = 0, nil, nil
-        for other, rows in pairs(self.fighters) do
+        for other, rows in pairs(book) do
             count = count + 1
             local at = rows[1] and rows[1].at or 0
             if not oldestAt or at < oldestAt then oldest, oldestAt = other, at end
         end
-        if count >= self.FIGHTER_KEYS_MAX then self.fighters[oldest] = nil end
+        if count >= self.FIGHTER_KEYS_MAX then book[oldest] = nil end
         list = {}
-        self.fighters[key] = list
+        book[key] = list
         self:ArmSweep()
     end
     local row
     for i = 1, #list do
         if list[i].name == name then row = table.remove(list, i) break end
     end
-    if not row and #list >= self.FIGHTERS_MAX then row = table.remove(list) end
+    if not row and #list >= max then row = table.remove(list) end
     row = row or {}
     -- (A kill just heard says more than the ranking's word of the same one.)
     local known = fed and row.name == name and not row.fed and now - row.at < self.FRESH_SEC
     if row.name ~= name then row.key, row.name = name:lower(), name end
     if not known then row.at, row.fed = now, fed end
     table.insert(list, 1, row)
+end
+
+-- 3.0.1: an enemy heard, or seen by us, at that place: for the Layers window only, nothing is sent.
+function Gate:NoteFoe(key, name, now, fed)
+    local sync = Overlord.Sync
+    if not key or not name or (sync and sync.IsDeniedKillContributor and sync:IsDeniedKillContributor(name)) then return end
+    self:NoteFighter(key, name, now, fed, self.foes, self.FOES_MAX)
+end
+
+-- How many enemies and allies were heard at that place.
+function Gate:Sides(key)
+    -- (An ally counts as long as he can be asked: the button beside says the same, JoinView.)
+    local now, foes, allies = GetTime(), 0, 0
+    for _, w in ipairs(self.foes[key] or {}) do if now - w.at <= self.FOE_SEC then foes = foes + 1 end end
+    local list = self.fighters[key] or {}
+    for _, w in ipairs(list) do if now - w.at <= self.READY_SEC then allies = allies + 1 end end
+    for _, w in ipairs(self.witnesses["b." .. key] or {}) do
+        local twice = false
+        for _, f in ipairs(list) do if f.key == w.key and now - f.at <= self.READY_SEC then twice = true break end end
+        if not twice and now - w.at <= self.WITNESS_SEC then allies = allies + 1 end
+    end
+    return foes, allies
+end
+
+-- The places where somebody was heard, for the window. Ours first, then those with an ally to ask,
+-- then by name: never by number.
+function Gate:Places()
+    local list, done, FA, here = {}, {}, Overlord.FrontActivity, self:LocalFight()
+    for from = 1, 2 do
+        for key in pairs(from == 1 and self.foes or self.fighters) do
+            local label = not done[key] and FA and FA.FightLabel and FA:FightLabel(key)
+            done[key] = true
+            local foes, allies = self:Sides(key)
+            if label and foes + allies > 0 then
+                list[#list + 1] = { key = key, label = label, foes = foes, allies = allies, here = key == here }
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.here ~= b.here then return a.here end
+        if (a.allies > 0) ~= (b.allies > 0) then return a.allies > 0 end
+        if a.label ~= b.label then return a.label < b.label end
+        return a.key < b.key
+    end)
+    return list
+end
+
+-- Their names, newest first, max a side: { name, age, fed, seen (our own screen shows him) }, and how
+-- many more. fed: from the ranking, dated again by each who passes it on: no figure is true.
+function Gate:HeardAt(key, max)
+    local now, here = GetTime(), key == self:LocalFight()
+    local function names(list, life)
+        local out, more = {}, 0
+        for _, w in ipairs(list or {}) do
+            if now - w.at <= life then
+                if #out < max then
+                    out[#out + 1] = { name = w.name, age = now - w.at, fed = w.fed, seen = here and self:Sees(w.key) }
+                else
+                    more = more + 1
+                end
+            end
+        end
+        return out, more
+    end
+    local foes, moreFoes = names(self.foes[key], self.FOE_SEC)
+    local allies, moreAllies = names(self.fighters[key], self.READY_SEC)
+    for _, w in ipairs(self.witnesses["b." .. key] or {}) do
+        local twice = now - w.at > self.WITNESS_SEC
+        for _, a in ipairs(allies) do twice = twice or a.name == w.name end
+        if not twice and #allies < max then allies[#allies + 1] = { name = w.name, age = now - w.at } end
+    end
+    return foes, moreFoes, allies, moreAllies
+end
+
+-- The ally who says he sees this capturer now, if any.
+function Gate:SeenBy(place, name)
+    -- (A keep: any member of the enemy raid, as WitnessFor.)
+    local now, key, site = GetTime(), KeyOf(name), place:sub(1, 1) == "o"
+    for _, w in ipairs(self.witnesses[place] or {}) do
+        if now - w.at <= self.WITNESS_SEC and (site or w.enemyKey == key) then return w.name end
+    end
 end
 
 -- The allies heard killing on that zone's map lately, max at most: a call for help goes to them first
@@ -428,10 +525,11 @@ end
 -- for every place, battle or not: the Join buttons of Recent activity ask them.
 function Gate:NoteKill(name, faction, zoneRef, fed)
     local FA = Overlord.FrontActivity
-    if faction ~= Overlord.PlayerFaction or Overlord.InstanceSuspended or not (FA and FA.FightKey) then return end
+    if (faction ~= "Alliance" and faction ~= "Horde") or Overlord.InstanceSuspended or not (FA and FA.FightKey) then return end
     local key = FA:FightKey(zoneRef)
     if not key then return end
     local now = GetTime()
+    if faction ~= Overlord.PlayerFaction then return self:NoteFoe(key, name, now, fed) end
     if name == Me() then
         self.ownKill = { key = key, at = now }
         local on = self.fights[key]
@@ -748,7 +846,10 @@ function Gate:Sweep()
     for key, list in pairs(self.fighters) do
         if not list[1] or now - list[1].at > self.KILL_SEC then self.fighters[key] = nil else left = left + 1 end
     end
-    for id, at in pairs(self.ownTaken) do if now - at > self.DONE_SEC then self.ownTaken[id] = nil end end
+    for key, list in pairs(self.foes) do
+        if not list[1] or now - list[1].at > self.FOE_SEC then self.foes[key] = nil else left = left + 1 end
+    end
+    for id, at in pairs(self.ownTaken) do if now - at > self.OWN_SEC then self.ownTaken[id] = nil end end
     return left
 end
 
@@ -936,7 +1037,10 @@ function Gate:LeaveHost(follow, text)
     self.leftAt, self.leftKey = follow.moved and GetTime() or nil, host.key
     self.leftVia = host.via and KeyOf(host.via) or nil
     -- (On his layer now: the button of that battle says so until the game moves us again.)
-    if follow.moved or text == (Overlord.L or {}).GATE_SAME then self.reached = { place = host.place, at = GetTime() } end
+    local texts, stats = Overlord.L or {}, Overlord.CallAnswer and Overlord.CallAnswer.stats
+    local fate = follow.moved and "moved" or text == texts.GATE_SAME and "same" or text == texts.GATE_STUCK and "stuck" or nil
+    if stats and fate and stats[fate] then stats[fate] = stats[fate] + 1 end
+    if follow.moved or text == texts.GATE_SAME then self.reached = { place = host.place, at = GetTime() } end
     Tell(text and string.format(text, host.name))
     pcall(leave, LE_PARTY_CATEGORY_HOME)
     -- (Refused by the game, in a fight for one: again, for five minutes.)
@@ -1120,7 +1224,7 @@ function Gate:OnEvent(event, category)
     if event == "GROUP_JOINED" then
         -- (In a group, whoever it is: the request and the search for somebody else are over.)
         local CA = Overlord.CallAnswer
-        if CA then CA.ask, CA.wish = nil, nil end
+        if CA then CA.ask, CA.wish, CA.later = nil, nil, nil end
         if follow and (follow.joined or GetTime() - follow.at > self.ASKED_SEC) then
             self:EndFollow()
             follow = nil
@@ -1134,6 +1238,8 @@ function Gate:OnEvent(event, category)
         end
     elseif event == "GROUP_LEFT" then
         if follow and follow.joined then self:EndFollow() end
+        local CA = Overlord.CallAnswer
+        if CA and CA.OnGroupLeft then CA:OnGroupLeft() end
     elseif event == "SHARD_TRANSFER_IMMINENT" then
         -- (The names of a group just joined may come later: said then, LookFollow.)
         if follow and follow.joined and group and not follow.moved then
@@ -1181,7 +1287,7 @@ function Gate:OnInstanceSuspend()
     self:Moved()
     self:HideReminder()
     self.rows, self.wanted, self.witnesses, self.follow, self.leftAt = {}, {}, {}, nil, nil
-    self.fights, self.fighters, self.telling = {}, {}, {}
+    self.fights, self.fighters, self.telling, self.foes = {}, {}, {}, {}
     -- (A dungeon or a raid entered with that group: a group he chose. A battleground is not.)
     local ok, _, kind = pcall(IsInInstance or function() end)
     if ok and (kind == "party" or kind == "raid") then self:EndFollow() end

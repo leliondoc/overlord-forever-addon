@@ -23,7 +23,7 @@ fronts.activeFrontId, Overlord.InActiveFront = open, true
 CL:NoteHonor(3)
 CL:NoteHonor(1)
 assert(#OverlordCharDB.campaignLog.deeds == 1 and OverlordCharDB.campaignLog.deeds[1].hk == 4)
-fronts.activeFrontId = C:Line("EK", 365).fronts[1]
+fronts.activeFrontId = C:Roads("EK")[1].fronts[1]
 CL:NoteHonor(9)
 Overlord.InActiveFront = false
 CL:NoteHonor(9)
@@ -174,7 +174,7 @@ assert(wonCount == 1 and f5 == 1 and s5 == 0 and h5 == 0, "a front won without a
 -- 5e. The last gate, and where the war resumes.
 T.blank()
 T.wall = T.START + 30
-local roadOf = C:Line("EK", 365).fronts
+local roadOf = C:Roads("EK")[1].fronts
 local lastFront = fronts:GetFront(roadOf[#roadOf])
 assert(not C:IsLastGate(roadOf[#roadOf], lastFront.allianceCapitalId) and C:AfterSiege("EK") == nil)
 while C:State("EK").front do

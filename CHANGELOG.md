@@ -1,56 +1,48 @@
-3.0.0
+3.0.1
 
-**Overlord Forever 3.0.0**
+**Overlord Forever 3.0.1**
 
-**The moving front**
+Your campaign goes on: the fronts won this week, the open fronts and the points already taken are kept. Only the points of Stonetalon start again, because that front is redrawn.
 
-- The front of the day is gone. One war front is now open on each continent, the same for everybody, and it stays open until somebody wins it.
-- Winning the open front moves the front line one front towards the enemy capital. The other side can push it back. A front starts afresh each time it opens.
-- Eastern Kingdoms, one road every other week: Tirisfal Glades, Hillsbrad, Arathi, Loch Modan, Dun Morogh, or Hillsbrad, Arathi, Riverglades, Redridge, Elwynn. Kalimdor: Durotar, the Barrens, Stonetalon, Ashenvale, Darkshore. Tanaris is no longer on the road: its front is closed, its outpost stays open.
-- The weekly reset brings each line back to its middle front: Arathi or Riverglades, and Stonetalon.
-- The enemy capital point can be assaulted from 60 minutes after the front opens.
+**The war splits after Arathi**
 
-**The Campaign window (Tools, or /ov campaign)**
+- No more one road every other week. Win Arathi against the Alliance and two fronts open at once: Loch Modan, towards Ironforge, and Riverglades, towards Stormwind.
+- No vote and no button: players choose by going there. The first of the two fronts that is won decides the road.
+- The War Room, the Campaign window, the world map, the war table and Next Objective show both roads and both open fronts.
+- From the next weekly reset, the war starts at Arathi again and the road goes all the way back to Tirisfal Glades. Until then it goes on from where it stands.
 
-- The road of each continent, from one city leader to the other: who holds each front, the front open now, when the final assault can begin, the time left in a siege. Hover a front for its details, click it to see it in the panel.
-- The diary of the week: every front won and by whom, every siege, every leader slain, and your own honorable kills in each.
-- On the open front you are told 5 minutes before the final assault becomes possible, then when a side holds all it needs to begin it: attackers and defenders each in their own words. In a besieged city, or at its gates: when 30, 10, 5 and 1 minutes are left. Nobody else is disturbed.
-- At the weekly reset, the result of the past week: fronts won by each side and cities besieged.
-- Five new feats: win 1, 10 and 50 fronts where you fought, fight in 1 and 10 sieges of capital cities.
+**Your kills push the front**
 
-**The War Room, redrawn**
+- Anywhere on the map of the open front, each enemy slain adds one for your side on the nearest road, and each ally slain removes one. With a lead of 30, the next point of that road falls to your side, even with nobody standing on it, and the count starts again.
+- The lead shows on the next point of each road. An enemy capital never falls this way: it still takes the final assault.
+- Only the killing blows and the deaths of players who use Overlord are counted. Killing the same player over and over soon stops counting.
 
-- The painted maps of Kalimdor and the Eastern Kingdoms: who holds each front, the road between the cities, the open front in full light, keeps and outposts under attack at their real place. A besieged city shows its leader and the time left.
-- The war campaign is presented once, in a window of its own, the first time you log in with this version.
+**Stonetalon Mountains, redrawn**
 
-**Capital cities**
+- Stonetalon Peak is now the Alliance capital and Sun Rock Retreat the Horde capital, with two roads of four points between them. No road crosses an enemy capital any more.
+- West: north of Mirkfallon Lake, Mirkfallon Lake, Charred Vale Pass, the Charred Vale. East: the Talondeep Path, Blackwolf River, Windshear Crag, Sun Rock Crossroads.
+- The guild keep of Sun Rock Retreat moved to Camp Aparaje.
 
-- Win the last front of a line and the enemy capital city is besieged for 60 minutes. Slay its leader (Bolvar, Magni, Tyrande, Thrall or Sylvanas) and the city falls: everybody is told, the siege ends and the campaign starts again from the middle front. If the city holds out its 60 minutes, the front falls back one step.
-- When the enemy attacks the last point before your city, your whole side is told, wherever it is. Away from there, once per 10 minutes at most.
-- Kills in the besieged city give the +1 platinum and count in the kill bar.
-- About a minute after the fall, the chat names every guild of the assault, from A to Z. Names that arrive later follow in an "also in the assault" line.
-- Every guild that a player with Overlord saw fighting the leader gets the kill, whatever its size. One player with Overlord in your raid is enough for all its guilds. Before, only the largest guild of the raid was credited.
-- City Leaders (War Room and ranking): each guild of the assault gets +1, equal guilds share the same place, and hovering a kill lists all its guilds. It still does not count in the guild rating.
+**An enemy on another layer no longer blocks your raid**
 
-**Five new fronts**
+- One defender nobody on your side can see delays a lone attacker by 1 minute at most. Bring a second member of your group onto the point and the wait ends. Two or more defenders still push the capture back when they are at least as many as you.
+- A capture that has begun goes on even when a point behind it is attacked or taken. Retake that point before the final assault.
+- The siege of an enemy capital goes on with one point missing. With more, it waits up to 5 minutes for you to retake them, then resumes where it stood.
+- New messages say who is holding you up, where, and what to do about it.
 
-- Darkshore, Stonetalon Mountains, the Barrens, Dun Morogh and Tirisfal Glades, ten points each. Keeps and outposts there stay where they were.
-- Durotar: the Dranosh'ar Blockade point moved a little south, out of the Orgrimmar area.
+**Joining players on other layers**
 
-**Map and panels**
+- Join always gets an answer now: accepted, not possible, or offline. If an ally cannot take you, Overlord asks the next one by itself. If nobody is known there yet, your request waits up to 2 min 30 for somebody to turn up.
+- Layers window: "Players heard, by place" lists the enemies and allies Overlord has heard of, with Join where an ally can take you.
+- Players of one group or raid now share one layer code, wherever they stand.
 
-- The map you receive when you log in is much smaller: a closed front is one line of it.
-- The continent map shows the front line from one city to the other, the open front and who holds the others.
-- World map, campaign mode: a button in Tools, off until you turn it on (or /ov map war). On the maps of Kalimdor and the Eastern Kingdoms, the war table of the War Room with its banners, the road between the capitals, the open front and its score, and the leaders. Your usual display stays everywhere else.
-- Next Objective and the guide follow the moving front. The +1 platinum per HK counts on both open fronts.
-- The kill bar shows the open front of the continent you are on, or its besieged city, and starts again each time the front moves. Hover it for the other continent.
-- The 6 hour wait between two wins on a front and the truce after a victory are gone.
-- Guild Keeps and all outposts stay open everywhere, as before.
-- Two factions with nobody in between (no Battle.net friend of the other side online) still cannot share the front line: the game has no other road.
+**PvP Groups: a list for solo players**
 
-**Guild window**
+- New "Solo players" tab: list yourself, group leaders of your faction see you and can invite you. You leave the list when you join a group, go away or enter an instance, or after an hour.
 
-- Redrawn, with a real month calendar and the next muster on a picture of its zone.
-- Enemy guilds: your own killing blows on each enemy guild, this week and in total, on the first page and in a new tab, even without a guild. Click a guild to track it. Kept on your character only.
+**Fixes**
 
-Update required: older versions no longer share front captures or victories with this one.
+- Lines from Overlord no longer enter a chat window you have scrolled up; they wait until you are back at the bottom. This should end the chat errors some players had in battlegrounds.
+- A chat tab error that named Overlord after opening its chat settings.
+
+Update required: older versions no longer share front captures, victories or the campaign with this one. Restart the game completely after updating (a /reload is not enough).

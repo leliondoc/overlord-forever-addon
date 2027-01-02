@@ -30,8 +30,10 @@ local RETRY_SEC = 30
 
 -- What is on screen. continent: "EK" / "K" while its line is drawn.
 local state = { shown = false, painted = false, retryAt = 0, count = 0, revision = 0 }
--- The drawn line, from the Horde's city (1) to the Alliance's (state.count): overlay positions.
+-- The places of the drawn roads (1 to state.count): overlay positions.
 local nodeX, nodeY, nodeFront, nodeCity, nodeHolder = {}, {}, {}, {}, {}
+local nodeOpen, nodeNear, nodeOf = {}, {}, {} -- (near: beside an open front)
+local wayFrom, wayTo = {}, {} -- the stretches of road between two of them, towards the Alliance
 -- Static geometry, read once per session.
 local frontGeometry, cityGeometry, cityNames = {}, {}, {}
 local layers, banner = {}, nil
@@ -286,7 +288,7 @@ local function DrawCity(layer, parent, i, side, besieged, unit)
 end
 
 -- false: the map is not anchored yet, to be painted at the next pass.
-local function PaintContinent(continent, continentID, canvas, parent, line, now, iconScale, pathScale)
+local function PaintContinent(continent, continentID, canvas, parent, now, iconScale, pathScale)
     local campaign = Overlord.Campaign
     local cw, ch = canvas:GetWidth(), canvas:GetHeight()
     local ratio = 1
@@ -297,36 +299,47 @@ local function PaintContinent(continent, continentID, canvas, parent, line, now,
     -- Icons stop growing at the map's own maximum zoom (as the emblems); the shapes do not.
     local sizeRatio = MM.CapMarkerScaleRatio and MM.CapMarkerScaleRatio(canvas, parent, ratio) or ratio
     local unit = cw * sizeRatio * iconScale
-    local count, open = #line.fronts + 2, nil
-    for i = 1, count do
-        local geometry, side
-        nodeFront[i], nodeCity[i] = false, false
-        if i == 1 or i == count then
-            side = i == 1 and "Horde" or "Alliance"
-            nodeCity[i] = line[side]
-            geometry = CityGeometry(continentID, line[side])
-        else
-            local frontId = line.fronts[i - 1]
-            nodeFront[i] = frontId
-            side = campaign:Holder(frontId)
-            if frontId == now.front then open = i end
-            geometry = FrontGeometry(continentID, frontId)
-        end
-        nodeHolder[i] = side or false
-        nodeX[i], nodeY[i] = false, false
-        if geometry then
-            local x, y = MM:GetWorldMapOverlayPoint(canvas, parent, geometry.x * cw, geometry.y * ch)
-            if not x then return false end
-            nodeX[i], nodeY[i] = x, y
-        else
-            -- A map this client does not answer for: no piece there, asked again later.
-            state.retryAt = GetTime() + RETRY_SEC
+    -- Every place once, from the Horde's city, and the stretch of road before it.
+    local count, ways = 0, 0
+    wipe(nodeOf)
+    for _, road in ipairs(campaign:Roads(continent)) do
+        local last = nil
+        for step = 0, #road.fronts + 1 do
+            local key = step == 0 and road.Horde or road.fronts[step] or road.Alliance
+            local i = nodeOf[key]
+            if not i then
+                i = count + 1
+                count, nodeOf[key] = i, i
+                local front = type(key) == "string"
+                nodeFront[i], nodeCity[i] = front and key, not front and key
+                nodeHolder[i] = front and campaign:Holder(key) or not front and (step == 0 and "Horde" or "Alliance") or false
+                nodeOpen[i], nodeNear[i] = front and campaign.IsOpen(now, key) or false, false
+                nodeX[i], nodeY[i] = false, false
+                local geometry
+                if front then geometry = FrontGeometry(continentID, key) else geometry = CityGeometry(continentID, key) end
+                if geometry then
+                    local x, y = MM:GetWorldMapOverlayPoint(canvas, parent, geometry.x * cw, geometry.y * ch)
+                    if not x then return false end
+                    nodeX[i], nodeY[i] = x, y
+                else
+                    -- A map this client does not answer for: no piece there, asked again later.
+                    state.retryAt = GetTime() + RETRY_SEC
+                end
+                if last then
+                    ways = ways + 1
+                    wayFrom[ways], wayTo[ways] = last, i
+                end
+            end
+            last = i
         end
     end
     state.count = count
-    -- A city stands beside the last front of its road, never on it (Ironforge, Undercity).
-    for city, front in pairs({ [1] = 2, [count] = count - 1 }) do
-        if nodeX[city] and nodeX[front] then
+    for w = 1, ways do
+        local a, b = wayFrom[w], wayTo[w]
+        nodeNear[a], nodeNear[b] = nodeNear[a] or nodeOpen[b], nodeNear[b] or nodeOpen[a]
+        -- A city stands beside the last front of its road, never on it (Ironforge, Undercity).
+        local city, front = nodeCity[a] and a or nodeCity[b] and b, nodeCity[a] and b or a
+        if city and nodeX[city] and nodeX[front] then
             local dx, dy = nodeX[city] - nodeX[front], nodeY[city] - nodeY[front]
             local d, least = math.sqrt(dx * dx + dy * dy), unit * 0.055
             if d > 0 and d < least then
@@ -342,10 +355,10 @@ local function PaintContinent(continent, continentID, canvas, parent, line, now,
     local topLayer = Layer("top", parent, 42)
 
     local yellow = Overlord.Zones and Overlord.Zones.ATTACK_COLOR or { 1, 0.82, 0 }
-    for i = 2, count - 1 do
-        local geometry = frontGeometry[nodeFront[i]]
+    for i = 1, count do
+        local geometry = nodeFront[i] and frontGeometry[nodeFront[i]]
         local tint = ZONE_TINT and geometry and geometry.tint
-        local hue = i == open and yellow or HUE[nodeHolder[i]]
+        local hue = nodeOpen[i] and yellow or HUE[nodeHolder[i]]
         if tint and hue then
             -- A highlight is anchored by its corner (file art) or its centre (atlas).
             local px, py = tint.left, tint.top
@@ -353,9 +366,9 @@ local function PaintContinent(continent, continentID, canvas, parent, line, now,
             local x, y = MM:GetWorldMapOverlayPoint(canvas, parent, px * cw, py * ch)
             if x then
                 local tex = Take("tint", tintLayer)
-                local alpha = (i == open or open and math.abs(i - open) == 1) and 0.55 or 0.3
+                local alpha = (nodeOpen[i] or nodeNear[i]) and 0.55 or 0.3
                 if not pcall(PaintTint, tex, tint, parent, x, y, tint.w * cw * ratio, tint.h * ch * ratio,
-                    hue, alpha, i == open) then
+                    hue, alpha, nodeOpen[i]) then
                     tex:Hide()
                 end
             end
@@ -364,26 +377,28 @@ local function PaintContinent(continent, continentID, canvas, parent, line, now,
 
     local size, spacing = 3 + pathScale, math.max(5, 10 - math.floor(pathScale))
     local alpha = math.min(1, 0.55 * pathScale)
-    for i = 1, count - 1 do
-        if nodeX[i] and nodeX[i + 1] then
-            DrawDots(dotLayer, parent, i, i + 1, unit * 0.022, size, spacing, alpha)
+    for w = 1, ways do
+        local a, b = wayFrom[w], wayTo[w]
+        if nodeX[a] and nodeX[b] then
+            DrawDots(dotLayer, parent, a, b, unit * 0.022, size, spacing, alpha)
         end
     end
 
-    if open then
-        DrawArrow(topLayer, parent, open, open + 1, "Horde", unit)
-        DrawArrow(topLayer, parent, open, open - 1, "Alliance", unit)
+    for w = 1, ways do
+        if nodeOpen[wayFrom[w]] then DrawArrow(topLayer, parent, wayFrom[w], wayTo[w], "Horde", unit) end
+        if nodeOpen[wayTo[w]] then DrawArrow(topLayer, parent, wayTo[w], wayFrom[w], "Alliance", unit) end
     end
-    for i = 2, count - 1 do
-        if nodeX[i] and i ~= open and not (open and math.abs(i - open) == 1) then
+    for i = 1, count do
+        if nodeX[i] and nodeFront[i] and not nodeOpen[i] and not nodeNear[i] then
             local lock = Take("lock", topLayer)
             lock:SetTexture(LOCK_TEXTURE)
             Place(lock, parent, "CENTER", nodeX[i] + unit * 0.015, nodeY[i] - unit * 0.012,
                 unit * 0.018, unit * 0.018)
         end
     end
-    DrawCity(cityLayer, parent, 1, "Horde", now.city == line.Horde, unit)
-    DrawCity(cityLayer, parent, count, "Alliance", now.city == line.Alliance, unit)
+    for i = 1, count do
+        if nodeCity[i] then DrawCity(cityLayer, parent, i, nodeHolder[i], now.city == nodeCity[i], unit) end
+    end
     state.continent, state.unit = continent, unit
     return true
 end
@@ -400,7 +415,7 @@ local function FrontTip(i)
     local frontId, now = nodeFront[i], campaign:State(state.continent)
     if not now then return end
     GameTooltip:SetText(FrontName(frontId), 1, 1, 1)
-    if frontId == now.front then
+    if campaign.IsOpen(now, frontId) then
         local minutes = math.max(0, math.floor((Overlord.ServerNow() - now.openedAt) / 60))
         GameTooltip:AddLine(string.format(Text("CAMPAIGN_TIP_OPEN", "Open for %s"), Clock(minutes)), 1, 0.82, 0)
         local from = campaign:AssaultHour(frontId)
@@ -416,15 +431,11 @@ local function FrontTip(i)
         GameTooltip:AddLine(string.format(Text("FRONT_HELD_TAG", "(held: %s)"), SideName(holder)),
             hue[1], hue[2], hue[3])
     end
-    if not now.front then return end
     -- It opens when the next front towards the open one falls.
-    local open = i
-    for j = 2, state.count - 1 do
-        if nodeFront[j] == now.front then open = j end
-    end
-    if open ~= i then
-        GameTooltip:AddLine(string.format(Text("CAMPAIGN_TIP_NEXT", "Opens if the %s wins %s"), SideName(i > open and "Horde" or "Alliance"),
-            FrontName(nodeFront[i > open and i - 1 or i + 1])), 0.8, 0.8, 0.8, true)
+    local side, first, second = campaign:OpensAfter(frontId)
+    if side then
+        GameTooltip:AddLine(string.format(Text("CAMPAIGN_TIP_NEXT", "Opens if the %s wins %s"), SideName(side),
+            Overlord.Fronts:EitherName(first, second)), 0.8, 0.8, 0.8, true)
     end
 end
 
@@ -436,7 +447,7 @@ local function CityTip(i)
         GameTooltip:AddLine(CityLine(mapID, to), 1, 0.82, 0, true)
     else
         GameTooltip:AddLine(string.format(Text("CAMPAIGN_TIP_CITY", "Vulnerable when %s falls"),
-            FrontName(nodeFront[i == 1 and 2 or i - 1])), 0.8, 0.8, 0.8, true)
+            FrontName(Overlord.Campaign:GateOf(mapID))), 0.8, 0.8, 0.8, true)
     end
 end
 
@@ -506,7 +517,7 @@ local function BannerFor(campaign, mapID)
     end
     local front = Overlord.Fronts:ResolveFrontByOverlayMapID(mapID)
     if not front or not Overlord.Fronts:IsFrontClosed(front.id) or not campaign:Week() then return nil end
-    -- (A front on no line this week still belongs to the continent of its map.)
+    -- (A front on no road still belongs to the continent of its map.)
     local c = campaign:ContinentOf(front.id) or Overlord:GetMapContinent(mapID)
     local now = c and campaign:State(c)
     if not now then return nil end
@@ -520,7 +531,8 @@ local function BannerText(campaign, kind, what)
         return CityLine(siegeMap, to)
     end
     local c = campaign:ContinentOf(what) or Overlord:GetMapContinent(Overlord.Fronts:GetMapID(what))
-    local open = FrontName(campaign:State(c).front)
+    local now = campaign:State(c)
+    local open = Overlord.Fronts:EitherName(now.front, now.other)
     local holder = campaign:Holder(what)
     if not holder then
         return string.format(Text("DAY_FRONT_CLOSED", "This front is not open. Open on this continent: %s"), open)
@@ -599,9 +611,7 @@ function MM:RefreshCampaign(mapID, layoutChanged)
     local painted = true
     if continent then
         if banner then banner:Hide() end
-        local _, number = campaign:Week()
-        painted = PaintContinent(continent, continentID, canvas, parent, campaign:Line(continent, number),
-            campaign:State(continent), iconScale, pathScale)
+        painted = PaintContinent(continent, continentID, canvas, parent, campaign:State(continent), iconScale, pathScale)
     else
         for _, layer in pairs(layers) do layer:Hide() end
         ShowBanner(parent, BannerText(campaign, kind, what))
@@ -616,6 +626,6 @@ end
 Overlord.MemoryParts = Overlord.MemoryParts or {}
 Overlord.MemoryParts["MapCampaign.lua"] = function()
     return { state = state, nodeX = nodeX, nodeY = nodeY, nodeFront = nodeFront, nodeCity = nodeCity,
-        nodeHolder = nodeHolder, frontGeometry = frontGeometry, cityGeometry = cityGeometry,
+        nodeHolder = nodeHolder, nodeOpen = nodeOpen, nodeNear = nodeNear, nodeOf = nodeOf, wayFrom = wayFrom, wayTo = wayTo, frontGeometry = frontGeometry, cityGeometry = cityGeometry,
         cityNames = cityNames, layers = layers, pools = pools, used = used }
 end

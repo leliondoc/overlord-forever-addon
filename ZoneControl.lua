@@ -257,7 +257,12 @@ function Overlord.ZoneControl:TryChatEnemyCaptureReversed(zone, ownLost)
     local last = lastEnemyReversedChatAt[zone.id] or 0
     if now - last < ENEMY_REVERSED_CHAT_GAP then return end
     lastEnemyReversedChatAt[zone.id] = now
-    if ownLost then
+    local defense = Overlord.ZoneDefense
+    if ownLost and defense and defense.HeldBack and defense:HeldBack(zone) then
+        Overlord:PrintNotification(string.format("|cFFFF0000[Overlord]|r " .. (L.CAPTURE_LOST_HELD
+            or "%s: capture pushed back by defenders you cannot see. It starts again by itself in %d min, or at once when more of you than of them stand on the point."),
+            zone.name, math.ceil((defense.LOCK or 120) / 60)))
+    elseif ownLost then
         Overlord:PrintNotification(string.format("|cFFFF0000[Overlord]|r " .. L.CAPTURE_LOST, zone.name))
     else
         Overlord:PrintNotification(string.format("|cFF00FF00[Overlord]|r " .. L.ENEMY_CAPTURE_REVERSED, zone.name))
@@ -1152,7 +1157,8 @@ function Overlord.ZoneControl:CheckPlayerPosition()
 
     -- 2.4.0: our last capture here was held back by defenders we could not see, or handed over
     -- to an ally on the point (ZoneDefense): not started again for a while, unless we changed layer.
-    if Overlord.ZoneDefense and Overlord.ZoneDefense.IsLocked and Overlord.ZoneDefense:IsLocked(currentZone) then
+    if Overlord.ZoneDefense and Overlord.ZoneDefense.IsLocked and Overlord.ZoneDefense:IsLocked(currentZone)
+        and not Overlord.ZoneDefense:EndLockWhenStronger(currentZone, (self:ScanNearbyPlayers(currentZone))) then
         previousCaptureCheckZoneId = currentId
         return
     end
@@ -1365,9 +1371,10 @@ function Overlord.ZoneControl:UpdateHoldTimer(zone, deltaTime)
         local friendlyCount, enemyCount = self:ScanNearbyPlayers(zone)
         -- 2.4.0: defenders standing on the point where we cannot see them (another layer, enemy
         -- nameplates off or out of range) count like those we see (ZoneDefense.lua).
-        local defense = Overlord.ZoneDefense
+        local defense, standsStill = Overlord.ZoneDefense, false
         if defense and defense.UnseenDefenders and not enemyIsCapturing then
-            local unseen = defense:UnseenDefenders(zone, enemyCount, friendlyCount)
+            local unseen
+            unseen, standsStill = defense:UnseenDefenders(zone, enemyCount, friendlyCount, deltaTime)
             if unseen > enemyCount then enemyCount = unseen end
         end
         -- Conteste si : des ennemis sont visibles ET en surnombre (>= allies), OU l'ennemi capture
@@ -1571,7 +1578,8 @@ function Overlord.ZoneControl:UpdateHoldTimer(zone, deltaTime)
                 -- 2.4.0: on hold while a point of its chain is under a capture of the other
                 -- faction that began after ours (ZoneDefense): the timer stands still, its
                 -- ticks still go out, and it cannot complete.
-                local onHold = defense ~= nil and defense.IsFrozen ~= nil and defense:IsFrozen(zone)
+                -- 3.0.1: or while one defender we cannot see makes us wait (UnseenDefenders).
+                local onHold = (defense ~= nil and defense.IsFrozen ~= nil and defense:IsFrozen(zone)) or standsStill
                 -- (IsFrozen may have cancelled it: a chain really lost.)
                 if not zone.isHolding then return end
                 if not onHold then
@@ -1591,7 +1599,8 @@ function Overlord.ZoneControl:UpdateHoldTimer(zone, deltaTime)
                     -- (the availability pass is spaced 0.15 s and may be a moment late): the map is
                     -- looked at first, and the capture completes at the next second if it stands.
                     if zone.holdAuthorityLocal and Overlord.Zones.FactionMeetsPrereqsForZoneCapture
-                        and not Overlord.Zones:FactionMeetsPrereqsForZoneCapture(zone.id, Overlord.PlayerFaction, true) then
+                        and not Overlord.Zones:FactionMeetsPrereqsForZoneCapture(zone.id, Overlord.PlayerFaction, true)
+                        and not (defense and defense.ChainFate and defense:ChainFate(zone) == "go") then
                         zone.holdTimeElapsed = (zone.holdTimeRequired or 120) - 1
                         Overlord.Zones:UpdateAvailableZones()
                     else

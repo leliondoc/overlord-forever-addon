@@ -46,13 +46,13 @@ do
         said = {}
         T.go(500)
         sync:GetPriv().pendingDirectSR, sync:GetPriv().pendingDirectSRCount = {}, 0
-        sync:OnSyncRequest(asker, "Alliance:3.0.0~5:" .. saidEK .. ":" .. ZEROS .. "::T", "BETA")
+        sync:OnSyncRequest(asker, "Alliance:3.0.1~5:2=" .. saidEK .. ":2=" .. ZEROS .. "::T", "BETA")
         run()
         local count = {}
         for i, row in ipairs(said) do count[row[1]] = (count[row[1]] or 0) + 1; count["first" .. row[1]] = count["first" .. row[1]] or i end
         return count
     end
-    Overlord.Version = "3.0.0"
+    Overlord.Version = "3.0.1"
     held = true
     local got = answer("Held Map", ZEROS)
     assert(got.TV == 1 and got.firstTV == 1, "a held map: the step is not first in the answer (TV " .. tostring(got.TV) .. ")")

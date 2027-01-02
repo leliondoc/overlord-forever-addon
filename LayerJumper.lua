@@ -77,8 +77,8 @@ local WINDOW_ICON = "Interface\\Icons\\Spell_Arcane_PortalShattrath"
 local FRAME_W = 520
 local TEXT_TOP, TEXT_GAP, HEAD_GAP, TEXT_BOTTOM = 76, 10, 4, 22
 local ROW_H, JOIN_W = 24, 92
--- (Seven lines for the two lists together: the window keeps about the height it had.)
-local FIGHTS_MAX, LINES_MAX = 4, 7
+-- (Ten lines for the two lists together.)
+local FIGHTS_MAX, LINES_MAX, NAMES_MAX = 6, 10, 10
 
 function LJ:CreateWindow()
     if self.frame then return self.frame end
@@ -143,11 +143,11 @@ function LJ:CreateWindow()
     f.rows, f.listCount = {}, 0
     -- The battles, under them (PaintFights; placed by LayoutText, the captures above come and go).
     head = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    head:SetText(T("GATE_BATTLES", "Battles right now"))
+    head:SetText(T("LP_HEAD", "Players heard, by place"))
     head:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     f.fightHead = head
     none = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    none:SetText(T("GATE_LIST_EMPTY", "None right now."))
+    none:SetText(T("LP_EMPTY", "Nobody heard yet. Names come from captures, kills and the players on your screen."))
     f.fightNone = none
     f.fights, f.fightCount = {}, 0
 
@@ -185,6 +185,8 @@ function LJ:LayoutText(f)
         local top = y + 20 + (i - 1) * ROW_H
         row.text:ClearAllPoints()
         row.text:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -(top + 5))
+        row.hover:ClearAllPoints()
+        row.hover:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -top)
         row.join:ClearAllPoints()
         row.join:SetPoint("TOPRIGHT", f, "TOPRIGHT", -20, -top)
     end
@@ -233,6 +235,42 @@ function LJ:ListRow(f, i)
     return row
 end
 
+-- An enemy's capture: who of us sees him, so whether "Join" has somebody to ask already.
+function LJ:WhoSees(gate, entry)
+    if not entry.enemy or entry.ours or not gate.SeenBy then return "" end
+    local ally = gate:SeenBy(entry.place, entry.name)
+    return "  |cFFB8B09E" .. (ally and string.format(T("LP_SEEN_BY", "seen by %s"), ally) or T("LP_NO_ALLY", "no ally known yet")) .. "|r"
+end
+
+-- The names behind a line, on hover only. "Heard": never "all", and never a layer for an enemy.
+function LJ:PlaceTooltip(hover)
+    local gate, UI, row = Overlord.LayerGate, Overlord.UI, hover.row
+    if not gate or not gate.HeardAt or not row.key or not UI or not UI.TooltipPalette then return end
+    local t = UI.TooltipPalette()
+    local function when(who)
+        if who.seen then return T("LP_SEEN_ME", "seen by you") end
+        if who.fed then return T("LP_EARLIER", "earlier") end
+        if who.age < 60 then return T("LP_NOW", "now") end
+        return string.format(T("LP_MIN", "%d min"), math.floor(who.age / 60))
+    end
+    local function side(title, r, g, b, list, more)
+        if #list == 0 then return end
+        GameTooltip:AddLine(title, r, g, b)
+        local names = {}
+        for i, who in ipairs(list) do names[i] = who.name .. " (" .. when(who) .. ")" end
+        if more > 0 then names[#names + 1] = string.format(T("LP_MORE", "and %d more"), more) end
+        GameTooltip:AddLine(table.concat(names, ", "), t.BODY[1], t.BODY[2], t.BODY[3], true)
+    end
+    local foes, moreFoes, allies, moreAllies = gate:HeardAt(row.key, NAMES_MAX)
+    local horde = Overlord.PlayerFaction == "Horde"
+    GameTooltip:SetOwner(hover, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(row.label or "", t.HL[1], t.HL[2], t.HL[3])
+    side(T("LP_ENEMIES", "Enemies"), horde and 0.29 or 1, horde and 0.62 or 0.27, horde and 1 or 0.27, foes, moreFoes)
+    side(T("LP_ALLIES", "Allies"), horde and 1 or 0.29, horde and 0.27 or 0.62, horde and 0.27 or 1, allies, moreAllies)
+    GameTooltip:AddLine(T("LP_NOTE", "Only players whose news reached you. An enemy heard here may be on any layer of this place."), t.MUTED[1], t.MUTED[2], t.MUTED[3], true)
+    GameTooltip:Show()
+end
+
 -- Each capture on a line: its capturer's code, the place, his name in his faction's colour, and
 -- "Join" unless we are proven on his layer already.
 function LJ:PaintList(f)
@@ -246,7 +284,8 @@ function LJ:PaintList(f)
         if entry then
             local code = entry.mark and shard and shard.DisplayCode and shard:DisplayCode(entry.mark)
             local color = entry.faction == "Horde" and "|cFFFF4444" or "|cFF4A9EFF"
-            row.text:SetText("|cFFFFD100#" .. (code or "OL?") .. "|r  " .. entry.label .. "  " .. color .. entry.name .. "|r")
+            row.text:SetText("|cFFFFD100#" .. (code or "OL?") .. "|r " .. (entry.ours and T("LJ_YOURS", "(yours)") .. " " or "")
+                .. " " .. entry.label .. "  " .. color .. entry.name .. "|r" .. self:WhoSees(gate, entry))
             row.text:Show()
         else
             row.text:Hide()
@@ -265,31 +304,58 @@ function LJ:FightRow(f, i)
     row.text:SetJustifyH("LEFT")
     row.text:SetWordWrap(false)
     row.join = Overlord.UI.CreateJoinButton(f, JOIN_W, ROW_H - 4, false, f.fights)
+    local hover = CreateFrame("Frame", nil, f)
+    hover:SetSize(FRAME_W - 40 - JOIN_W - 8, ROW_H)
+    hover:SetScript("OnEnter", function(h) LJ:PlaceTooltip(h) end)
+    hover:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    -- (The window is still dragged from there.)
+    if hover.SetMouseClickEnabled then hover:SetMouseClickEnabled(false) end
+    if hover.SetMouseMotionEnabled then hover:SetMouseMotionEnabled(true) end
+    hover.row, row.hover = row, hover
     f.fights[i] = row
     return row
 end
 
--- Each battle of 10+ HK on a line, the biggest first: its HK in the colour of Recent activity, the
--- place, the allies heard there.
+-- One place on a line: its HK if it is a battle, its name, how many enemies and allies were heard.
+function LJ:PaintPlace(f, count, key, label, hk)
+    local gate, row = Overlord.LayerGate, self:FightRow(f, count)
+    local state, asked = Overlord.CallAnswer:FightState(key)
+    local foes, allies = 0, asked or 0
+    if gate.Sides then foes, allies = gate:Sides(key) end
+    row.key, row.label = key, label
+    row.text:SetText((hk and hk .. "  " or "") .. label
+        .. (foes + allies > 0 and "  |cFFB8B09E" .. string.format(T("LP_SIDES", "%d enemies, %d allies"), foes, allies) .. "|r" or ""))
+    row.text:Show()
+    row.hover:Show()
+    Overlord.UI.SetJoinButton(row.join, state, key, label, asked)
+end
+
+-- Each battle of 10+ HK on a line, the biggest first, its HK in the colour of Recent activity; then
+-- the other places where somebody was heard (LayerGate Places).
 function LJ:PaintFights(f)
     local gate, answer, activity, count = Overlord.LayerGate, Overlord.CallAnswer, Overlord.FrontActivity, 0
     if gate and answer and activity and not self:InInstance() then
-        local P = Overlord.Popups
+        local P, done = Overlord.Popups, {}
         for _, data in ipairs(activity:GetActivityRows()) do
             if count < FIGHTS_MAX and data.active and (data.kills or 0) >= gate.JOIN_MIN then
                 count = count + 1
-                local row, state, allies = self:FightRow(f, count), answer:FightState(data.frontId)
+                done[data.frontId] = true
                 local r, g, b = P.FrontActivityValueColor(true, data.ageSeconds, data.kills, 0)
-                row.text:SetText(string.format("|cFF%02X%02X%02X%s|r  %s", r * 255, g * 255, b * 255,
-                    P.FormatFrontActivityText(true, data.ageSeconds, data.kills, 0), data.label)
-                    .. ((allies or 0) > 0 and "  |cFFB8B09E" .. string.format(T("FIGHT_JOIN_ALLIES", "Allies heard there: %d+"), allies) .. "|r" or ""))
-                row.text:Show()
-                Overlord.UI.SetJoinButton(row.join, state, data.frontId, data.label, allies)
+                self:PaintPlace(f, count, data.frontId, data.label, string.format("|cFF%02X%02X%02X%s|r", r * 255, g * 255, b * 255,
+                    P.FormatFrontActivityText(true, data.ageSeconds, data.kills, 0)))
+            end
+        end
+        for _, place in ipairs(gate.Places and gate:Places() or {}) do
+            if count < FIGHTS_MAX and not done[place.key] then
+                count = count + 1
+                self:PaintPlace(f, count, place.key, place.label)
             end
         end
     end
     for i = count + 1, #f.fights do
         f.fights[i].text:Hide()
+        f.fights[i].hover:Hide()
+        f.fights[i].key = nil
         Overlord.UI.SetJoinButton(f.fights[i].join, nil)
     end
     f.fightNone:SetShown(count == 0)
@@ -318,6 +384,10 @@ function LJ:PaintWindow(f)
     self:PaintFights(f)
     self:PaintList(f)
     self:LayoutText(f)
+    -- (The names shown follow the line under the mouse.)
+    for _, row in ipairs(f.fights) do
+        if GameTooltip and row.hover:IsShown() and GameTooltip:GetOwner() == row.hover then self:PlaceTooltip(row.hover) end
+    end
 end
 
 function LJ:Show()

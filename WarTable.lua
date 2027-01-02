@@ -12,19 +12,19 @@ Overlord.WarTable = WT
 
 WT.SHEET_H, WT.GAP = 374, 12
 local MAP_W, MAP_H = 1002, 668
--- middle, top: of what the sheet shows of its continent's map (low: the same in a week of Stormwind); scale: of that map; letters: where the
--- map itself writes its name (middle, size).
+-- middle, top: of what the sheet shows of its continent's map; scale: of that map; letters: where the map
+-- itself writes its name (middle, size).
 local SHEETS = {
     { c = "K", map = 1414, resolve = "ResolveKalimdorMapID", middle = 520, top = 20, scale = 0.6, letters = { 503, 341, 620, 150 }, title = "CAMPAIGN_UI_K" },
-    { c = "EK", map = 1415, resolve = "ResolveEKMapID", middle = 505, top = 78, low = 108, scale = 0.8, letters = { 470, 398, 760, 240 }, title = "CAMPAIGN_UI_EK" },
+    { c = "EK", map = 1415, resolve = "ResolveEKMapID", middle = 505, top = 92, scale = 0.8, letters = { 470, 398, 760, 240 }, title = "CAMPAIGN_UI_EK" },
 }
 -- Where each front and city stands on that map (moved apart where they touch), and the side of its words.
 local PLACES = {
     durotar = { 598, 372, 1 }, tanaris = { 562, 566, 1 }, ashenvale = { 498, 256, -1 },
     darkshore = { 462, 190, -1 }, stonetalon = { 434, 322, -1 }, barrens = { 530, 408, 1 },
-    tirisfal = { 414, 136, -1 }, hillsbrad = { 466, 244, -1 }, arathi = { 538, 252, 1 }, loch_modan = { 562, 372, 1 },
-    dun_morogh = { 432, 402, -1 }, riverglades = { 581, 426, 1 }, redridge = { 542, 481, 1 }, elwynn = { 482, 482, -1 },
-    [1454] = { 584, 280, 1 }, [1457] = { 430, 90, 1 }, [1458] = { 480, 170, 1 }, [1455] = { 504, 330, -1 }, [1453] = { 408, 440, -1 },
+    tirisfal = { 414, 136, -1 }, hillsbrad = { 466, 244, -1 }, arathi = { 538, 252, 1 }, loch_modan = { 552, 348, 1 },
+    dun_morogh = { 432, 402, -1 }, riverglades = { 604, 428, 1 }, redridge = { 542, 481, 1 }, elwynn = { 482, 482, -1 },
+    [1454] = { 584, 280, 1 }, [1457] = { 430, 90, 1 }, [1458] = { 480, 170, 1 }, [1455] = { 492, 326, -1 }, [1453] = { 408, 440, -1 },
 }
 -- The best square of each front's painting (left, top, height), and the light a dark one is given.
 local VIEWS = {
@@ -495,7 +495,7 @@ local function PaintFront(pin, row, open, holder, fighting)
         pin.count:SetText(lines.count)
         pin.wins:SetText(wins or "")
     else
-        -- (On no road this week: closed for everybody, its name alone.)
+        -- (On no road of the war: closed for everybody, its name alone.)
         Dress(pin, false, nil, holder, holder and 3 or 4, holder and R_FLAG or nil)
         lines.name, lines.under = row.label, holder and wins or nil
         pin.name:SetText(row.label)
@@ -545,17 +545,29 @@ local function PaintCity(pin, c, state)
 end
 
 -- The road between two places, dot by dot, clear of every medallion and banner. gold: the end of it
--- that reaches the front open now (1 its first, 2 its last, nil none).
-local function Dots(sheet, a, b, color, gold)
+-- that reaches the front open now (1 its first, 2 its last, nil none). via: a place of the map it bends by.
+local function Dots(sheet, a, b, color, gold, via)
     local pa, pb = sheet.pins[a], sheet.pins[b]
-    local dx, dy = pb.x - pa.x, pb.y - pa.y
-    local len = math.sqrt(dx * dx + dy * dy)
+    local mx, my = (pa.x + pb.x) / 2, (pa.y + pb.y) / 2
+    if via then
+        mx, my = At(sheet, via[1], via[2])
+        -- (Of a curve that passes by it.)
+        mx, my = 2 * mx - (pa.x + pb.x) / 2, 2 * my - (pa.y + pb.y) / 2
+    end
+    local function on(t)
+        local u = 1 - t
+        return u * u * pa.x + 2 * u * t * mx + t * t * pb.x, u * u * pa.y + 2 * u * t * my + t * t * pb.y
+    end
+    local len, lx, ly = 0, pa.x, pa.y
+    for i = 1, via and 12 or 1 do
+        local x, y = on(i / (via and 12 or 1))
+        len, lx, ly = len + math.sqrt((x - lx) ^ 2 + (y - ly) ^ 2), x, y
+    end
     local from, free = (pa.reach or 0) + 5, len - (pa.reach or 0) - (pb.reach or 0) - 10
     local count = max(1, floor(free / 11) + 1)
     if free < -6 then return end
     for k = 1, count do
-        local at = (count == 1 and from + free / 2 or from + free * (k - 1) / (count - 1)) / len
-        local x, y = pa.x + dx * at, pa.y + dy * at
+        local x, y = on((count == 1 and from + free / 2 or from + free * (k - 1) / (count - 1)) / len)
         local hidden = false
         for _, pin in ipairs(sheet.places) do
             if pin ~= pa and pin ~= pb and pin.reach and pin:IsShown() then
@@ -585,11 +597,13 @@ local function Dots(sheet, a, b, color, gold)
     end
 end
 
--- The provinces and the road: only when the line moves.
-local function PaintLand(sheet, line, state)
+-- Where a road goes round what stands between two of its places.
+local VIA = { ["arathi>riverglades"] = { 606, 330 } }
+-- The provinces and the roads: only when the line moves.
+local function PaintLand(sheet, state)
     local K, C = Kit(), Overlord.Campaign
     for id, tints in pairs(sheet.tints) do
-        local open = state and state.front == id
+        local open = C.IsOpen(state, id)
         local color = open and K.GOLD or LAND[C:Holder(id)]
         for _, tint in ipairs(tints) do
             tint:SetShown(color and true or false)
@@ -601,16 +615,20 @@ local function PaintLand(sheet, line, state)
     end
     if sheet.ember then sheet.ember:SetShown(state ~= nil and state.city ~= nil) end
     sheet.nDots = 0
-    if line then
-        local road, open = { line.Horde }, nil
-        for i, id in ipairs(line.fronts) do
-            road[#road + 1] = id
-            if state and state.front == id then open = i + 1 end
-        end
-        road[#road + 1] = line.Alliance
-        if not open then open = state and state.side == "Alliance" and #road or 1 end
-        for i = 1, #road - 1 do
-            Dots(sheet, road[i], road[i + 1], i < open and LAND.Horde or LAND.Alliance, i == open and 1 or i + 1 == open and 2 or nil)
+    local done = {}
+    for _, road in ipairs(state and C:Roads(sheet.o.c) or {}) do
+        local from = road.Horde
+        for i = 1, #road.fronts + 1 do
+            local to = road.fronts[i] or road.Alliance
+            -- (The stretch before a place is the Horde's once the war is there, or further.)
+            local horde = C.IsOpen(state, to) or state.city == to and i > 1 or type(to) == "string" and C:Holder(to) == "Horde"
+            local gold = C.IsOpen(state, from) and 1 or C.IsOpen(state, to) and 2 or nil
+            local key = from .. ">" .. to
+            if not done[key] then
+                done[key] = true
+                Dots(sheet, from, to, horde and LAND.Horde or LAND.Alliance, gold, VIA[key])
+            end
+            from = to
         end
     end
     for i = sheet.nDots + 1, #sheet.dots do sheet.dots[i][1]:Hide() sheet.dots[i][2]:Hide() end
@@ -625,28 +643,26 @@ function WT:Paint(pane, rows, now)
     for pass = 1, 2 do
         for _, d in ipairs(pass == 1 and now.threats or now.chances) do if d.kind == "zone" then fight[d.frontId] = true end end
     end
-    local _, number = C:Week()
     for _, sheet in ipairs(pane.sheets) do
-        local state, line = C:State(sheet.o.c), C:Line(sheet.o.c, number)
-        local key = C:Key(sheet.o.c) or ""
+        local state, key = C:State(sheet.o.c), C:Key(sheet.o.c) or ""
         for _, pin in ipairs(sheet.places) do
             local id = pin.key
             local row, shown = byFront[id], nil
             if type(id) == "number" then
-                shown = line ~= nil and (line.Horde == id or line.Alliance == id)
+                shown = state ~= nil
                 if shown then PaintCity(pin, sheet.o.c, state) end
             else
                 shown = row ~= nil
                 if row then
-                    PaintFront(pin, row, state ~= nil and state.front == id, C:Holder(id),
+                    PaintFront(pin, row, C.IsOpen(state, id), C:Holder(id),
                         fight[id] or row.assault ~= nil or row.activity ~= nil and row.activity.active and (row.activity.kills or 0) > 0 or false)
                 end
             end
             if pin:IsShown() ~= shown then pin:SetShown(shown) sheet.dirty = true end
         end
-        if sheet.key ~= key or sheet.line ~= line then
-            sheet.key, sheet.line, sheet.dirty = key, line, true
-            PaintLand(sheet, line, state)
+        if sheet.key ~= key then
+            sheet.key, sheet.dirty = key, true
+            PaintLand(sheet, state)
         end
     end
     self:PaintMarks(pane, now)
@@ -698,13 +714,13 @@ end
 local function CityTip(pin)
     if not GameTooltip then return end
     local CB, C, c, city = Overlord.CityBosses, Overlord.Campaign, pin.sheet.o.c, pin.key
-    local state, line = C:State(c), C:Line(c, select(2, C:Week()))
+    local state = C:State(c)
     GameTooltip:SetOwner(pin, "ANCHOR_RIGHT")
     GameTooltip:AddLine(CB:CityName(city), 1, 0.82, 0)
     if state and state.city == city then
         GameTooltip:AddLine(string.format(T(state.side == Overlord.PlayerFaction and "CAMPAIGN_UI_TIP_DEFEND" or "CAMPAIGN_UI_TIP_KILL"), CB:LeaderName(city)), 1, 1, 1, true)
-    elseif line then
-        local gate = line.Horde == city and line.fronts[1] or line.fronts[#line.fronts]
+    elseif state then
+        local gate = C:GateOf(city)
         GameTooltip:AddLine(string.format(T("CAMPAIGN_TIP_CITY"), Overlord.Fronts:GetFeaturedFrontDisplayName(gate) or gate), 1, 1, 1, true)
     end
     GameTooltip:Show()
@@ -828,12 +844,10 @@ function WT:Build(pane, width, top, marks)
     pane.nMarks = 0
     local w = math.floor((width - self.GAP) / 2)
     pane.sheets, pane.marks = {}, {}
-    local C = Overlord.Campaign
     for i, o in ipairs(SHEETS) do
-        local line = C:Line(o.c, select(2, C:Week()))
         local sheet = CreateFrame("Frame", nil, pane)
         sheet.o, sheet.w, sheet.h, sheet.left = o, w, self.SHEET_H, o.middle - w / 2 / o.scale
-        sheet.top = line and line.Alliance == 1453 and o.low or o.top
+        sheet.top = o.top
         sheet:SetSize(w, self.SHEET_H)
         sheet:SetPoint("TOPLEFT", pane, "TOPLEFT", (i - 1) * (w + self.GAP), -top)
         local ground = sheet:CreateTexture(nil, "BACKGROUND", nil, -8)

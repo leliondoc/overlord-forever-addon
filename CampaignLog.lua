@@ -48,7 +48,7 @@ function CL:Here()
         local id = fronts.activeFrontId
         local c = C:ContinentOf(id)
         local state = c and C:State(c)
-        if state and state.front == id then return id, state.n end
+        if C.IsOpen(state, id) then return id, state.n end
         return nil
     end
     local c = Overlord:GetPlayerContinent()
@@ -88,17 +88,6 @@ end
 
 -- ---------------------------------------------------------------- the diary
 
--- The line a front is on this week: its continent, the line, whether `winner` takes its last front.
-local function LastOf(frontId, winner)
-    local C = Overlord.Campaign
-    local c = C:ContinentOf(frontId)
-    local _, number = C:Week()
-    local line = c and C:Line(c, number)
-    local fronts = line and line.fronts
-    if not fronts then return nil end
-    return line, fronts[winner == "Horde" and #fronts or 1] == frontId
-end
-
 -- Who took the enemy capital of a front at that second, when this client heard it: name, guild.
 function CL:TakerOf(frontId, winner, at)
     local front = Overlord.Fronts:GetFront(frontId)
@@ -119,9 +108,8 @@ function CL:Rows()
     local deeds, now = Deeds(), Now()
     local wins = C and C:Victories() or {}
     for _, win in ipairs(wins) do
-        local line, last = LastOf(win.frontId, win.faction)
-        if last then
-            local city = line[win.faction == "Horde" and "Alliance" or "Horde"]
+        local _, _, city = C:Leads(win.frontId, win.faction)
+        if city then
             local to = win.fellAt or win.victoryTs and C:SiegeEnd(win.victoryTs)
             local hk, there = KillsAt(deeds, "city:" .. city, win.step)
             local live, fell = win.fell == nil and to ~= nil and now < to, win.fell
@@ -197,20 +185,19 @@ end
 
 -- ---------------------------------------------------------------- the moments of the battle
 
+-- (By front, and by continent for its siege.)
 local said, ready = {}, {}
-local function Tell(c, mark, key, ...)
-    if said[c] == mark then return end
-    said[c] = mark
+local function Tell(place, mark, key, ...)
+    if said[place] == mark then return end
+    said[place] = mark
     local L = Overlord.L
     if L and L[key] then Overlord:PrintRaidWarning(string.format(L[key], ...), true) end
 end
 
 -- In the besieged city, or on the front at its gates.
-local function AtSiege(c, city, side)
+local function AtSiege(city)
     if InCity(city) then return true end
-    local _, number = Overlord.Campaign:Week()
-    local fronts = Overlord.Campaign:Line(c, number).fronts
-    return Overlord.ClosedFrontHere == fronts[side == "Alliance" and #fronts or 1]
+    return Overlord.ClosedFrontHere ~= nil and Overlord.ClosedFrontHere == Overlord.Campaign:GateOf(city)
 end
 
 -- The side that holds every point of the open front but the enemy capital; nil: none.
@@ -236,7 +223,7 @@ function CL:Tick(now)
             local left = state.to - now
             for _, mark in ipairs(self.SIEGE_MARKS) do
                 if left <= mark and left > mark - self.LATE_SEC then
-                    if said[c] ~= state.to - mark and AtSiege(c, state.city, state.side) then
+                    if said[c] ~= state.to - mark and AtSiege(state.city) then
                         Tell(c, state.to - mark, state.side == Overlord.PlayerFaction and "CAMPAIGN_LEFT_DEFEND"
                             or "CAMPAIGN_LEFT_ATTACK", Overlord.CityBosses:CityName(state.city), mark / 60,
                             Overlord.CityBosses:LeaderName(state.city))
@@ -244,21 +231,22 @@ function CL:Tick(now)
                     break
                 end
             end
-        elseif state and Overlord.InActiveFront and Overlord.Fronts.activeFrontId == state.front then
+        elseif Overlord.InActiveFront and C.IsOpen(state, Overlord.Fronts.activeFrontId) then
+            local id = Overlord.Fronts.activeFrontId
             -- Before the hour: how long still. At the hour or later: once, when a side comes to hold all
             -- that the assault needs. (Seen by us to become true: a login or an arrival says nothing.)
             local wait, mark = state.openedAt + C.ASSAULT_SEC - now, state.openedAt
-            if wait <= self.SOON_SEC and wait > self.SOON_SEC - self.LATE_SEC and said[c] ~= mark + 1
-                and C:AssaultHour(state.front) then
-                Tell(c, mark + 1, "CAMPAIGN_ASSAULT_SOON", math.floor(self.SOON_SEC / 60))
+            if wait <= self.SOON_SEC and wait > self.SOON_SEC - self.LATE_SEC and said[id] ~= mark + 1
+                and C:AssaultHour(id) then
+                Tell(id, mark + 1, "CAMPAIGN_ASSAULT_SOON", math.floor(self.SOON_SEC / 60))
             end
             local side, capital
-            if wait <= 0 then side, capital = self:Storming(state.front) end
-            local seen = ready[c]
-            if not seen then seen = {} ready[c] = seen end
-            if side and seen.mark == mark and seen.side ~= side and said[c] ~= mark + 2 then
+            if wait <= 0 then side, capital = self:Storming(id) end
+            local seen = ready[id]
+            if not seen then seen = {} ready[id] = seen end
+            if side and seen.mark == mark and seen.side ~= side and said[id] ~= mark + 2 then
                 local target = Overlord.Fronts:GetZone(capital)
-                Tell(c, mark + 2, side == Overlord.PlayerFaction and "CAMPAIGN_ASSAULT_NOW" or "CAMPAIGN_ASSAULT_DEFEND",
+                Tell(id, mark + 2, side == Overlord.PlayerFaction and "CAMPAIGN_ASSAULT_NOW" or "CAMPAIGN_ASSAULT_DEFEND",
                     target and target.name or "")
             end
             seen.mark, seen.side = mark, side

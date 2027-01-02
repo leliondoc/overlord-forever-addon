@@ -202,6 +202,18 @@ local function newClient(name, faction, opts)
                 return key ~= nil and client.group.members[key:lower()] == true
             end,
         },
+        -- The invitation of a player alone goes through it (real one: forever_call_answer.test.lua).
+        CallAnswer = {
+            asked = {}, room = true,
+            MayInvite = function() return client.group.size == 0 or client.group.leader end,
+            HasRoom = function(self) return self.room end,
+            Invite = function(self, name)
+                self.asked[#self.asked + 1] = name
+                self.invitedAt = self.invitedAt or {}
+                self.invitedAt[name:lower()] = now
+                return true
+            end,
+        },
     }
     client.env = env
     local chunk = assert(loadfile("GroupFinder.lua"))
@@ -1840,7 +1852,7 @@ do
     assert(bob.GF.boardCount == 0, "banned sender listed")
     bob.banned["Eve Dark"] = nil
     -- Another protocol version or a place this client does not know: dropped, no blame.
-    hear("L:3:A:a:z:stromgarde:40:3:0:1:1:60:150")
+    hear("L:4:A:a:z:stromgarde:40:3:0:1:1:60:150")
     hear("L:1:A:a:z:future_point:40:3:0:1:1:60:150")
     hear("L:1:H:a:z:stromgarde:40:3:0:1:1:60:150")
     assert(bob.GF.boardCount == 0 and bob.GF.strikeCount == 0)
@@ -2335,6 +2347,225 @@ do
     assert(bob.GF.revision == revision, "an unchanged listing asked for a repaint")
     hear("L:1:A:a:z:stromgarde:40:13:0:1:1:60:150", "Far Open")
     assert(bob.GF.revision == revision + 1)
+end
+
+-- ---------------------------------------------------------------------------
+-- 13b. Players alone on the list (version 3)
+-- ---------------------------------------------------------------------------
+do
+    local letters = "abcdefghijklmnopqrstuvwxyz"
+    local function nameOf(prefix, i)
+        return prefix .. letters:sub(math.floor((i - 1) / 26) + 1, math.floor((i - 1) / 26) + 1) .. " Ray"
+            .. letters:sub((i - 1) % 26 + 1, (i - 1) % 26 + 1)
+    end
+    local function solo(over)
+        local s = { solo = true, intent = "h", kind = "w", target = "" }
+        for k, v in pairs(over or {}) do s[k] = v end
+        return s
+    end
+    local function said(c, piece)
+        local n = 0
+        for _, t in ipairs(c.printed) do if t:find(piece, 1, true) then n = n + 1 end end
+        return n
+    end
+    local GROUP, ALONE = "L:1:A:h:w::10:3:0:1:2:60:600", "L:3:A:h:w::1:1:0:0:2:60:390"
+
+    -- One message; a row of its own kind, no chat line, and nothing among the groups.
+    reset()
+    local alice, bob = newClient("Alice Smith", "Alliance"), newClient("Bob Stone", "Alliance")
+    advance(200)
+    assert(alice.GF:Publish(solo()))
+    advance(10)
+    local sends = sentBy(alice, "CHANNEL")
+    assert(#sends == 1 and sends[1].text == "L:3:A:h:w::1:1:0:0:1:60:390", "wire format: " .. tostring(sends[1] and sends[1].text))
+    local entry = bob.GF.board[key(alice)]
+    assert(entry and entry.solo and bob.GF.boardCount == 1 and bob.GF.soloCount == 1)
+    assert(bob.GF:FillBoard({}) == 0 and bob.GF:FillSolos({}) == 1, "a player alone among the groups")
+    assert(#bob.printed == 0 and #log == 1, "a player alone is told in the chat, or answered")
+    assert(alice.GF.own.state == "live" and alice.GF:OwnCount() == 1)
+    -- Malformed: a player alone has one place, asks no level, and never starts later.
+    for i, bad in ipairs({ "L:3:A:h:w::5:1:0:0:1:60:390", "L:3:A:h:w::1:2:0:0:1:60:390", "L:3:A:h:w::1:1:20:0:1:60:390",
+        "L:3:A:h:w::1:1:0:4:1:60:390", "L:1:A:h:w::1:1:0:0:1:60:390" }) do
+        bob.GF:OnListing(bad, nameOf("Bad", i))
+        assert(bob.GF.boardCount == 1 and bob.GF.strikes[nameOf("Bad", i):lower()], "accepted: " .. bad)
+    end
+    -- Withdrawn: gone from the other board at once.
+    alice.GF:Unpublish("user"); advance(3)
+    assert(bob.GF.boardCount == 0 and bob.GF.soloCount == 0, "a player who left the list is still on it")
+
+    -- Cadence: they never slow a group, and all of them together stay under 0.2 message a second.
+    reset()
+    bob = newClient("Bob Stone", "Alliance")
+    for i = 1, 60 do bob.GF:OnListing(ALONE, nameOf("Solo", i)) end
+    assert(bob.GF.soloCount == 60 and bob.GF:HeartbeatInterval() == 60 and bob.GF:SoloInterval() == 300,
+        "60 players alone slow a group: " .. bob.GF:HeartbeatInterval())
+    for n = 1, 60 do
+        bob.GF.soloCount = n - 1
+        assert(n / bob.GF:SoloInterval() <= 0.2, n .. " players alone cost " .. n / bob.GF:SoloInterval() .. " msg/s")
+    end
+    bob.GF.soloCount = 60
+    -- At most SOLO_MAX; on a full board a group takes a player's row, a player takes nobody's.
+    bob.GF:OnListing(ALONE, "One More")
+    assert(not bob.GF.board["one more"] and bob.GF.soloCount == 60, "a 61st player alone was listed")
+    for i = 1, 60 do bob.GF:OnListing(GROUP, nameOf("Lead", i)) end
+    assert(bob.GF.boardCount == 120)
+    bob.GF:OnListing("L:1:A:h:w::5:5:0:1:2:60:600", "Full Group")
+    assert(bob.GF.board["full group"] and bob.GF.boardCount == 120 and bob.GF.soloCount == 59, "a group did not take the place of a player alone")
+    for i = 1, 60 do
+        if not bob.GF.board[nameOf("Solo", i):lower()] then bob.GF:OnListing(ALONE, nameOf("Solo", i)) end
+    end
+    assert(bob.GF.boardCount == 120 and bob.GF.soloCount == 59, "a player alone took the place of a group")
+    -- (A group we signed up to keeps its row, whoever comes.)
+    bob.GF.apply = { key = "full group", status = "pending", at = now }
+    for i = 1, 65 do bob.GF:OnListing(GROUP, nameOf("Next", i)) end
+    assert(bob.GF.soloCount == 0 and bob.GF.boardCount == 120 and bob.GF.board["full group"])
+
+    -- A player alone who starts a group: one row, and the group is told as the new one it is, however
+    -- long he had been on the list. (His withdrawal lost on the way.)
+    reset()
+    bob = newClient("Bob Stone", "Alliance")
+    advance(200)
+    for _ = 1, 4 do bob.GF:OnListing(ALONE, "Eve Dark"); advance(300) end
+    assert(bob.GF.board["eve dark"].solo and now - bob.GF.board["eve dark"].bornAt > bob.GF.ANNOUNCE_FRESH and #bob.printed == 0)
+    bob.GF:OnListing(GROUP, "Eve Dark"); advance(6)
+    assert(bob.GF.boardCount == 1 and bob.GF.soloCount == 0 and not bob.GF.board["eve dark"].solo)
+    assert(said(bob, "Eve Dark is recruiting") == 1, "the new group of a player who was alone is not told")
+    -- ... and back: the link of that line says the group is gone.
+    advance(bob.GF.SENDER_GAP)
+    bob.GF:OnListing(ALONE, "Eve Dark")
+    assert(bob.GF.soloCount == 1 and not bob.GF:OnAnnounceLink(1) and said(bob, "no longer recruiting") == 1)
+    -- Listed himself, he still hears of the groups.
+    assert(bob.GF:Publish(solo()))
+    advance(310)
+    bob.GF:OnListing(GROUP, "Fay Dark"); advance(6)
+    assert(said(bob, "Fay Dark is recruiting") == 1, "a listed player hears of no group")
+
+    -- The group just withdrawn says so before its leader lists himself (an older client keeps it otherwise).
+    reset()
+    alice, bob = newClient("Alice Smith", "Alliance"), newClient("Bob Stone", "Alliance")
+    assert(alice.GF:Publish(spec())); advance(1)
+    alice.token = false
+    alice.GF:Unpublish("user")
+    assert(alice.GF:Publish(solo()))
+    advance(2)
+    alice.token = true
+    advance(10)
+    local texts = {}
+    for _, e in ipairs(sentBy(alice, "CHANNEL")) do texts[#texts + 1] = e.text:sub(1, 3) end
+    assert(table.concat(texts, " ") == "L:1 X:1 L:3", "order: " .. table.concat(texts, " "))
+    assert(bob.GF.boardCount == 1 and bob.GF.board[key(alice)].solo)
+    -- (No free token at all: he is listed all the same, a few seconds later.)
+    alice.GF:Unpublish("user"); advance(5)
+    assert(alice.GF:Publish(spec())); advance(25)
+    alice.token = false
+    alice.GF:Unpublish("user"); alice.GF:Publish(solo())
+    advance(20)
+    assert(alice.GF.own and not alice.GF._farewell, "the farewell never ends")
+    alice.token = true
+    advance(40)
+    assert(alice.GF.own.state == "live")
+
+    -- He leaves the list with any group, without a line; away or after an hour, one line.
+    for _, lead in ipairs({ true, false }) do
+        reset()
+        alice, bob = newClient("Alice Smith", "Alliance"), newClient("Bob Stone", "Alliance")
+        assert(alice.GF:Publish(solo())); advance(10)
+        if lead then join(alice, bob) else join(bob, alice) end
+        advance(3)
+        assert(not alice.GF.own and #alice.printed == 0, "in a group and still listed, or told of it")
+        assert(#sentBy(alice, "CHANNEL", "^X:1:A$") == 1 and bob.GF.boardCount == 0)
+        local ok, why = alice.GF:Publish(solo())
+        assert(not ok and why == "GF_ERR_IN_GROUP", tostring(why))
+    end
+    reset()
+    alice = newClient("Alice Smith", "Alliance")
+    assert(alice.GF:Publish(solo())); advance(10)
+    alice.afk = true; fire(alice, "PLAYER_FLAGS_CHANGED", "player")
+    assert(not alice.GF.own and #alice.printed == 1 and said(alice, "you are away") == 1)
+    alice.afk = false
+    assert(alice.GF:Publish(solo())); advance(3500)
+    assert(alice.GF.own); advance(120)
+    assert(not alice.GF.own and #alice.printed == 2 and said(alice, "an hour has passed") == 1)
+
+    -- A /reload puts him back, and the choices of his groups are untouched.
+    reset()
+    local db = {}
+    alice = newClient("Alice Smith", "Alliance", { db = db })
+    assert(alice.GF:Publish(spec({ cap = 20 }))); advance(1); alice.GF:Unpublish("user"); advance(1)
+    assert(alice.GF:Publish(solo({ intent = "d", kind = "z", target = "stromgarde" }))); advance(5)
+    fire(alice, "PLAYER_LOGOUT")
+    clients = {}
+    alice.GF:RegisterLiveEvents(false); alice.GF:StopTicker(); alice.GF.own, alice.GF._sendGen = nil, -1
+    alice = newClient("Alice Smith", "Alliance", { db = db })
+    fire(alice, "PLAYER_ENTERING_WORLD"); advance(20)
+    local own = alice.GF.own
+    assert(own and own.solo and own.intent == "d" and own.target == "stromgarde" and own.state == "live", "a /reload took him off the list")
+    assert(alice.GF:GetForm().cap == 20 and alice.GF:GetForm().intent == "a", "the group's choices were lost")
+    assert(alice.GF:GetSoloForm().target == "stromgarde" and alice.GF:GetSoloForm().solo)
+    -- (One listing a player: a group is not published over it.)
+    assert(not alice.GF:Publish(spec()) and alice.GF.own == own)
+    -- An instance: nothing more is sent, and nothing comes back on the way out.
+    log = {}
+    alice.inInstance = true; alice.env.Overlord.InstanceSuspended = true
+    alice.GF:OnInstanceSuspend(); advance(700)
+    alice.inInstance = false; alice.env.Overlord.InstanceSuspended = false
+    alice.GF:OnInstanceResume(); advance(700)
+    assert(#log == 0 and not alice.GF.own and alice.GF.soloCount == 0, "an instance does not end the listing")
+
+    -- The leader's click.
+    reset()
+    bob = newClient("Bob Stone", "Alliance")
+    local CA = bob.env.Overlord.CallAnswer
+    bob.GF:OnListing(ALONE, "Eve Dark"); bob.GF:OnListing(ALONE, "Fay Dark"); bob.GF:OnListing(GROUP, "Gus Dark")
+    local function refused(who, reason)
+        local before = #CA.asked
+        local ok, why = bob.GF:InviteSolo(who)
+        assert(not ok and why == reason and #CA.asked == before, who .. ": " .. tostring(why))
+    end
+    refused("gus dark", "GF_SOLO_GONE"); refused("nobody here", "GF_SOLO_GONE")
+    bob.group = { size = 3, raid = false, leader = false, members = {} }
+    refused("eve dark", "GF_ERR_INVITE_LEADER")
+    bob.group = { size = 5, raid = false, leader = true, members = {} }
+    CA.room = false
+    refused("eve dark", "GF_NEED_RAID")
+    bob.group.raid = true
+    refused("eve dark", "GF_ERR_GROUP_FULL")
+    CA.room, bob.group.raid = true, false
+    bob.group.members["eve dark"] = true
+    refused("eve dark", "GF_ERR_IN_GROUP")
+    bob.group = { size = 0, raid = false, leader = false, members = {} }
+    bob.inInstance = true
+    refused("eve dark", "GF_ERR_INSTANCE")
+    bob.inInstance = false
+    assert(bob.GF:InviteSolo("eve dark") and #CA.asked == 1 and CA.asked[1] == "Eve Dark" and bob.GF:SoloInvited("eve dark"))
+    refused("eve dark", "GF_ERR_WAIT")
+    assert(bob.GF:InviteSolo("fay dark"), "one invitation blocks the next player")
+    advance(301)
+    assert(bob.GF:InviteSolo("eve dark"), "five minutes later he cannot be invited again")
+    assert(#sentBy(bob, "WHISPER") == 0, "an invitation of the game costs a whisper")
+    -- (Our own listing of five is full: no place, whatever the party can still take.)
+    bob.group = { size = 4, raid = false, leader = true, members = {} }
+    assert(bob.GF:Publish(spec({ cap = 5 })))
+    bob.GF.outstanding.x, bob.GF.outstandingCount = { at = now, raw = "X Y" }, 1
+    bob.GF:OnListing(ALONE, "Hal Dark")
+    refused("hal dark", "GF_ERR_GROUP_FULL")
+
+    -- A sign-up for the group he had before he listed himself: gone, not full.
+    reset()
+    alice, bob = newClient("Alice Smith", "Alliance"), newClient("Bob Stone", "Alliance")
+    assert(alice.GF:Publish(solo()))
+    alice.GF:OnAddonMessage("J:1:A:h:w::1:60", "WHISPER", "Bob Stone")
+    assert(#sentBy(alice, "WHISPER", "^R:1:x$") == 1 and #alice.GF.pending == 0)
+
+    -- The list: those of our continent first, then the highest level.
+    bob.continent = "EK"
+    bob.GF:OnListing("L:3:A:h:z:ash_outpost_east:1:1:0:0:2:60:390", "Far Dark")
+    bob.GF:OnListing("L:3:A:h:z:stromgarde:1:1:0:0:2:30:390", "Low Dark")
+    bob.GF:OnListing("L:3:A:h:w::1:1:0:0:2:50:390", "Mid Dark")
+    local out, names = {}, {}
+    bob.GF:FillSolos(out)
+    for i, e in ipairs(out) do names[i] = e.name end
+    assert(table.concat(names, ",") == "Mid Dark,Low Dark,Far Dark", table.concat(names, ","))
 end
 
 -- ---------------------------------------------------------------------------
