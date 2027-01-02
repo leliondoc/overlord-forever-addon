@@ -391,6 +391,8 @@ function LB:ReadOwn()
     -- (Realm rules not known yet: which board this character belongs to is not known either.)
     if Overlord.RulesetHold or Overlord.RulesetMismatch then return nil end
     local total = self:WorldKills()
+    -- (3.0.2: without the kills of the Gurubashi Arena, which count in no ranking: CombatTracker.)
+    if total then total = total - (tonumber(OverlordCharDB.arenaHK) or 0) end
     if not total or total < 1 or total > self.TOTAL_MAX then return nil end
     -- (The total of 2.9.0 and 2.9.1, battlegrounds included, is no floor for this one.)
     OverlordCharDB.lifetimeHK = nil

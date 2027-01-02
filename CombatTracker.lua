@@ -463,6 +463,8 @@ function Overlord.Combat:Initialize()
         C_Timer.After(5, function()
             if Overlord.InstanceSuspended or (IsInInstance and IsInInstance()) then return end
             Overlord.Combat:OnPVPKillsChanged("player")
+            -- (Made in the Gurubashi Arena: its blows count no more than its honorable kills.)
+            if Overlord.Combat:InGurubashiArena() then return end
             if blows > 0 and Overlord.KillingBlows and Overlord.KillingBlows.CreditOwn then
                 -- (Never above our honorable kills: after those a free-for-all holds.)
                 if Overlord.Combat:HeldHonor() == 0 then return Overlord.KillingBlows:CreditOwn(blows) end
@@ -887,6 +889,18 @@ local function OwnSideKills(count, at, used)
     return mates
 end
 
+-- 3.0.2: a kill made in the Gurubashi Arena counts nowhere, whoever it is: no honorable kill, no
+-- killing blow, no bounty. The whole arena, its stands too: by the game's own names of its two places
+-- (AreaTable 1741 Gurubashi Arena, 2177 Battle Ring), or the free-for-all of its pit.
+function Overlord.Combat:InGurubashiArena()
+    local onMap = Overlord.Arena and Overlord.Arena:OnArenaMap() or false
+    if onMap and InFreeForAll() then return true end
+    if not (GetSubZoneText and C_Map and C_Map.GetAreaInfo) then return false end
+    local here = SafeAccessibleString(GetSubZoneText())
+    if not here or here == "" then return false end
+    return here == C_Map.GetAreaInfo(1741) or onMap and here == C_Map.GetAreaInfo(2177)
+end
+
 local function ReleaseHonor(held)
     if heldHonor ~= held then return end
     heldHonor = nil
@@ -901,7 +915,12 @@ function Overlord.Combat:HeldHonor()
 end
 
 function Overlord.Combat:TakeHonorableKills(count, catchUp)
-    if heldHonor then
+    if self:InGurubashiArena() then
+        -- (The game's own statistic has them: the all-time ranking takes them off, LifetimeBoard. Not
+        -- those of a counter catching up: nobody knows where they were made.)
+        if OverlordCharDB and not catchUp then OverlordCharDB.arenaHK = (tonumber(OverlordCharDB.arenaHK) or 0) + count end
+        dbg("arene de Gurubashi : VH non comptees", count)
+    elseif heldHonor then
         heldHonor.count, heldHonor.catchUp = heldHonor.count + count, heldHonor.catchUp or catchUp
     elseif InFreeForAll() then
         local held = { count = count, catchUp = catchUp, at = GetTime() }
@@ -923,7 +942,8 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
 
     dbg("PARTY_KILL event fired")
     -- (Whoever dealt it, a pet too: PARTY_KILL only tells our group's blows.)
-    local side = arg2 ~= nil and InFreeForAll() and VictimSide(SafeGUID(arg2)) or nil
+    local inArena = self:InGurubashiArena()
+    local side = arg2 ~= nil and not inArena and InFreeForAll() and VictimSide(SafeGUID(arg2)) or nil
     if side then NoteSideBlow(side, eventAt) end
 
     -- Detection du format : si arg1 ressemble a un GUID ("Player-xxx"), nouveau format
@@ -1043,9 +1063,10 @@ function Overlord.Combat:OnPartyKillEvent(arg1, arg2)
         end
     end
 
-    -- (A victim of our own side, in a free-for-all: no killing blow, no bounty, nothing of a war.)
-    if side == "own" then
-        dbg("  victime de notre faction, ignoree")
+    -- (A victim of our own side, in a free-for-all, or anybody in the Gurubashi Arena: no killing blow,
+    -- no bounty, nothing of a war.)
+    if side == "own" or inArena then
+        dbg("  victime de notre faction, ou arene de Gurubashi : ignoree")
         return
     end
 
