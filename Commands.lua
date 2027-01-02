@@ -105,6 +105,28 @@ local function ShowShardDebug()
             .. (shard.IsMarkPinned and shard:IsMarkPinned() and ", pinned" or "") .. ")", tostring(shard.localContextKey),
         tostring(shard.localShardSource or "?"), age and string.format("%.1fs", age) or "?",
         tostring(shard.keepShardRequest ~= nil)))
+    -- Our group: what the game says of each mate's layer, beside the mark he said. Shown, never used.
+    local mates = shard.GroupMarks and shard:GroupMarks() or {}
+    if #mates > 0 then
+        local function read(fn, ...)
+            local ok, value = pcall(fn, ...)
+            if not ok then return "?" end
+            if issecretvalue and issecretvalue(value) then return "secret" end
+            return tostring(value)
+        end
+        local map = C_Map and C_Map.GetBestMapForUnit
+        Overlord:PrintNotification(string.format("  me: partyShard=%s  map=%s  moveIn=%s",
+            read(UnitInPartyShard, "player"), read(map, "player"), read(GetEvictionTimeRemaining)))
+        for i = 1, math.min(#mates, 5) do
+            local m = mates[i]
+            local far = tonumber((read(UnitDistanceSquared, m.unit)))
+            Overlord:PrintNotification(string.format(
+                "  %s: mark=%s  age=%s  ours=%s  visible=%s  phase=%s  partyShard=%s  map=%s  yards=%s",
+                m.name, tostring(m.mark or "-"), m.age and string.format("%.0fs", m.age) or "-",
+                tostring(shard:IsOurLayer(m.mark)), read(UnitIsVisible, m.unit), read(UnitPhaseReason, m.unit),
+                read(UnitInPartyShard, m.unit), read(map, m.unit), far and string.format("%.0f", math.sqrt(far)) or "?"))
+        end
+    end
     local gk = Overlord.GuildKeep
     if not gk then return end
     local onMap, site, mapKnown = gk:IsPlayerOnKeepMap()
@@ -259,6 +281,12 @@ function SyncReport.Network()
     R.Header(overall)
     for _, row in ipairs(rows) do R.Status(row.level, row.title, row.text) end
     R.Title("Details:")
+    local joins = Overlord.CallAnswer and Overlord.CallAnswer.stats
+    if joins and joins.asked then
+        R.Detail(string.format("Join towards a layer since login: %d asked; %d moved us, %d were on our layer already, %d left without a move; "
+            .. "%d could not, %d not online, %d did not answer, %d searches found nobody. Asked of us and refused: %d (no longer there), %d (layer not lent), %d (no line or place left), %d (our leader cannot).",
+            joins.asked, joins.moved, joins.same, joins.stuck, joins.no, joins.offline, joins.silent, joins.nobody, joins.gone, joins.lend, joins.busy, joins.group))
+    end
     -- 1.4.0: each Forever ruleset runs its own campaign.
     local pools = Overlord.RealmPools
     if pools and pools.GetRuleset then

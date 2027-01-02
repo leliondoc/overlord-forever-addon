@@ -10,10 +10,11 @@ local L = Overlord.L or {}
 local UI = Overlord.CampaignUI or {}
 Overlord.CampaignUI = UI
 
-local TILE_W, TILE_H, GAP, CITY = 104, 68, 8, 68
-local PAD, PANE_W, HEAD = 18, 5 * 104 + 2 * 68 + 6 * 8, 82
+-- (FORK: the room where two roads part. SPLIT: from one of them to the other.)
+local TILE_W, TILE_H, GAP, CITY, FORK, SPLIT = 104, 68, 8, 68, 20, 100
+local PAD, PANE_W, HEAD = 18, 6 * 104 + 2 * 68 + 7 * 8 + 20, 82
 local ROAD_H, DIARY_ROWS, ROW_H = 132, 8, 24
-local FRAME_W, FRAME_H = PANE_W + 2 * PAD, HEAD + 2 * ROAD_H + 32 + 28 + 4 + DIARY_ROWS * ROW_H + 8 + 26 + PAD
+local FRAME_W, FRAME_H = PANE_W + 2 * PAD, HEAD + 2 * ROAD_H + SPLIT + 32 + 28 + 4 + DIARY_ROWS * ROW_H + 8 + 26 + PAD
 -- The leader of each city: his painted head (CityBosses.lua).
 local HEAD_ART = {}
 for map, boss in pairs(Overlord.CityBosses and Overlord.CityBosses.mainByMap or {}) do HEAD_ART[map] = Overlord.CityBosses.HEADS[boss.key] end
@@ -50,29 +51,57 @@ function UI:Points(frontId)
     return a, h
 end
 
--- The tiles of a continent, the Horde's city first: { { city, side, siege } , { frontId, open, next, holder }... }
+-- The tiles of a continent, the Horde's city first: { { city, side, siege } , { frontId, open, next, holder }... },
+-- each with its place: x, and row where the roads part (1: the first road; nil: all of them). Then the state,
+-- the width and the number of rows.
 function UI:Road(c)
     local C = Overlord.Campaign
     local state = C and C:State(c)
-    local _, number = C:Week()
-    local line = state and C:Line(c, number)
-    if not line then return nil end
-    local tiles, at = { { city = line.Horde, side = "Horde", siege = state.side == "Horde" } }, nil
-    for i, id in ipairs(line.fronts) do
-        if state.front == id then at = i end
-        tiles[#tiles + 1] = { frontId = id, open = state.front == id, holder = C:Holder(id) }
+    if not state then return nil end
+    local roads, near = C:Roads(c), {}
+    for pass = 1, 2 do
+        local id = pass == 1 and state.front or pass == 2 and state.other
+        for side = 1, id and 2 or 0 do
+            local first, second = C:Leads(id, side == 1 and "Horde" or "Alliance")
+            if first then near[first] = true end
+            if second then near[second] = true end
+        end
     end
-    tiles[#tiles + 1] = { city = line.Alliance, side = "Alliance", siege = state.side == "Alliance" }
-    for i = 1, #tiles do tiles[i].next = at ~= nil and (i == at or i == at + 2) end
-    return tiles, state
+    local tiles, x, wide = {}, 0, 0
+    local function Add(d, row)
+        d.x, d.row = x, row
+        x = x + (d.city and CITY or TILE_W) + GAP
+        if x - GAP > wide then wide = x - GAP end
+        tiles[#tiles + 1] = d
+    end
+    local function Front(id, row)
+        Add({ frontId = id, open = C.IsOpen(state, id), next = near[id] == true, holder = C:Holder(id) }, row)
+    end
+    Add({ city = roads[1].Horde, side = "Horde", siege = state.side == "Horde" })
+    local shared = 0
+    while roads[1].fronts[shared + 1] do
+        for _, road in ipairs(roads) do
+            if road.fronts[shared + 1] ~= roads[1].fronts[shared + 1] then shared = -shared - 1 break end
+        end
+        if shared < 0 then shared = -shared - 1 break end
+        shared = shared + 1
+        Front(roads[1].fronts[shared])
+    end
+    local fork = x + (#roads > 1 and FORK or 0)
+    for r, road in ipairs(roads) do
+        x = fork
+        for i = shared + 1, #road.fronts do Front(road.fronts[i], #roads > 1 and r or nil) end
+        Add({ city = road.Alliance, side = "Alliance", siege = state.city == road.Alliance }, #roads > 1 and r or nil)
+    end
+    return tiles, state, wide, #roads, #roads > 1 and fork or nil
 end
 
 -- "Leader slain: back to Arathi. City held: back to Loch Modan": where the war goes after a siege; nil: none.
 function UI:ThenText(c)
-    local fell, held = Overlord.Campaign:AfterSiege(c)
+    local fell, held, orThere = Overlord.Campaign:AfterSiege(c)
     if not fell then return nil end
     return string.format(T("CAMPAIGN_UI_THEN_FELL"), FrontName(fell))
-        .. (held and "\n" .. string.format(T("CAMPAIGN_UI_THEN_HELD"), FrontName(held)) or "")
+        .. (held and "\n" .. string.format(T("CAMPAIGN_UI_THEN_HELD"), Overlord.Fronts:EitherName(held, orThere)) or "")
 end
 
 -- The sentence over a road.
@@ -82,19 +111,23 @@ function UI:StateText(c, state)
     if state.city then
         return K.Hex(K.ORANGE) .. string.format(T("CAMPAIGN_UI_SIEGE"), CityName(state.city), Clock(state.to - Now())) .. "|r"
     end
-    local a, h = self:Points(state.front)
     -- The hour first; then who can assault what, or what it still takes. No hour the reset comes before.
     local gate, text = Overlord.Campaign:AssaultHour(state.front), ""
     if gate and Now() < gate then
         text = string.format(T("CAMPAIGN_UI_GATE"), Hour(gate))
     elseif gate then
         local side, capital = Overlord.CampaignLog:Storming(state.front)
+        if not side and state.other then side, capital = Overlord.CampaignLog:Storming(state.other) end
         local zone = side and Overlord.Fronts:GetZone(capital)
         text = zone and string.format(T("WR_ASSAULT_OPEN"), K.Hex(K.SideColor(side)) .. Side(side) .. "|r" .. K.Hex(K.ORANGE), zone.name or "")
             or T("CAMPAIGN_UI_GATE_OPEN")
         if zone then text = K.Hex(K.ORANGE) .. text .. "|r" end
     end
-    return string.format("%s%d|r - %s%d|r   %s", K.Hex(K.ALLY), a, K.Hex(K.HORDE), h, text)
+    local function Score(id)
+        local a, h = self:Points(id)
+        return string.format("%s%s%d|r - %s%d|r   ", state.other and FrontName(id) .. "  " or "", K.Hex(K.ALLY), a, K.Hex(K.HORDE), h)
+    end
+    return Score(state.front) .. (state.other and Score(state.other) or "") .. text
 end
 
 -- ---------------------------------------------------------------- pieces
@@ -111,9 +144,8 @@ local function TileTip(tile)
         local after = UI:ThenText(tile.continent)
         if after then GameTooltip:AddLine(after, K.MUTED[1], K.MUTED[2], K.MUTED[3]) end
     elseif d.city then
-        local roads = UI:Road(tile.continent)
-        local gate = roads and roads[d.side == "Horde" and 2 or #roads - 1]
-        if gate then GameTooltip:AddLine(string.format(T("CAMPAIGN_TIP_CITY"), FrontName(gate.frontId)), 1, 1, 1, true) end
+        local gate = C:GateOf(d.city)
+        if gate then GameTooltip:AddLine(string.format(T("CAMPAIGN_TIP_CITY"), FrontName(gate)), 1, 1, 1, true) end
     else
         local a, h = UI:Points(d.frontId)
         if d.open then
@@ -123,9 +155,9 @@ local function TileTip(tile)
             local col = K.SideColor(d.holder)
             GameTooltip:AddLine(string.format(T("CAMPAIGN_UI_HELD"), Side(d.holder)), col[1], col[2], col[3])
         end
-        local state = C:State(tile.continent)
-        if d.next and state and state.front then
-            GameTooltip:AddLine(string.format(T("CAMPAIGN_TIP_NEXT"), Side(d.holder == "Horde" and "Alliance" or "Horde"), FrontName(state.front)), 1, 1, 1, true)
+        local side, first, second = C:OpensAfter(d.frontId)
+        if d.next and side then
+            GameTooltip:AddLine(string.format(T("CAMPAIGN_TIP_NEXT"), Side(side), Overlord.Fronts:EitherName(first, second)), 1, 1, 1, true)
         end
         local wins = { Alliance = 0, Horde = 0 }
         for _, win in ipairs(C:Victories()) do
@@ -210,7 +242,7 @@ local function BuildRoad(f, c, top)
     local road = CreateFrame("Frame", nil, f)
     road.continent = c
     road:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -top)
-    road:SetSize(PANE_W, ROAD_H)
+    road:SetSize(PANE_W, ROAD_H + (c == "EK" and SPLIT or 0))
     road.title = road:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     road.title:SetPoint("TOPLEFT", road, "TOPLEFT", 2, -4)
     road.title:SetTextColor(K.GOLD[1], K.GOLD[2], K.GOLD[3])
@@ -219,29 +251,45 @@ local function BuildRoad(f, c, top)
     road.state:SetPoint("TOPRIGHT", road, "TOPRIGHT", -2, -6)
     road.state:SetJustifyH("RIGHT")
     road.tiles = {}
+    -- From the last front all share to the first of each road.
+    road.ways = {}
+    for i = 1, 4 do
+        road.ways[i] = road:CreateTexture(nil, "ARTWORK")
+        road.ways[i]:SetColorTexture(0.62, 0.48, 0.22, 1)
+        road.ways[i]:Hide()
+    end
     return road
 end
 
 local function PaintRoad(road)
-    local tiles, state = UI:Road(road.continent)
+    local tiles, state, wide, rows, fork = UI:Road(road.continent)
     road.state:SetText(UI:StateText(road.continent, state))
     local count = tiles and #tiles or 0
-    local wide = count > 0 and (count - 2) * TILE_W + 2 * CITY + (count - 1) * GAP or 0
-    local x = math.floor((PANE_W - wide) / 2)
+    local left = math.floor((PANE_W - (wide or 0)) / 2)
     for i = 1, math.max(count, #road.tiles) do
         local tile = road.tiles[i]
         if i > count then
             tile:Hide()
         else
             if not tile then tile = CreateTile(road) road.tiles[i] = tile end
-            local w = tiles[i].city and CITY or TILE_W
+            local d = tiles[i]
+            local w = d.city and CITY or TILE_W
             tile:SetSize(w, TILE_H)
             tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", road, "TOPLEFT", x, -36)
+            tile:SetPoint("TOPLEFT", road, "TOPLEFT", left + d.x, -36 - ((d.row or (rows + 1) / 2) - 1) * SPLIT)
             tile.name:SetWidth(w + GAP - 2)
-            x = x + w + GAP
-            PaintTile(tile, tiles[i])
+            PaintTile(tile, d)
             tile:Show()
+        end
+    end
+    for i, way in ipairs(road.ways) do
+        way:SetShown(fork ~= nil)
+        if fork then
+            -- (One from the shared road, one down the middle, one to each road.)
+            local x, mid, y = left + fork - (GAP + FORK), (GAP + FORK) / 2, -36 - TILE_H / 2
+            way:ClearAllPoints()
+            way:SetSize(i == 2 and 2 or mid, i == 2 and SPLIT + 2 or 2)
+            way:SetPoint("TOPLEFT", road, "TOPLEFT", x + (i == 1 and 0 or mid), y + 1 - (i == 1 and SPLIT / 2 or i == 4 and SPLIT or 0))
         end
     end
 end
@@ -340,13 +388,13 @@ function UI:CreateWindow()
     title:SetTextColor(K.GOLD[1], K.GOLD[2], K.GOLD[3])
     f.roads = { BuildRoad(f, "K", HEAD), BuildRoad(f, "EK", HEAD + ROAD_H) }
     f.diary = K.Table.New(f, {
-        x = PAD, y = -(HEAD + 2 * ROAD_H), w = PANE_W, rows = DIARY_ROWS, rowH = ROW_H,
+        x = PAD, y = -(HEAD + 2 * ROAD_H + SPLIT), w = PANE_W, rows = DIARY_ROWS, rowH = ROW_H,
         title = T("CAMPAIGN_UI_DIARY"), empty = T("CAMPAIGN_UI_EMPTY"), icon = { x = 104, size = 18 },
         columns = {
             { x = 12, w = 88, text = T("CAMPAIGN_UI_COL_WHEN"), font = "GameFontHighlightSmall" },
-            { x = 130, w = 270, text = T("CAMPAIGN_UI_COL_EVENT") },
-            { x = 406, w = 222, text = T("CAMPAIGN_UI_COL_BY"), font = "GameFontHighlight" },
-            { x = 634, w = 60, text = T("CAMPAIGN_UI_COL_HK"), justify = "CENTER" },
+            { x = 130, w = 330, text = T("CAMPAIGN_UI_COL_EVENT") },
+            { x = 466, w = 290, text = T("CAMPAIGN_UI_COL_BY"), font = "GameFontHighlight" },
+            { x = 762, w = 60, text = T("CAMPAIGN_UI_COL_HK"), justify = "CENTER" },
         },
         fill = FillDiary, tip = DiaryTip,
     })
@@ -429,9 +477,11 @@ function UI:ToolLine()
     if not state then return T("CAMPAIGN_UI_DESC") end
     if state.city then return string.format(T("CAMPAIGN_UI_SIEGE"), CityName(state.city), Clock(state.to - Now())) end
     local gate, K = C:AssaultHour(state.front), Kit()
-    if gate and Now() < gate then return string.format(T("CAMPAIGN_UI_TOOL"), FrontName(state.front), Hour(gate)) end
+    local name = Overlord.Fronts:EitherName(state.front, state.other)
+    if gate and Now() < gate then return string.format(T("CAMPAIGN_UI_TOOL"), name, Hour(gate)) end
+    if state.other then return name end
     local a, h = self:Points(state.front)
-    return FrontName(state.front) .. ": " .. (K and K.Hex(K.ALLY) .. a .. "|r - " .. K.Hex(K.HORDE) .. h .. "|r" or a .. " - " .. h)
+    return name .. ": " .. (K and K.Hex(K.ALLY) .. a .. "|r - " .. K.Hex(K.HORDE) .. h .. "|r" or a .. " - " .. h)
 end
 
 -- (/ov perf mem: this file's own tables.)

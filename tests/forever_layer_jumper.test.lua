@@ -104,6 +104,7 @@ do
     assert(one.text.text:find("#OL42", 1, true) and one.text.text:find("Stromgarde", 1, true) and one.text.text:find("Bad Guy", 1, true),
         "the row lacks the code, the place or the name: " .. one.text.text)
     assert(two.text.text:find("#OL?", 1, true) and one.join:IsShown() and not two.join:IsShown(), "Join on the wrong row")
+    assert(two.text.text:find(L.LJ_YOURS, 1, true) and not one.text.text:find(L.LJ_YOURS, 1, true), "our layer is not told apart in the list")
     assert(window.height > before and not window.listNone:IsShown(), "the window did not make room for the captures")
     one.join.scripts.OnClick(one.join)
     assert(#joined == 1 and joined[1][1] == "z.stromgarde" and joined[1][2] == "Bad Guy" and joined[1][3] == true, "Join asks for something else")
@@ -112,8 +113,8 @@ do
     assert(window.height == before and not one.join:IsShown() and not one.text:IsShown() and window.listNone:IsShown(), "a capture that is over stays listed")
     one.join.scripts.OnClick(one.join)
     assert(#joined == 1, "a row that is gone still asks")
-    -- 2.12.0: "Battles right now", ten honorable kills at least, four lines at most, seven in all with the
-    -- captures; no line moves under the mouse, but its button still says where the request stands.
+    -- "Players heard, by place": the battles first (ten honorable kills at least), six lines at most, ten in
+    -- all with the captures; no line moves under the mouse, but its button still says where the request stands.
     local states, moments, hovered = {}, {}, false
     Overlord.UI = { CreateJoinButton = function() local b = widget("Button") return b end,
         SetJoinButton = function(b, state, key, place, count) b.state, b.key, b.place, b.count = state, key, place, count b.shown = state ~= nil end,
@@ -134,19 +135,19 @@ do
     LJ:RefreshUI()
     local fight = window.fights[1]
     assert(#window.fights == 1 and not window.fightNone:IsShown() and fight.text.text:find("10+ HK", 1, true) and fight.text.text:find("In b", 1, true)
-        and fight.text.text:find("3+", 1, true) and fight.join.state == "ready" and fight.join.key == "b", "the battle's line: " .. tostring(fight.text.text))
-    for _, key in ipairs({ "c", "d", "e", "f" }) do moment(key, 30, "none") end
+        and fight.text.text:find("3 allies", 1, true) and fight.join.state == "ready" and fight.join.key == "b", "the battle's line: " .. tostring(fight.text.text))
+    for _, key in ipairs({ "c", "d", "e", "f", "g", "h" }) do moment(key, 30, "none") end
     rows = {}
     for i = 1, 7 do rows[i] = { place = "z.p" .. i, label = "Point " .. i, name = "Bad Guy", faction = "Horde", enemy = true } end
     LJ:RefreshUI()
     local shownRows = 0
     for _, r in ipairs(window.rows) do if r.text:IsShown() then shownRows = shownRows + 1 end end
-    assert(window.fightCount == 4 and shownRows == 3, "lines: " .. shownRows .. " captures, " .. window.fightCount .. " battles")
+    assert(window.fightCount == 6 and shownRows == 4, "lines: " .. shownRows .. " captures, " .. window.fightCount .. " battles")
     hovered = true
     table.remove(moments, 2)
     states.b = "asking"
     LJ:RefreshUI()
-    assert(window.fights[1].join.key == "b" and window.fights[1].join.state == "asking" and window.fightCount == 4, "a line moved under the mouse, or its button says nothing")
+    assert(window.fights[1].join.key == "b" and window.fights[1].join.state == "asking" and window.fightCount == 6, "a line moved under the mouse, or its button says nothing")
     hovered = false
     LJ:RefreshUI()
     assert(window.fights[1].join.key == "c", "the list stays still once the mouse is gone")
@@ -182,12 +183,12 @@ do
         LJ:OnInstanceSuspend()
         f.scale = 1
         LJ:Show()
-        return -points[5], (f.height + 5 * 24) * f.scale
+        return -points[5], (f.height + 8 * 24) * f.scale
     end
     local real, h = Overlord.UI, nil
     local at = top(4000)
     assert(at == 120 and f.scale == 1, "moved on a large screen: " .. at)
-    at, h = top(f.height + 5 * 24 + 100)
+    at, h = top(f.height + 8 * 24 + 100)
     assert(at == 88 and f.scale == 1, "its longest lists leave a small screen: " .. at)
     at, h = top(300)
     assert(f.scale < 1 and h <= 300 - 24 + 0.01, "taller than the screen")
@@ -222,6 +223,7 @@ assert(core:find("OverlordDB.layerHelpEra, OverlordDB.layerJumperHop = nil, nil"
 assert(read("Overlord.toc"):find("\nLayerJumper%.lua\r?\n"), "the module is not loaded")
 assert(read("Commands.lua"):find('cmd == "layer" or cmd == "layers"', 1, true), "/ov layer is missing")
 local ui = read("UI.lua")
+assert(ui:find("shardMod:GroupMarks()", 1, true), "the badge no longer lists the group")
 assert(ui:find("if jumper and jumper.Toggle then jumper:Toggle() end", 1, true),
     "a click on the code does not open the window")
 assert(ui:find('return "#" .. (code or "OL?")', 1, true) and ui:find("self.shardText:SetText(BuildShardDisplayTag(shardID))", 1, true),
@@ -238,7 +240,7 @@ assert(core:find("pcall%(Overlord%.Shard%.SetPulseEvents, Overlord%.Shard, true%
 -- 6. Every text exists in seven languages, with the marks its format needs; the texts of the
 -- old window are gone.
 do
-    local wanted = { LJ_TITLE = 0, LJ_GO = 0, LJ_EXPLAIN_GO = 0, LJ_EXPLAIN_LEND = 0, LJ_EXPLAIN_RAID = 0, LJ_CODES = 0, LJ_EXPLAIN_CODES = 0, JOIN_LAYERS_LABEL = 0, JOIN_RAID_LABEL = 0, LJ_YOUR_LAYER = 1,
+    local wanted = { LJ_YOURS = 0, SHARD_TOOLTIP_GROUP_HEADER = 0, LJ_TITLE = 0, LJ_GO = 0, LJ_EXPLAIN_GO = 0, LJ_EXPLAIN_LEND = 0, LJ_EXPLAIN_RAID = 0, LJ_CODES = 0, LJ_EXPLAIN_CODES = 0, JOIN_LAYERS_LABEL = 0, JOIN_RAID_LABEL = 0, LJ_YOUR_LAYER = 1,
         LJ_CLICK_HINT = 0, LJ_LAYER_UNKNOWN = 0, LJ_ERR_INSTANCE = 0, SHARD_TOOLTIP_TITLE = 0, SHARD_TOOLTIP_CURRENT = 1,
         SHARD_TOOLTIP_UNDETECTED = 0, SHARD_TOOLTIP_HINT = 0, SHARD_TOOLTIP_PLAYERS_HEADER = 0, SHARD_ALERT_TAG = 1,
         SHARD_ALERT_NAME_TAG = 1, SHARD_ALERT_NAME_TAG_OURS = 1, DEFENSE_UNSEEN_ATTACKER_INFO = 2 }

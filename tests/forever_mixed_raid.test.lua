@@ -216,7 +216,7 @@ mixed = true; s:OnGroupChanged(); advance(6)
 do
     local read, built, targeted = 0, 0, false
     local real = { Overlord.Campaign, s.IsOutdatedMapPeer, Overlord.IsCaptureSyncPending, net.IsDispatching, net.IsTargetedDispatch }
-    Overlord.Campaign = { Hear = function(_, _, _, enemy) if enemy then read = read + 1 end return "same" end }
+    Overlord.Campaign = { Hear = function(_, _, _, enemy) if enemy then read = read + 1 end return "same" end, ReadAsked = function(text) return text end }
     s.IsOutdatedMapPeer = function() return false end
     Overlord.IsCaptureSyncPending = function() built = built + 1; return false end
     net.IsDispatching = function() return true end

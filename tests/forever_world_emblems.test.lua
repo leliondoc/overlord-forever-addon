@@ -66,8 +66,15 @@ e.C_Map = {
     end,
 }
 e.Overlord ={ IsInitialized = true, Fronts = fronts }
--- 3.0.0: the holder of a front comes from the campaign's line (nil on the open one).
-e.Overlord.Campaign = { Holder = function(_, id) return fronts.Registry[id].owner end }
+-- 3.0.1: who has pushed the line of a continent past its middle comes from the campaign; here, who holds most.
+e.Overlord.Campaign = { Ahead = function(_, c)
+    local n = 0
+    for _, id in ipairs(fronts.Order) do
+        local front = fronts.Registry[id]
+        if e.Overlord:GetMapContinent(front.mapID) == c then n = n + (front.owner == "Alliance" and 1 or front.owner and -1 or 0) end
+    end
+    return n > 0 and "Alliance" or n < 0 and "Horde" or nil
+end }
 function e.Overlord:GetMapContinent(mapID) return continentOf[mapID] end
 setfenv(assert(loadfile("MapWorldEmblems.lua")), e)()
 local mm = e.Overlord.MapMarkers

@@ -899,10 +899,10 @@ end
 
 -- Wiring: in turn with the kills in the relay, said in the group and the guild, cut in instances, loaded.
 local function read(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
-assert(read("Overlord.toc"):find("\nSideBoards%.lua\r?\nLayerGate%.lua\r?\nHelpAlert%.lua\r?\nHelpCall%.lua\r?\nCityBosses%.lua\r?\nKillBar%.lua\r?\nLifetimeBoard%.lua\r?\n"), "modules not loaded in order")
+assert(read("Overlord.toc"):find("\nSideBoards%.lua\r?\nLayerGate%.lua\r?\nHelpAlert%.lua\r?\nHelpCall%.lua\r?\nCityBosses%.lua\r?\nKillBar%.lua\r?\nFrontPush%.lua\r?\nLifetimeBoard%.lua\r?\n"), "modules not loaded in order")
 assert(read("SyncRelay.lua"):find("LW = true, SQ = true, SL = true }, admitBelow", 1, true), "the boards' catch-up is not sent last")
 for _, kind in ipairs({ "SQ", "SL" }) do assert(s.CHANNEL_OFF_KINDS[kind], kind .. " may go on the channel") end
 assert(not s.CHANNEL_OFF_KINDS.BC, "the guilds of an assault are not said in the group")
-local _, cuts = read("Core.lua"):gsub('in ipairs%(%{ "SideBoards", "CityBosses", "HelpCall", "CampaignUI" %}%)', "")
+local _, cuts = read("Core.lua"):gsub('in ipairs%(%{ "SideBoards", "FrontPush", "CityBosses", "HelpCall", "CampaignUI" %}%)', "")
 assert(cuts == 3, "not cut in instances on both paths and resumed: " .. cuts)
 print("City leaders: every guild seen fighting, one set on every client, silence per name, the list once, hidden values, board and relay OK")

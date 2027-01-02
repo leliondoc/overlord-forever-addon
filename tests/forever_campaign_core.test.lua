@@ -33,38 +33,38 @@ Overlord.Relay = { MapChanged = function(self) self.changed = (self.changed or 0
 local function fresh(at) OverlordDB = { config = {} }; wall = at or RELEASE; clock = clock + 100000 end
 local function same(a, b) return a.k == b.k and a.n == b.n and a.ts == b.ts and a.o == b.o end
 
--- 1. The lines. The release week is an Ironforge week, the next one Stormwind's, in every region.
+-- 1. The roads: shared as far as Arathi, then one to each city of the Alliance, both open at once.
 do
-    assert(C:Line("EK", 365).fronts[5] == "dun_morogh" and C:Line("EK", 366).fronts[5] == "elwynn" and C:Line("K", 365) == C:Line("K", 366))
+    local roads = C:Roads("EK")
+    assert(#roads == 2 and roads[1].fronts[5] == "dun_morogh" and roads[2].fronts[6] == "elwynn" and #C:Roads("K") == 1 and C:Roads("XX") == nil)
     for _, offset in ipairs({ 7 * HOUR, EU, 39 * HOUR }) do
         start = ZERO + 365 * WEEK + offset
         assert(select(2, C:Week()) == 365, "a region counts another week")
     end
-    start = RELEASE
-    local starts = { [365] = "arathi", [366] = "riverglades" }
-    for number, frontId in pairs(starts) do
+    for number = 365, 368 do
         start, wall = RELEASE + (number - 365) * WEEK, RELEASE + (number - 365) * WEEK + 50
-        assert(C:State("EK").front == frontId and C:State("K").front == "stonetalon" and C:State("EK").openedAt == start)
-        for _, c in ipairs(C.CONTINENTS) do
-            for _, id in ipairs(C:Line(c, number).fronts) do
-                assert(F:GetFront(id), id .. " is not in the registry")
-                assert(C:ContinentOf(id) == c)
-            end
-        end
+        assert(C:State("EK").front == "arathi" and C:State("EK").other == nil and C:State("K").front == "stonetalon" and C:State("EK").openedAt == start)
     end
     start = RELEASE
-    assert(C:ContinentOf("elwynn") == nil and C:ContinentOf("nowhere") == nil)
-    -- The start of a line is one number: nothing else assumes it is the middle.
-    local line = C:Line("EK", 365)
-    line.start = 2
+    for _, c in ipairs(C.CONTINENTS) do
+        for _, road in ipairs(C:Roads(c)) do for _, id in ipairs(road.fronts) do
+            assert(F:GetFront(id), id .. " is not in the registry")
+            assert(C:ContinentOf(id) == c)
+        end end
+    end
+    assert(C:ContinentOf("tanaris") == nil and C:ContinentOf("nowhere") == nil)
+    assert(C:GateOf(1455) == "dun_morogh" and C:GateOf(1453) == "elwynn" and C:GateOf(1458) == "tirisfal" and C:GateOf(1454) == "durotar" and C:GateOf(1) == nil)
+    -- The start of the roads is one name: nothing else assumes it is the middle.
+    local ways = C.WAYS.EK
+    ways.start = "hillsbrad"
     fresh(RELEASE + 3700)
     assert(C:StateOf("EK", nil, wall).front == "hillsbrad")
     local r = C:StepFrom("EK", nil, "hillsbrad", "Alliance", RELEASE + HOUR, false)
     r = C:StepFrom("EK", r, "tirisfal", "Alliance", RELEASE + 2 * HOUR, false)
     assert(C:StateOf("EK", r, r.ts).city == 1458 and C:StateOf("EK", r, r.ts + HOUR).front == "hillsbrad")
     assert(C:StateOf("EK", assert(C:FallFrom("EK", r, r.ts + 5, false)), wall).front == "hillsbrad")
-    assert(C._Walk(line, r.path, r.n) == r.o)
-    line.start = 3
+    assert(C._Walk(ways, r.path, r.n) == r.o)
+    ways.start = "arathi"
 end
 
 -- 2. Golden tokens: a change here makes two versions read each other wrong (raise C.RULES).
@@ -74,19 +74,22 @@ do
     local a = C:StepFrom("EK", nil, "arathi", "Horde", RELEASE + HOUR, false)
     local b = C:StepFrom("EK", a, "loch_modan", "Horde", RELEASE + 2 * HOUR + 7, true)
     local c = C:StepFrom("EK", b, "dun_morogh", "Alliance", RELEASE + 4 * HOUR, true)
+    local d = C:StepFrom("EK", a, "riverglades", "Horde", RELEASE + 2 * HOUR + 7, true)
     local k = C:StepFrom("K", nil, "stonetalon", "Alliance", RELEASE + HOUR + 59, false)
-    local got = table.concat({ C:Encode(a, true), C:Encode(b, true), C:Encode(c, true), C:Encode(k) }, " ")
-    local GOLDEN = "00157ck06g 06277fc7eo 0c387kw0eo 001o7clnl"
+    local got = table.concat({ C:Encode(a, true), C:Encode(b, true), C:Encode(c, true), C:Encode(d, true), C:Encode(k) }, " ")
+    local GOLDEN = "00157ck06g 06277fc7eo 0c387kw0eo 062b7fc7is 001o7clnl"
     assert(got == GOLDEN, "the tokens changed: " .. got)
-    assert(C:LayoutText() == "1|3600|3600|3600|1|34|tirisfal,hillsbrad,arathi,loch_modan,dun_morogh,riverglades,redridge,elwynn,durotar,tanaris,ashenvale,darkshore,stonetalon,barrens"
-        .. "|tirisfal,hillsbrad,arathi,loch_modan,dun_morogh:3:1458:1455|hillsbrad,arathi,riverglades,redridge,elwynn:3:1458:1453"
-        .. "|durotar,barrens,stonetalon,ashenvale,darkshore:3:1454:1457", C:LayoutText())
+    assert(C:LayoutText() == "2|3600|3600|3600|28|tirisfal,hillsbrad,arathi,loch_modan,dun_morogh,riverglades,redridge,elwynn,durotar,tanaris,ashenvale,darkshore,stonetalon,barrens|1458,1455,1453,1454,1457"
+        .. "|arathi|tirisfal,hillsbrad,arathi,loch_modan,dun_morogh:1458:1455|tirisfal,hillsbrad,arathi,riverglades,redridge,elwynn:1458:1453"
+        .. "|stonetalon|durotar,barrens,stonetalon,ashenvale,darkshore:1454:1457|riverglades|hillsbrad,arathi,loch_modan,dun_morogh:1458:1455|hillsbrad,arathi,riverglades,redridge,elwynn:1458:1453", C:LayoutText())
     -- The rules are in the layout of every front, once however often the file is loaded.
     local rev = F.Registry.elwynn.layoutRev
     assert(plainRev == 30 and rev > 1000 and rev % 1000 == 30 and F.Registry.arathi.layoutRev % 1000 == 32, "the rules are not in the layout")
     assert(not tostring(rev):find("[^%d]"), "the layout is not written as a whole number")
 end
 
+-- One of the open fronts.
+local function pick(state) return state.other and random() < 0.5 and state.other or state.front end
 -- A random branch on top of r, n more steps; horde: chance of a Horde win. Stops with the week.
 local function grow(c, r, more, horde, gap)
     for _ = 1, more do
@@ -101,7 +104,7 @@ local function grow(c, r, more, horde, gap)
         if state then
         local ts = math.max(at, state.openedAt) + HOUR + random(0, gap or 4000)
         if ts >= start + WEEK then return r, true end
-        local step = C:StepFrom(c, r, state.front, random() < horde and "Horde" or "Alliance", ts, random() < 0.5)
+        local step = C:StepFrom(c, r, pick(state), random() < horde and "Horde" or "Alliance", ts, random() < 0.5)
         assert(step and C:Valid(c, step), "a step of the line is not valid")
         r = step
         end
@@ -114,7 +117,6 @@ do
     local longest, most = 0, 0
     for w = 1, 40 do
         start = RELEASE + (w % 2) * WEEK
-        local _, number = C:Week()
         for _, c in ipairs(C.CONTINENTS) do
             local r, horde, ally, hordeWins, falls, full = nil, random(), 0, 0, 0, false
             while not full do
@@ -122,7 +124,7 @@ do
                 r, full = grow(c, r, 1, horde, w % 3 == 0 and 30 or 20000)
                 if full then break end
                 wall = r.ts
-                if r.o >= 34 then falls = falls + 1 elseif r.o % 2 == 1 then hordeWins = hordeWins + 1 else ally = ally + 1 end
+                if r.o >= 28 then falls = falls + 1 elseif r.o % 2 == 1 then hordeWins = hordeWins + 1 else ally = ally + 1 end
                 local text = C:Encode(r, true)
                 local back, short = C:Decode(c, text), C:Decode(c, C:Encode(r))
                 assert(back and same(back, r) and back.path == r.path and same(short, r) and short.path == nil)
@@ -131,14 +133,15 @@ do
                 assert(merged == short and merged.path == r.path, "the story is lost at step " .. r.n)
                 longest, most = math.max(longest, #text), math.max(most, r.n)
             end
-            local a, h, f, held, last, besieger = 0, 0, 0, 0, nil, nil
-            C._Walk(C:Line(c, number), r.path, r.n, function(step, frontId, isHorde, city)
+            local a, h, f, held, last, besieger, besieged = 0, 0, 0, 0, nil, nil, nil
+            C._Walk(C.WAYS[c], r.path, r.n, function(step, frontId, isHorde, city)
                 if city then
-                    assert(besieger ~= nil and city == C:Line(c, number)[besieger and "Alliance" or "Horde"], "another city")
+                    assert(besieger ~= nil and city == besieged, "another city")
                     if isHorde == besieger then f = f + 1 else held = held + 1 end
                 elseif isHorde then h = h + 1 else a = a + 1 end
                 besieger = isHorde
                 last = frontId
+                besieged = frontId and select(3, C:Leads(frontId, isHorde and "Horde" or "Alliance"))
                 assert(step == a + h + f + held)
             end)
             assert(a == ally and h == hordeWins and f == falls and last == C._CODES[math.floor(r.o / 2) + 1], "the story is not the week's")
@@ -154,7 +157,7 @@ do
             start = start - WEEK
         end
     end
-    assert(most >= 130 and most <= 215 and longest <= 9 + math.ceil(most / 5), "sizes: " .. most .. " steps, " .. longest .. " characters")
+    assert(most >= 130 and most <= 215 and longest <= 9 + math.ceil(most * 1.5 / 5), "sizes: " .. most .. " steps, " .. longest .. " characters")
     start = RELEASE
 end
 
@@ -171,7 +174,7 @@ do
     assert(not C:Valid("EK", forged) and C:Decode("EK", C:Encode(forged)) == nil, "169 steps in a day")
     assert(C:Decode("EK", C:Encode({ k = 4, n = 3, o = r.o, ts = r.ts })) == nil, "more contested steps than steps")
     assert(C:Decode("K", good) == nil, "a step of the other continent")
-    assert(C:Decode("EK", C:Encode({ k = 0, n = 1, o = 14, ts = r.ts })) == nil, "a front of the other road")
+    assert(C:Decode("EK", C:Encode({ k = 0, n = 1, o = 14, ts = r.ts })) == nil, "a front three steps away, won by the first one")
     local lying = C:Decode("EK", good .. "v")
     assert(lying and same(lying, r) and lying.path == nil, "a false story was kept, or its step lost")
     for _ = 1, 20000 do
@@ -244,7 +247,7 @@ do
             local who = random(1, 8)
             local state = C:StateOf(c, ours[who] or nil, wall)
             if state.front and random() < 0.5 then
-                local step = C:StepFrom(c, ours[who] or nil, state.front, random() < 0.5 and "Horde" or "Alliance", wall, random() < 0.4)
+                local step = C:StepFrom(c, ours[who] or nil, pick(state), random() < 0.5 and "Horde" or "Alliance", wall, random() < 0.4)
                 if step then ours[who] = step end
             elseif state.city and random() < 0.5 then
                 ours[who] = assert(C:FallFrom(c, ours[who], wall, random() < 0.5))
@@ -278,10 +281,10 @@ do
     assert(C:AssaultFrom("arathi") == RELEASE + HOUR and C:AssaultFrom("hillsbrad") == nil and C:AssaultFrom("elwynn") == nil)
     assert(C:NextEdge() == RELEASE + HOUR)
     assert(C:Holder("tirisfal") == "Horde" and C:Holder("dun_morogh") == "Alliance" and C:Holder("arathi") == nil
-        and C:Holder("elwynn") == nil and C:Holder("durotar") == "Horde" and C:Holder("ashenvale") == "Alliance")
+        and C:Holder("elwynn") == "Alliance" and C:Holder("tanaris") == nil and C:Holder("durotar") == "Horde" and C:Holder("ashenvale") == "Alliance")
     assert(not F:IsFrontClosed("arathi") and not F:IsFrontClosed("stonetalon") and F:IsFrontClosed("hillsbrad") and F:IsFrontClosed("elwynn"))
     assert(F:GetClosedTag("arathi") == "" and F:GetClosedTag("tirisfal"):find("(held: Horde)", 1, true)
-        and F:GetClosedTag("elwynn"):find("(closed)", 1, true))
+        and F:GetClosedTag("elwynn"):find("(held: Alliance)", 1, true) and F:GetClosedTag("tanaris"):find("(closed)", 1, true))
     assert(F:GetOpenFrontId() == "arathi" and F:GetOpenFrontId("K") == "stonetalon")
     here = "K"
     assert(F:GetOpenFrontId() == "stonetalon")
@@ -295,7 +298,7 @@ do
     local r = C:Win("arathi", "Horde", wall)
     assert(r and r == C:Get("EK") and turns == 0 and r.n == 1 and r.k == 0, "the win is not kept, or turns too early")
     assert(C:Win("arathi", "Horde", wall) == nil, "the same front was won twice")
-    assert(C:State("EK").front == "loch_modan" and C:Key("EK") == "loch_modan@" .. wall and C:Token("arathi") == C:Encode(r)
+    assert(C:State("EK").front == "loch_modan" and C:State("EK").other == "riverglades" and C:Key("EK") == "loch_modan+riverglades@" .. wall and C:Token("arathi") == C:Encode(r)
         and C:Token("tirisfal") == C:Token("arathi") and C:Pair() == C:Encode(r) .. "000000000")
     assert(C:Holder("arathi") == "Horde" and F:IsFrontClosed("arathi"))
     -- The opening second itself does not count; a capital counts only at home.
@@ -308,7 +311,7 @@ do
         assert(F:IsEntryOpen(front.hordeCapitalId, "Horde", RELEASE) == true and F:IsEntryOpen(front.hordeCapitalId, nil, 0) == true)
         assert(F:IsEntryOpen(front.hordeCapitalId, "Alliance", wall + 5) == false and F:IsEntryOpen(front.hordeCapitalId, "Alliance", RELEASE) == false
             and F:IsEntryOpen(front.allianceCapitalId, "Alliance", wall + 5) == false, "a capital is not at its week's start: " .. front.id)
-        assert(F:IsEntryOpen(point, "Horde", wall + 5) == (front.id == "loch_modan" or front.id == "stonetalon"), "a point of " .. front.id)
+        assert(F:IsEntryOpen(point, "Horde", wall + 5) == (front.id == "loch_modan" or front.id == "riverglades" or front.id == "stonetalon"), "a point of " .. front.id)
     end
     -- Contested: an enemy's register heard less than 30 min ago.
     wall = wall + HOUR
@@ -323,10 +326,11 @@ do
     local city, side, from, to = C:Siege("EK")
     assert(city == 1455 and side == "Alliance" and from == wall and to == wall + HOUR and C:Siege("K") == nil)
     assert(C:Key("EK") == "1455@" .. wall and C:NextEdge() == to and C:AssaultFrom("dun_morogh") == nil)
-    for _, id in ipairs(C:Line("EK", 365).fronts) do assert(F:IsFrontClosed(id) and C:Holder(id) == "Horde") end
+    for _, id in ipairs(C:Roads("EK")[1].fronts) do assert(F:IsFrontClosed(id) and C:Holder(id) == "Horde") end
+    for _, id in ipairs({ "riverglades", "redridge", "elwynn" }) do assert(F:IsFrontClosed(id) and C:Holder(id) == "Alliance", "the road not taken is theirs") end
     assert(F:GetOpenFrontId("EK") == nil and F:IsFactDateOpen("arathi", wall + 10) == false and not F:IsFrontClosed("stonetalon"))
-    local back, held = C:AfterSiege("EK")
-    assert(back == "arathi" and held == "loch_modan" and C:AfterSiege("K") == nil and C:FallenCity("EK") == nil)
+    local back, held, orThere = C:AfterSiege("EK")
+    assert(back == "arathi" and held == "loch_modan" and orThere == "riverglades" and C:AfterSiege("K") == nil and C:FallenCity("EK") == nil)
     local saved, atGate = OverlordDB.campaignLine, C:Full("EK")
     assert(C:Fall("EK", from - 1) == nil and C:Fall("EK", to) == nil and C:Fall("K", wall) == nil and C:Full("EK") == atGate)
     -- The leader is slain: the siege ends at once, the line starts again from the middle, for the one who
@@ -532,5 +536,88 @@ do
     assert(not F:IsFrontClosed("elwynn") and F:IsFactDateOpen("elwynn", 5) and F:IsEntryOpen("dm_gates", "Horde", 5)
         and F:GetClosedTag("elwynn") == "" and F:GetOpenFrontId() == nil and F:GetDayTurn() == nil)
     F.CAMPAIGN = true
+end
+-- 12. The fork: both fronts are open, the first one won is the next step and closes the other.
+do
+    local function open() local s = C:State("EK") return (s.front or s.city) .. (s.other and "+" .. s.other or "") end
+    local function win(front, side) wall = wall + HOUR + 1 return C:Win(front, side, wall) end
+    fresh(RELEASE)
+    assert(win("arathi", "Horde") and open() == "loch_modan+riverglades")
+    local opened = wall
+    assert(not F:IsFrontClosed("loch_modan") and not F:IsFrontClosed("riverglades") and F:IsFrontClosed("redridge") and F:IsFrontClosed("dun_morogh"))
+    assert(C:AssaultFrom("loch_modan") == opened + HOUR and C:AssaultFrom("riverglades") == opened + HOUR and C:NextEdge() == opened + HOUR)
+    assert(C:Holder("loch_modan") == nil and C:Holder("riverglades") == nil and C:Holder("arathi") == "Horde" and C:Holder("redridge") == "Alliance" and C:Holder("dun_morogh") == "Alliance")
+    -- The one we stood on last is "the open front"; away from both, the first.
+    F.activeFrontId = "riverglades" assert(F:GetOpenFrontId("EK") == "riverglades")
+    F.activeFrontId = "stonetalon" assert(F:GetOpenFrontId("EK") == "loch_modan")
+    local from = C:Get("EK")
+    -- Both won within seconds by two clients apart: the same one for everybody, whatever is heard first.
+    local a = C:StepFrom("EK", from, "riverglades", "Horde", opened + HOUR + 5, false)
+    local b = C:StepFrom("EK", from, "loch_modan", "Alliance", opened + HOUR + 9, false)
+    wall = opened + HOUR + 30
+    local saved = OverlordDB
+    for _, order in ipairs({ { a, b }, { b, a } }) do
+        OverlordDB = { config = {} }
+        C:Hear("EK", C:Encode(from, true))
+        C:Hear("EK", C:Encode(order[1])) C:Hear("EK", C:Encode(order[2]))
+        assert(C:State("EK").front == "redridge" and C:State("EK").openedAt == a.ts, "two fronts for two clients")
+        C:Hear("EK", C:Encode(a, true)) assert(C:Get("EK").path == a.path)
+    end
+    -- To Stormwind, and the two ends of its siege.
+    assert(open() == "redridge" and C:Holder("loch_modan") == "Alliance" and C:Holder("riverglades") == "Horde" and C:Holder("elwynn") == "Alliance")
+    assert(win("redridge", "Horde") and open() == "elwynn" and C:IsLastGate("elwynn", F:GetFront("elwynn").allianceCapitalId))
+    assert(win("elwynn", "Horde") and C:Siege("EK") == 1453 and C:Ahead("EK") == "Horde")
+    assert(C:Holder("loch_modan") == "Alliance" and C:Holder("dun_morogh") == "Alliance" and C:Holder("elwynn") == "Horde" and C:Holder("arathi") == "Horde")
+    local _, held, orThere = C:AfterSiege("EK")
+    assert(held == "loch_modan" and orThere == "riverglades")
+    wall = wall + HOUR assert(open() == "loch_modan+riverglades" and C:Ahead("EK") == "Horde", "a city that holds gives the choice back")
+    -- The other way this time; its story holds both.
+    assert(win("loch_modan", "Horde") and open() == "dun_morogh" and win("dun_morogh", "Horde") and C:Siege("EK") == 1455)
+    local fall = C:Fall("EK", wall + 60) wall = wall + 60
+    assert(fall and open() == "arathi" and C:FallenCity("EK") == 1455 and C:Ahead("EK") == nil)
+    local told = {}
+    for i, won in ipairs(C:Victories()) do told[i] = won.frontId:sub(1, 2) .. won.faction:sub(1, 1) .. (won.fell == nil and "" or won.fell and "!" or "-") end
+    assert(table.concat(told, " ") == "duH! loH elH- reH riH arH", table.concat(told, " "))
+    -- Lost at the fork: back to Arathi, whichever it was.
+    for _, id in ipairs({ "loch_modan", "riverglades" }) do
+        assert(win("arathi", "Horde") and win(id, "Alliance") and open() == "arathi", id)
+    end
+    -- One step back from further: that road alone.
+    assert(win("arathi", "Horde") and win("riverglades", "Horde") and win("redridge", "Alliance") and open() == "riverglades" and F:IsFrontClosed("loch_modan"))
+    assert(win("riverglades", "Alliance") and open() == "arathi")
+    local front, other, city = C:Leads("arathi", "Horde")
+    assert(front == "loch_modan" and other == "riverglades" and city == nil and C:Leads("arathi", "Alliance") == "hillsbrad")
+    assert(select(3, C:Leads("elwynn", "Horde")) == 1453 and select(3, C:Leads("tirisfal", "Alliance")) == 1458 and C:Leads("tanaris", "Horde") == nil)
+    assert(C:Won("EK", C:Get("EK")) == "riverglades" and select(2, C:Won("EK", C:Get("EK"))) == "Alliance" and C:Won("EK", fall) == nil)
+    OverlordDB = saved
+end
+-- 13. The campaign window lays the roads out: what they share once, then a row for each.
+do
+    fresh(RELEASE)
+    wall = wall + HOUR + 1
+    assert(C:Win("arathi", "Horde", wall))
+    assert(loadfile("CampaignUI.lua"))()
+    local function row(c)
+        local tiles, state, wide, rows, fork = Overlord.CampaignUI:Road(c)
+        local out, right = {}, 0
+        for i, d in ipairs(tiles) do
+            out[i] = (d.row or "") .. (d.city or d.frontId) .. (d.open and "*" or d.next and "+" or "")
+            right = math.max(right, d.x + (d.city and 68 or 104))
+        end
+        assert(right == wide and state and (rows > 1) == (fork ~= nil), c .. ": the width of the roads")
+        return table.concat(out, " ")
+    end
+    assert(row("EK") == "1458 tirisfal hillsbrad arathi+ 1loch_modan* 1dun_morogh+ 11455 2riverglades* 2redridge+ 2elwynn 21453", row("EK"))
+    assert(row("K") == "1454 durotar barrens+ stonetalon* ashenvale+ darkshore 1457", row("K"))
+    local side, first, second = C:OpensAfter("arathi")
+    assert(side == "Alliance" and first == "loch_modan" and second == "riverglades")
+    side, first, second = C:OpensAfter("elwynn")
+    assert(side == "Horde" and first == "redridge" and second == nil and C:OpensAfter("loch_modan") == nil and C:OpensAfter("tanaris") == nil)
+    wall = wall + HOUR + 1
+    assert(C:Win("riverglades", "Horde", wall))
+    side, first, second = C:OpensAfter("arathi")
+    assert(side == "Alliance" and first == "riverglades" and second == nil, "the road not taken does not open Arathi")
+    side, first, second = C:OpensAfter("loch_modan")
+    assert(side == "Horde" and first == "arathi" and second == nil)
 end
 print("Forever campaign core: lines, golden tokens, random weeks, orders, gossips, register, save, news OK")

@@ -24,7 +24,7 @@ local function deliver()
                 if c ~= m.from and c.faction == m.from.faction and not c.old then
                     c.Gate:OnReceive(m.kind, m.text, m.from.name, "BETA")
                 end
-            elseif c.name == canonical(m.target) then
+            elseif c.name == canonical(m.target) and not c.mute then
                 for _, f in ipairs(c.frames) do
                     if f.events.CHAT_MSG_ADDON and f.handler then f.handler(f, "CHAT_MSG_ADDON", m.prefix, m.text, "WHISPER", m.from.name) end
                 end
@@ -263,6 +263,7 @@ assert(#bob.printed == 2 and #log == 0, "nobody sees him: " .. #bob.printed .. "
 -- two minutes ago may be asked again.
 reset()
 wes, bob, cat = newClient("Wes Watcher"), newClient("Bob Rider"), newClient("Cat Rider")
+wes.mute, cat.mute = true, true
 bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher"); now = now + 1
 bob.Gate:HearWitness(PLACE, "Gor Mash", "Cat Rider")
 line(PLACE, "Horde", "Gor Mash")
@@ -434,7 +435,7 @@ advance(8)
 assert(#log == 10, "told full: " .. #log)
 now = now + 20
 wes.CA:OnMessage("J:w:z.stromgarde:Gor Mash", "WHISPER", asker(1)); advance(2)
-assert(#log == 10, "the same player was told full twice")
+assert(whispers(wes, "^R:f$") == 10 and whispers(wes, "^R:n$") == 1, "the same player was told full twice, or left without an answer")
 
 -- 13. Two clicks: the newest one counts. Wes is asked for Gor, who does not answer; meanwhile the
 -- search for the keep's assailant keeps its place.
@@ -450,6 +451,7 @@ assert(log[#log].target == "Cat Rider", "an older request took the place of the 
 -- The same witness for two captures: one request serves both, and both are said.
 reset()
 bob, wes = newClient("Bob Rider"), newClient("Wes Watcher")
+wes.mute = true
 bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher"); bob.Gate:HearWitness(KEEP, "Ork Two", "Wes Watcher")
 line(PLACE, "Horde", "Gor Mash"); line(KEEP, "Horde", "Ork Two")
 click(bob, linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")); advance(2)
@@ -603,7 +605,7 @@ do
     kill(bob, "Cat Rider"); group(bob, wes)
     assert(bob.CA:FightState("arathi") == "grouped")
     bob.CA:JoinFight("arathi")
-    assert(#log == 0 and last(bob):find(bob.O.L.CALL_GROUPED, 1, true))
+    assert(#log == 0 and last(bob):find(bob.O.L.GATE_LATER, 1, true))
     bob.inInstance = true
     assert(bob.CA:FightState("arathi") == nil and not bob.CA:JoinFight("arathi"))
     bob.O.InstanceSuspended = true
@@ -741,6 +743,7 @@ end
 local function wanted()
     reset()
     wes, bob, cat = newClient("Wes Watcher"), newClient("Bob Rider"), newClient("Cat Rider")
+    wes.mute = true      -- (He never saw that enemy here: he would say that he cannot.)
     line(PLACE, "Horde", "Gor Mash")
     bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher")
     click(bob, linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")); advance(1)
@@ -1080,7 +1083,8 @@ assert(#ask.printed == lines and not ask.Gate.follow.names["mal liar"], "somebod
 -- His leader is elsewhere or offline: nothing leaves, his raid would not lead here.
 for _, near in ipairs({ "away", "offline" }) do
     battle(near)
-    assert(whispers(memb, "^F:") == 0 and whispers(memb, "^R:") == 0 and #lead.printed == 0, "a leader " .. near .. " was told")
+    assert(whispers(memb, "^F:") == 0 and whispers(memb, "^R:l") == 0 and #lead.printed == 0, "a leader " .. near .. " was told")
+    assert(whispers(memb, "^R:n$") == 1, "his leader is " .. near .. ", and the asker waits for nothing")
 end
 -- The option off, or no place left: his leader is not disturbed; a full raid is said.
 battle("seen"); raidOf(lead, memb)
@@ -1459,5 +1463,155 @@ gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); assert(#bob.printed == before, "said 
 group(wes, bob); advance(6); assert(said(bob, "refresh button"), "the names came, and nothing is said")
 wanted(); bob.Gate.follow = nil; group(cat, bob); gameEvent(bob, "GROUP_JOINED"); before = #bob.printed
 gameEvent(bob, "SHARD_TRANSFER_IMMINENT"); advance(6); assert(#bob.printed == before, "a group he chose is told what to click")
+
+-- 20. 3.0.1: every request gets an answer. One who cannot take us says so, and the next ally is asked at once.
+do
+    local function two()
+        reset()
+        wes, bob, cat = newClient("Wes Watcher"), newClient("Bob Rider"), newClient("Cat Rider")
+        line(PLACE, "Horde", "Gor Mash")
+        cat.Gate:Meet("Gor Mash")
+        bob.Gate:HearWitness(PLACE, "Gor Mash", "Cat Rider"); now = now + 1
+        bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher")
+        return linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")
+    end
+    local link20 = two()
+    click(bob, link20); advance(1)
+    assert(whispers(wes, "^R:n$") == 1 and whispers(bob, "^J:w:") == 2 and cat.invites[1] == "Bob Rider",
+        "no answer, or the next ally was not asked at once: " .. whispers(wes, "^R:n$") .. " " .. whispers(bob, "^J:w:") .. " " .. tostring(cat.invites[1]) .. " " .. last(bob))
+    assert(wes.CA.stats.gone == 1 and bob.CA.stats.no == 1 and bob.CA.stats.asked == 2, "not counted")
+    -- Nobody left: the reason and the wait, in one line.
+    reset()
+    wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+    line(PLACE, "Horde", "Gor Mash"); bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher")
+    click(bob, linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")); advance(1)
+    assert(last(bob):find(string.format(bob.O.L.GATE_CANNOT, "Wes Watcher"), 1, true) and last(bob):find(bob.O.L.GATE_STILL, 1, true) and bob.CA.wish,
+        "a refusal is not told, or ends the search: " .. last(bob))
+    -- Not online: the game's own word, heard from inside a chat filter. Nothing is sent there.
+    link20 = two(); wes.mute = true
+    click(bob, link20); advance(1)
+    local sentBefore = #log
+    bob.CA:NoteOffline("Wes Watcher"); bob.CA:NoteOffline("Wes Watcher")
+    assert(#log == sentBefore, "sent from inside the chat filter")
+    advance(1)
+    assert(whispers(bob, "^J:w:") == 2 and bob.CA.stats.offline == 1 and cat.invites[1] == "Bob Rider", "an ally who is offline holds the request")
+    -- A silent one holds it eight seconds while another is known, not twenty-five.
+    link20 = two(); wes.mute = true
+    click(bob, link20); advance(9)
+    assert(whispers(bob, "^J:w:") == 2, "twenty-five seconds lost on a silent ally")
+    -- He must click: said once, his line is not lost, and another is asked meanwhile.
+    link20 = two(); wes.Gate:Meet("Gor Mash"); wes.env.OverlordDB.config = { joinLayers = true, layerJoin = true }
+    wes.CA.HelpsLayers = function() return false end
+    click(bob, link20); advance(1)
+    assert(whispers(wes, "^R:w$") == 1 and said(bob, string.format(bob.O.L.GATE_WAITS_CLICK, "Wes Watcher")), "he does not know that a click is awaited")
+    advance(9)
+    assert(whispers(bob, "^J:w:") == 2 and cat.invites[1] == "Bob Rider", "waited for a click only")
+    -- At most ten refusals a minute, whoever asks.
+    reset()
+    wes = newClient("Wes Watcher")
+    for i = 1, 15 do
+        wes.CA:OnMessage("J:z:stromgarde", "WHISPER", "Abc" .. string.char(96 + i) .. " Asker")
+        advance(2)
+    end
+    assert(whispers(wes, "^R:n$") == 10, "refusals: " .. whispers(wes, "^R:n$"))
+    -- Ignored by us: no answer, nothing.
+    reset()
+    wes = newClient("Wes Watcher"); wes.env.C_FriendList = { IsIgnored = function() return true end }
+    wes.CA:OnMessage("J:z:stromgarde", "WHISPER", "Bob Rider"); advance(1)
+    assert(#log == 0, "an ignored player is answered")
+end
+
+-- 21. Clicked in a group: kept for a minute, sent by itself one second after the group is left.
+do
+    local function waiting()
+        reset()
+        wes, bob, cat = newClient("Wes Watcher"), newClient("Bob Rider"), newClient("Cat Rider")
+        line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(10)
+        group(cat, bob)
+        click(bob, linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j"))
+        assert(last(bob):find(bob.O.L.GATE_LATER, 1, true) and whispers(bob, "^J") == 0)
+    end
+    local function leave() bob.group = { size = 0, members = {}, units = {} } gameEvent(bob, "GROUP_LEFT") end
+    waiting(); leave(); advance(2)
+    assert(whispers(bob, "^J:w:") == 1, "the click made in the group is lost")
+    waiting(); advance(70); leave(); advance(2)
+    assert(whispers(bob, "^J") == 0, "a click of long ago leaves by itself")
+    waiting(); gameEvent(bob, "GROUP_JOINED"); leave(); advance(2)
+    assert(whispers(bob, "^J") == 0, "sent after another group was joined")
+end
+
+-- 21b. In the group of the ally asked: nothing is kept for later, and the move ends it all.
+do
+    reset()
+    wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+    line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash"); advance(10)
+    local again = linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")
+    click(bob, again); advance(1); group(wes, bob); gameEvent(bob, "GROUP_JOINED"); advance(2)
+    click(bob, again)
+    assert(not bob.CA.later and last(bob):find(bob.O.L.CALL_GROUPED, 1, true), "told to leave the group that takes him there: " .. last(bob))
+    gameEvent(bob, "SHARD_TRANSFER"); advance(30); gameEvent(bob, "GROUP_LEFT"); advance(3)
+    assert(bob.left == 1 and whispers(bob, "^J:w:") == 1, "asked again once there")
+end
+-- A refusal during the search: the search goes on to its end, and says so once.
+do
+    reset()
+    wes, bob, cat = newClient("Wes Watcher"), newClient("Bob Rider"), newClient("Cat Rider")
+    line(PLACE, "Horde", "Gor Mash"); bob.Gate:HearWitness(PLACE, "Gor Mash", "Wes Watcher")
+    click(bob, linkOf(bob.CA:PlaceLink(PLACE, "Gor Mash", true), "j")); advance(1)
+    local lines = #bob.printed
+    bob.Gate:HearWitness(PLACE, "Gor Mash", "Cat Rider"); advance(2)
+    assert(whispers(bob, "^J:w:") == 2 and #bob.printed == lines and bob.CA.wish, "the second refusal ended the search")
+    advance(160)
+    assert(#bob.printed == lines + 1 and not bob.CA.wish, "its end is said " .. (#bob.printed - lines) .. " times")
+    -- Answered no: the next click really asks again.
+    assert(not bob.CA.askedAt["wes watcher"], "a click that sends nothing says it did")
+end
+-- A full group: said once, then a plain refusal, never silence.
+do
+    reset()
+    wes, bob = newClient("Wes Watcher"), newClient("Bob Rider")
+    wes.group = { size = 5, raid = false, leader = true, leaderName = "Wes Watcher", members = {}, units = {} }
+    line(PLACE, "Horde", "Gor Mash"); wes.Gate:Meet("Gor Mash")
+    for _ = 1, 2 do wes.CA:OnMessage("J:w:z.stromgarde:Gor Mash", "WHISPER", "Bob Rider"); advance(12) end
+    assert(whispers(wes, "^R:f$") == 1 and whispers(wes, "^R:n$") == 1, "the second request to a full group is not answered")
+end
+
+-- 22. The players heard at each place: both sides, by name, nothing sent.
+do
+    reset()
+    bob = newClient("Bob Rider"); bob.here = "#1453"; bob.O.InActiveFront = false
+    bob.Gate:NoteKill("Gor Mash", "Horde", "stromgarde")
+    bob.Gate:NoteKill("Cat Rider", "Alliance", "stromgarde")
+    bob.Gate:NoteKill("Old Horn", "Horde", "stromgarde", true)
+    bob.Gate:Meet("Ork Two"); bob.Gate:Meet("Ork Two")
+    local foes, allies = bob.Gate:Sides("arathi")
+    assert(foes == 2 and allies == 1, foes .. " enemies, " .. allies .. " allies")
+    assert(#(bob.Gate.fighters.arathi) == 1, "an enemy could be asked for his layer")
+    local list = bob.Gate:Places()
+    assert(#list == 2 and list[1].key == "#1453" and list[1].here and list[1].foes == 1 and list[2].label == "Arathi Highlands", "our own place first")
+    local names, more = bob.Gate:HeardAt("arathi", 1)
+    assert(#names == 1 and names[1].name == "Old Horn" and names[1].fed and more == 1)
+    assert(bob.Gate:HeardAt("#1453", 9)[1].seen, "seen on our own screen, and not said")
+    line(PLACE, "Horde", "New Cap")
+    assert(bob.Gate:Sides("arathi") == 3, "a capturer is not among the enemies of his front")
+    line(KEEP, "Horde", "Keep Cap")
+    assert(bob.Gate:Sides("arathi") == 3, "a keep's capturer put on a place we do not know")
+    assert(#log == 0, "the list sends something")
+    bob.Gate:HearWitness(KEEP, "Other Raider", "Cat Rider")
+    assert(bob.Gate:SeenBy(KEEP, "Keep Cap") == "Cat Rider", "a keep: any raider seen will do")
+    bob.Gate:Meet("Gor Mash")
+    for _, w in ipairs((bob.Gate:HeardAt("arathi", 9))) do assert(not w.seen, "seen elsewhere, said of this place") end
+    now = now + bob.Gate.READY_SEC + 1
+    assert(select(2, bob.Gate:Sides("arathi")) == 0 and bob.CA:FightState("arathi") == "none", "an ally counted beside a grey button")
+    now = now - bob.Gate.READY_SEC - 1
+    bob.Gate:HearWitness(PLACE, "New Cap", "Cat Rider")
+    assert(bob.Gate:SeenBy(PLACE, "New Cap") == "Cat Rider" and not bob.Gate:SeenBy(PLACE, "Gor Mash"))
+    for i = 1, 60 do bob.Gate:NoteKill("Foe" .. string.char(97 + i % 26) .. string.char(97 + math.floor(i / 26)) .. " Horde", "Horde", "stromgarde") end
+    assert(#bob.Gate.foes.arathi == bob.Gate.FOES_MAX, "the list of a place has no end")
+    advance(bob.Gate.FOE_SEC + 40)
+    assert(not next(bob.Gate.foes) and #bob.Gate:Places() == 0, "kept for ever")
+    bob.Gate:NoteKill("Gor Mash", "Horde", "stromgarde"); bob.Gate:OnInstanceSuspend()
+    assert(not next(bob.Gate.foes), "kept in an instance")
+end
 
 print("OK: Join towards the layer of a capture, ally or enemy")

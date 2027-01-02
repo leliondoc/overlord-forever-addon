@@ -5,7 +5,7 @@ Overlord.Fronts = Overlord.Fronts or {}
 
 local L = Overlord.L
 
--- The moving front (Campaign.lua): one front open on each continent, the same for everybody, the
+-- The moving front (Campaign.lua): one front open on each continent (two at a fork), the same for everybody, the
 -- others closed. No option: false (every front open, no date refused) is for the tests only.
 Overlord.Fronts.CAMPAIGN = true
 
@@ -907,75 +907,76 @@ Overlord.Fronts.Registry = {
         mapIDs = { [65] = true, [1442] = true },
         mapNameNeedles = { "stonetalon", "serres-rocheuses", "sierra espol", "steinkrall",
             "Когтистые горы", "torres de pedra", "石爪山" },
-        allianceCapitalId = "stm_talondeep",
-        hordeCapitalId = "stm_aparaje",
+        allianceCapitalId = "stm_peak",
+        hordeCapitalId = "stm_sun_rock",
+        -- Redrawn after Kaelith's report (2027-01-02): this front's saved points are dropped once.
+        layoutRev = 2,
         panelHeads = {
             Alliance = "NIGHTELF_MALE", Horde = "TAUREN_MALE",
             faceInward = true, hordeMirror = false,
         },
         -- The middle front of Kalimdor, placed on the client's own terrain (map 1442, 4,883 x
-        -- 3,256 yards). Each side holds the ground where its road comes in: the Alliance the
-        -- mouth of the Talondeep Path (from Ashenvale), the Horde Camp Aparaje on the Barrens
-        -- road. Both are the same run from the crossroads of Webwinder Path, in the middle.
-        -- West: Blackwolf River, Mirkfallon Lake, the Charred Vale, the crossroads below Sun
-        -- Rock Retreat (its keep is 222 yards away), Webwinder Path. East: the ground before
-        -- Windshear Mine, the south of Windshear Crag, Greatwood Vale. Valley floors and roads
-        -- only: nothing in Boulderslide Ravine, Sishir Canyon, the mine or Cragpool Lake.
+        -- 3,256 yards). Each side's capital is its own settlement: Stonetalon Peak, Sun Rock
+        -- Retreat (its guild keep went to Camp Aparaje, GuildKeepSites). Two ways of four points.
+        -- West, the road of the peak: north of Mirkfallon Lake, the lake, the pass and the floor
+        -- of the Charred Vale. East, the road from Ashenvale: the mouth of the Talondeep Path,
+        -- Blackwolf River, Windshear Crag, the crossroads below Sun Rock Retreat. No leg goes
+        -- through a capital to reach the point after it, as Windshear Crag to Greatwood Vale did.
         zones = {
-            Zone("stm_talondeep", { center = {74.2, 45.8}, radius = 3, status = "captured", isCapital = true }),
+            Zone("stm_peak", { center = {37.0, 10.0}, radius = 3, status = "captured", isCapital = true }),
+            Zone("stm_lake_north", { center = {47.0, 34.0}, radius = 2.5, prereqZones = {"stm_peak"} }),
+            Zone("stm_mirkfallon", { center = {48.8, 45.9}, radius = 3, prereqZones = {"stm_lake_north"} }),
+            Zone("stm_vale_pass", { center = {36.5, 50.0}, radius = 2.2, prereqZones = {"stm_mirkfallon"} }),
+            Zone("stm_charred", { center = {35.0, 64.9}, radius = 3, prereqZones = {"stm_vale_pass"} }),
+            Zone("stm_talondeep", { center = {74.2, 45.8}, radius = 3, prereqZones = {"stm_peak"} }),
             Zone("stm_blackwolf", { center = {61.3, 52.2}, radius = 3, prereqZones = {"stm_talondeep"} }),
-            Zone("stm_mirkfallon", { center = {48.8, 45.9}, radius = 3, prereqZones = {"stm_blackwolf"} }),
-            Zone("stm_charred", { center = {35.0, 64.9}, radius = 3, prereqZones = {"stm_mirkfallon"} }),
-            Zone("stm_sun_rock_road", { center = {53.25, 61.5}, radius = 2.5, prereqZones = {"stm_charred"} }),
-            Zone("stm_webwinder", { center = {59.7, 71.9}, radius = 3, prereqZones = {"stm_sun_rock_road"} }),
-            Zone("stm_mine", { center = {75.6, 55.0}, radius = 3, prereqZones = {"stm_talondeep"} }),
-            Zone("stm_crag", { center = {61.8, 62.5}, radius = 3, prereqZones = {"stm_mine"} }),
-            Zone("stm_greatwood", { center = {82.3, 86.6}, radius = 3, prereqZones = {"stm_crag"} }),
-            Zone("stm_aparaje", { center = {76.75, 91.25}, radius = 3,
-                prereqZones = {"stm_webwinder", "stm_greatwood"}, isCapital = true }),
+            Zone("stm_crag", { center = {61.8, 62.5}, radius = 3, prereqZones = {"stm_blackwolf"} }),
+            Zone("stm_sun_rock_road", { center = {53.25, 61.5}, radius = 2.5, prereqZones = {"stm_crag"} }),
+            Zone("stm_sun_rock", { center = {47.0, 60.0}, radius = 2.5,
+                prereqZones = {"stm_charred", "stm_sun_rock_road"}, isCapital = true }),
         },
         prereqs = {
             Alliance = {
-                stm_talondeep = {},
+                stm_peak = {},
+                stm_lake_north = {"stm_peak"},
+                stm_mirkfallon = {"stm_lake_north"},
+                stm_vale_pass = {"stm_mirkfallon"},
+                stm_charred = {"stm_vale_pass"},
+                stm_talondeep = {"stm_peak"},
                 stm_blackwolf = {"stm_talondeep"},
-                stm_mirkfallon = {"stm_blackwolf"},
-                stm_charred = {"stm_mirkfallon"},
-                stm_sun_rock_road = {"stm_charred"},
-                stm_webwinder = {"stm_sun_rock_road"},
-                stm_mine = {"stm_talondeep"},
-                stm_crag = {"stm_mine"},
-                stm_greatwood = {"stm_crag"},
-                stm_aparaje = {"stm_webwinder", "stm_greatwood"},
+                stm_crag = {"stm_blackwolf"},
+                stm_sun_rock_road = {"stm_crag"},
+                stm_sun_rock = {"stm_charred", "stm_sun_rock_road"},
             },
             Horde = {
-                stm_aparaje = {},
-                stm_webwinder = {"stm_aparaje"},
-                stm_sun_rock_road = {"stm_webwinder"},
-                stm_charred = {"stm_sun_rock_road"},
-                stm_mirkfallon = {"stm_charred"},
-                stm_blackwolf = {"stm_mirkfallon"},
-                stm_greatwood = {"stm_aparaje"},
-                stm_crag = {"stm_greatwood"},
-                stm_mine = {"stm_crag"},
-                stm_talondeep = {"stm_blackwolf", "stm_mine"},
+                stm_sun_rock = {},
+                stm_charred = {"stm_sun_rock"},
+                stm_vale_pass = {"stm_charred"},
+                stm_mirkfallon = {"stm_vale_pass"},
+                stm_lake_north = {"stm_mirkfallon"},
+                stm_sun_rock_road = {"stm_sun_rock"},
+                stm_crag = {"stm_sun_rock_road"},
+                stm_blackwolf = {"stm_crag"},
+                stm_talondeep = {"stm_blackwolf"},
+                stm_peak = {"stm_lake_north", "stm_talondeep"},
             },
         },
         displayOrder = {
             Alliance = {
-                "stm_talondeep",
-                "stm_blackwolf", "stm_mine",
-                "stm_mirkfallon", "stm_crag",
-                "stm_charred", "stm_greatwood",
-                "stm_sun_rock_road", "stm_webwinder",
-                "stm_aparaje",
+                "stm_peak",
+                "stm_lake_north", "stm_talondeep",
+                "stm_mirkfallon", "stm_blackwolf",
+                "stm_vale_pass", "stm_crag",
+                "stm_charred", "stm_sun_rock_road",
+                "stm_sun_rock",
             },
             Horde = {
-                "stm_aparaje",
-                "stm_webwinder", "stm_greatwood",
-                "stm_sun_rock_road", "stm_crag",
-                "stm_charred", "stm_mine",
+                "stm_sun_rock",
+                "stm_charred", "stm_sun_rock_road",
+                "stm_vale_pass", "stm_crag",
                 "stm_mirkfallon", "stm_blackwolf",
-                "stm_talondeep",
+                "stm_lake_north", "stm_talondeep",
+                "stm_peak",
             },
         },
     },
@@ -1481,18 +1482,29 @@ do
         for _, c in ipairs(C.CONTINENTS) do
             local state = C:State(c)
             if not state then return nil end
-            if state.front == frontId then return state.openedAt end
+            if C.IsOpen(state, frontId) then return state.openedAt end
         end
         return false
     end
 
     -- The front open on a continent ("EK", "K"; by default the player's, else the Eastern Kingdoms);
-    -- nil during the siege of a city, or while not known.
+    -- nil during the siege of a city, or while not known. Two are open at a fork: the one we stood on last.
     function Overlord.Fronts:GetOpenFrontId(continent)
         local C = Overlord.Campaign
         if not self.CAMPAIGN or not C then return nil end
         local state = C:State(continent or Overlord.GetPlayerContinent and Overlord:GetPlayerContinent() or "EK")
-        return state and state.front or nil
+        if not state then return nil end
+        return state.other and state.other == self.activeFrontId and state.other or state.front
+    end
+
+    -- "Loch Modan", or "Loch Modan or Riverglades".
+    function Overlord.Fronts:EitherName(frontId, other)
+        local function Name(id)
+            local front = self.Registry[id]
+            return self:GetFeaturedFrontDisplayName(id) or front and front.mapName or id
+        end
+        if not other then return Name(frontId) end
+        return string.format(L and L.CAMPAIGN_EITHER or "%s / %s", Name(frontId), Name(other))
     end
 
     -- Closed, or not known to be open. For what starts here only: never to refuse what is heard.
@@ -1500,7 +1512,7 @@ do
         return self.CAMPAIGN == true and frontId ~= nil and not OpenedAt(frontId)
     end
 
-    -- Behind a front's name in a menu: "(held: Horde)", "(closed)" on no line this week, or nothing.
+    -- Behind a front's name in a menu: "(held: Horde)", "(closed)" on no road, or nothing.
     function Overlord.Fronts:GetClosedTag(frontId)
         if not self.CAMPAIGN or not L or not frontId or OpenedAt(frontId) ~= false then return "" end
         local holder = Overlord.Campaign:Holder(frontId)

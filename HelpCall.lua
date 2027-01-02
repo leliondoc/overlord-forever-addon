@@ -34,11 +34,7 @@ end
 
 local function Dead() return Overlord:IsPlayerDeadOrGhost() and true or false end
 
-local function Ignored(name)
-    if not (C_FriendList and C_FriendList.IsIgnored) then return false end
-    local ok, yes = pcall(C_FriendList.IsIgnored, name)
-    return ok and yes == true
-end
+local function Ignored(name) return Overlord.CallAnswer.Ignored(name) end
 
 local function MapName(map)
     local ok, info = pcall(C_Map.GetMapInfo, map)

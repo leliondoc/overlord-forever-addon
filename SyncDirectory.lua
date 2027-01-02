@@ -2065,6 +2065,8 @@ function dir:SightMayWhisper(hands)
     local chain = self.chain
     return chain.tokens >= self.SIGHT_RESERVE + (hands or 1) and now() >= (chain.arenaHold or 0)
 end
+-- One whisper of the count of a front (FrontPush.lua), under the same reserve.
+function dir:TakeSightToken() return self:SightMayWhisper(1) and takeTokens(1, 1) == 1 end
 
 -- (Sync SendAddonChecked: a whisper refused.) Everything waits for the bucket to refill, unless the
 -- refused whisper was the arena's: then the arena alone stops (its spare, ARENA_REFUSAL_HOLD) and

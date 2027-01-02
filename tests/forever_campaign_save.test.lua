@@ -114,7 +114,8 @@ do
         ["a date of next week"] = function(r) r.ts = START + WEEK + HOUR end,
         ["more contested steps than steps"] = function(r) r.k = 2 end,
         ["no step"] = function(r) r.n = 0 end,
-        ["a front of another line"] = function(r) r.o = 5 * 2 end, -- riverglades
+        ["a front too far for so few steps"] = function(r) r.o = 5 * 2 end, -- riverglades
+        ["a front of the other continent"] = function(r) r.o = 12 * 2 end, -- stonetalon
         ["an unknown front"] = function(r) r.o = 50 end,
         ["text"] = function(r) r.ts = "soon" end,
         ["a fraction"] = function(r) r.ts = r.ts + 0.5 end,
@@ -223,7 +224,7 @@ do
     assert(C:Get("EK") == mine and C:State("EK").front == "loch_modan", "the week's line was lost by a reset")
     -- The next week: an empty line everywhere.
     START, wall = START + WEEK, START + WEEK + 30
-    assert(C:Get("EK") == nil and C:State("EK").front == "riverglades") -- (the Stormwind road)
+    assert(C:Get("EK") == nil and C:State("EK").front == "arathi")
     Overlord:ResetAll()
     assert(keys() == "", "last week's lines stayed: " .. keys())
     -- (Its result stays for one week, also after a second reset; then nothing.)

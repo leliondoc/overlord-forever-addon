@@ -1519,185 +1519,77 @@ do
     IsInInstance = function() return false end
     units.target = nil
 
-    -- The chat, where a chat window cannot rewrite a line (no such window in this fixture yet):
-    -- the badge in front of the text, the author's name and everything else untouched.
+    -- The chat: the game's own sender name filter puts the badge inside the bracket.
     OverlordDB.config = OverlordDB.config or {}
-    RP.chatRanks = nil
-    local kept, text, author, extra = RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "hello there", "Troma Orcbane", "third")
-    assert(kept == false and author == "Troma Orcbane" and extra == "third", "the filter changed more than the text")
-    assert(text == "|T" .. R:GetRankIcon(R.AUTHOR_RANK) .. ":14:14:0:0|t hello there", "the author's line in chat: " .. tostring(text))
-    assert(select("#", RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "hi", "Plain Nobody")) == 1,
-        "a player without a rank got a badge in chat")
-    -- Looked up once per author for a while, whatever he says.
+    local filters = {}
+    local savedUtil, savedAdd = ChatFrameUtil, ChatFrame_AddMessageEventFilter
+    ChatFrame_AddMessageEventFilter = function() error("a message filter for the badge") end
+    ChatFrameUtil = {
+        AddMessageEventFilter = ChatFrame_AddMessageEventFilter,
+        AddSenderNameFilter = function(fn) filters[#filters + 1] = fn end,
+        RemoveSenderNameFilter = function(fn)
+            for i = #filters, 1, -1 do if filters[i] == fn then table.remove(filters, i) end end
+        end,
+    }
+    RP.chatFilter, RP.chatRanks = nil, nil
+    assert(RP:InstallChatBadges() == true and #filters == 1, "the name filter was not installed")
+    RP:InstallChatBadges()
+    assert(#filters == 1, "the name filter was installed twice")
+    -- (As the client: filters on the shown name, then the bracket.)
+    local function line(event, author, said, name)
+        name = name or ("|cffc79c6e" .. author .. "|r")
+        for _, fn in ipairs(filters) do
+            local new = fn(event, name, said, author, "", "1. General")
+            if new ~= nil then name = new end
+        end
+        return "|Hplayer:" .. author .. ":41|h[" .. name .. "]|h: " .. said
+    end
+    local mark = "|T" .. R:GetRankIcon(R.AUTHOR_RANK) .. ":14:14:0:0|t"
+    local bare = "|Hplayer:Troma Orcbane:41|h[|cffc79c6eTroma Orcbane|r]|h: hi"
+    local want = "|Hplayer:Troma Orcbane:41|h[" .. mark .. "|cffc79c6eTroma Orcbane|r]|h: hi"
+    for _, event in ipairs(RP.CHAT_EVENTS) do
+        assert(line(event, "Troma Orcbane", "hi") == want, event .. ": " .. line(event, "Troma Orcbane", "hi"))
+    end
+    assert(not line("CHAT_MSG_SAY", "Plain Nobody", "hi"):find("|T", 1, true), "a player without a rank was marked")
+    -- One look-up for 20 lines; none at all for a whisper or an emote.
     local looked, getRank = 0, RP.GetBadgeRank
     RP.GetBadgeRank = function(...) looked = looked + 1 return getRank(...) end
     RP.chatRanks = nil
-    for _ = 1, 20 do RP.ChatBadgeFilter(nil, "CHAT_MSG_CHANNEL", "spam", "Troma Orcbane") end
-    assert(looked == 1, "the rank of a chat author was looked up " .. looked .. " times for 20 lines")
+    for _, event in ipairs({ "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM", "CHAT_MSG_BN_WHISPER", "CHAT_MSG_EMOTE" }) do
+        assert(line(event, "Troma Orcbane", "hi") == bare, event .. " got a badge")
+    end
+    assert(looked == 0, "a whisper's author was looked up")
+    for _ = 1, 20 do line("CHAT_MSG_CHANNEL", "Troma Orcbane", "spam") end
+    assert(looked == 1, "looked up " .. looked .. " times for 20 lines")
     RP.GetBadgeRank = getRank
-    -- Off, in an instance, or a value the game protects: untouched.
     OverlordDB.config.chatBadges = false
-    assert(select("#", RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "hi", "Troma Orcbane")) == 1, "a badge with the option off")
+    assert(line("CHAT_MSG_SAY", "Troma Orcbane", "hi") == bare, "a badge with the option off")
     OverlordDB.config.chatBadges = nil
     IsInInstance = function() return true end
-    assert(select("#", RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "hi", "Troma Orcbane")) == 1, "a chat badge in an instance")
+    assert(line("CHAT_MSG_SAY", "Troma Orcbane", "hi") == bare, "a chat badge in an instance")
     IsInInstance = function() return false end
     local savedAccess = canaccessvalue
-    canaccessvalue = function(value) return value ~= "secret" end
-    assert(select("#", RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "secret", "Troma Orcbane")) == 1
-        and select("#", RP.ChatBadgeFilter(nil, "CHAT_MSG_SAY", "hi", "secret")) == 1, "a protected value was read or rewritten")
+    canaccessvalue = function(v) return v ~= "secret" end
+    assert(RP.ChatNameFilter("CHAT_MSG_SAY", "secret", "hi", "Troma Orcbane") == nil
+        and RP.ChatNameFilter("CHAT_MSG_SAY", "Name", "hi", "secret") == nil, "a protected value was used")
     canaccessvalue = savedAccess
-    -- Where a chat window can rewrite a line it holds (the game's client): the filter changes
-    -- nothing, and on the next frame the badge is inside the bracket, left of the name.
+    -- Out on the way in, even when the suspension breaks further down; back on the way out.
     do
-        local savedFrames, savedTimer = CHAT_FRAMES, C_Timer
-        local later, waits = {}, {}
-        C_Timer = { After = function(wait, fn) later[#later + 1] = fn; waits[#waits + 1] = wait end }
-        RP.chatMarkAt, RP.chatMarkOk = nil, nil
-        local function window()
-            local frame = { lines = {} }
-            -- (As the client does: predicate and rewrite get the line's text, colours and extras.)
-            function frame:TransformMessages(predicate, rewrite)
-                for i, line in ipairs(self.lines) do
-                    if predicate(unpack(line, 1, 10)) then self.lines[i] = { rewrite(unpack(line, 1, 10)) } end
-                end
-            end
-            return frame
-        end
-        ChatFrameOne, ChatFrameTwo = window(), window()
-        CHAT_FRAMES = { "ChatFrameOne", "ChatFrameTwo" }
-        local function show(frame, lineID, name, said)
-            local args = { said, name, "", "1. General", "", "", 1, 1, "General", 0, lineID }
-            local text = "|Hchannel:channel:1|h[1. General]|h |Hplayer:" .. name .. ":" .. lineID .. ":CHANNEL:1|h[|cffc79c6e"
-                .. name .. "|r]|h: " .. said
-            frame.lines[#frame.lines + 1] = { text, 1, 1, 1, 7, "a", "t", "CHAT_MSG_CHANNEL", args, function() end }
-            return RP.ChatBadgeFilter(frame, "CHAT_MSG_CHANNEL", unpack(args, 1, 11))
-        end
-        RP.chatRanks = nil
-        local mark = "|T" .. R:GetRankIcon(R.AUTHOR_RANK) .. ":14:14:0:0|t"
-        assert(select("#", show(ChatFrameOne, 41, "Troma Orcbane", "is wetlands ?")) == 1, "the filter rewrote a line the window can mark")
-        show(ChatFrameTwo, 41, "Troma Orcbane", "is wetlands ?")
-        show(ChatFrameOne, 42, "Plain Nobody", "hello |Hplayer:x|h[x]|h")
-        show(ChatFrameOne, 43, "Troma Orcbane", "again")
-        assert(#later == 1, "one pass for the lines of a frame, armed " .. #later .. " times")
-        assert(not ChatFrameOne.lines[1][1]:find(mark, 1, true), "fixture: marked before the next frame")
-        later[1]()
-        -- 2.5.2: one window per frame; the other one on the next frame.
-        assert(#later == 2 and waits[2] == 0, "the second window was not left to the next frame")
-        later[2]()
-        assert(#later == 2 and not RP.chatMarkArmed and RP.chatPending == nil, "a pass went on after the last window")
-        local want = "|Hchannel:channel:1|h[1. General]|h |Hplayer:Troma Orcbane:41:CHANNEL:1|h[" .. mark
-            .. "|cffc79c6eTroma Orcbane|r]|h: is wetlands ?"
-        assert(ChatFrameOne.lines[1][1] == want, "the author's line: " .. ChatFrameOne.lines[1][1])
-        assert(ChatFrameTwo.lines[1][1] == want, "the same line in a second window was not marked")
-        assert(ChatFrameOne.lines[3][1]:find("|h[" .. mark .. "|cffc79c6eTroma Orcbane", 1, true), "his second line was not marked")
-        assert(not ChatFrameOne.lines[2][1]:find("|T", 1, true), "a player without a rank was marked")
-        -- (Everything the window kept with the line is still there.)
-        assert(ChatFrameOne.lines[1][8] == "CHAT_MSG_CHANNEL" and ChatFrameOne.lines[1][9][11] == 41
-            and type(ChatFrameOne.lines[1][10]) == "function" and ChatFrameOne.lines[1][5] == 7, "the line lost what the window kept with it")
-        -- A second pass marks nothing twice; a line without an id keeps the badge before its text.
-        RP.chatPending, RP.chatPendingCount = { [41] = mark }, 1
-        RP.chatPendingFrames = { [ChatFrameOne] = true, [ChatFrameTwo] = true }
-        RP:MarkChatLines()
-        assert(#later == 3 and waits[3] == 0, "the second window of a direct pass was not left to the next frame")
-        later[3]()
-        assert(ChatFrameOne.lines[1][1] == want, "a line was marked twice")
-        local _, text = RP.ChatBadgeFilter(ChatFrameOne, "CHAT_MSG_SAY", "hi", "Troma Orcbane", "", "", "", "", 0, 0, "", 0, 0)
-        assert(text == mark .. " hi", "a line without an id: " .. tostring(text))
-        -- The first pass on the next frame; another one right after it waits (passes are spaced),
-        -- and the combat log's window is never read.
-        assert(waits[1] == 0, "the first pass was not for the next frame: " .. tostring(waits[1]))
-        local combat = window()
-        local read = 0
-        function combat:TransformMessages() read = read + 1 end
-        ChatFrame2 = combat
-        CHAT_FRAMES = { "ChatFrameOne", "ChatFrame2", "ChatFrameTwo" }
-        -- (2.5.1: only the windows that showed such a line are read.)
-        local twoRead, twoTransform = 0, ChatFrameTwo.TransformMessages
-        ChatFrameTwo.TransformMessages = function(...) twoRead = twoRead + 1 return twoTransform(...) end
-        show(ChatFrameOne, 44, "Troma Orcbane", "soon after")
-        assert(select(2, RP.ChatBadgeFilter(combat, "CHAT_MSG_SAY", "hi", "Troma Orcbane", "", "", "", "", 0, 0, "", 0, 47)) == mark .. " hi",
-            "a line of the combat log's window was to be marked in place")
-        assert(#later == 4 and waits[4] > 0 and waits[4] <= RP.CHAT_MARK_GAP, "a second pass right after the first: " .. tostring(waits[4]))
-        later[4]()
-        assert(read == 0, "the combat log's window was read")
-        assert(twoRead == 0, "a window that showed no such line was read")
-        ChatFrameTwo.TransformMessages = twoTransform
-        assert(ChatFrameOne.lines[#ChatFrameOne.lines][1]:find("|h[" .. mark, 1, true), "the line of the spaced pass was not marked")
-        ChatFrame2 = nil
-        -- 2.5.1: chat windows holding thousands of lines (another addon's history): a pass would
-        -- read them all, so the badge stays in front of the text and no pass is armed.
-        ChatFrameOne.GetNumMessages = function() return RP.CHAT_MARK_LINES + 1 end
-        RP.chatMarkOk = nil
-        local armed = #later
-        local _, heavy = show(ChatFrameOne, 45, "Troma Orcbane", "long history")
-        assert(heavy == mark .. " long history" and #later == armed, "a long chat history was to be read: " .. tostring(heavy))
-        ChatFrameOne.GetNumMessages = function() return 128 end
-        RP.chatMarkOk = nil
-        assert(select("#", show(ChatFrameOne, 46, "Troma Orcbane", "short history")) == 1, "the game's own history is not marked in place")
-        CHAT_FRAMES, C_Timer, ChatFrameOne, ChatFrameTwo = savedFrames, savedTimer, nil, nil
-        RP.chatPending, RP.chatPendingCount, RP.chatMarkArmed, RP.chatMarkOk, RP.chatPendingFrames = nil, nil, nil, nil, nil
-    end
-    -- Whispers are never filtered, and the filters go through the game's own registry.
-    for _, event in ipairs(RP.CHAT_EVENTS) do
-        assert(not event:find("WHISPER", 1, true) and not event:find("BN_", 1, true), "a whisper event is filtered: " .. event)
-    end
-    local added = {}
-    local savedUtil, savedAdd = ChatFrameUtil, ChatFrame_AddMessageEventFilter
-    ChatFrameUtil = nil
-    ChatFrame_AddMessageEventFilter = function(event, fn) added[#added + 1] = { event, fn } end
-    RP.chatFilter = nil
-    assert(RP:InstallChatBadges() == true and #added == #RP.CHAT_EVENTS and added[1][2] == RP.ChatBadgeFilter,
-        "the chat filters were not installed")
-    RP:InstallChatBadges()
-    assert(#added == #RP.CHAT_EVENTS, "the chat filters were installed twice")
-    -- 2.5.4: none of them stays installed in an instance (a filter the game calls taints its
-    -- handling of the line: the battleground errors of 2026-11-16), no line is rewritten there,
-    -- and they come back on the way out.
-    do
-        local removed = {}
-        local savedRemove, savedSuspended, savedTimer = ChatFrame_RemoveMessageEventFilter, Overlord.InstanceSuspended, C_Timer
-        ChatFrame_RemoveMessageEventFilter = function(event, fn) removed[#removed + 1] = { event, fn } end
-        local later = 0
-        C_Timer = { After = function() later = later + 1 end }
+        local savedEnd, savedPlates, savedSuspended = RP.EndInspect, RP.RefreshPlates, Overlord.InstanceSuspended
         Overlord.InstanceSuspended = true
-        local transformed = 0
-        local window = { TransformMessages = function() transformed = transformed + 1 end }
-        RP.chatPending, RP.chatPendingCount, RP.chatPendingFrames, RP.chatMarkArmed = { [7] = "x" }, 1, { [window] = true }, true
-        RP:MarkChatLines()
-        assert(transformed == 0 and RP.chatPending == nil and RP.chatMarkArmed == nil, "a chat line was rewritten inside an instance")
-        RP.chatPending, RP.chatPendingCount, RP.chatPendingFrames = { [7] = "x" }, 1, { [window] = true }
-        -- (Removed first: an error further down the suspension must not keep them installed.)
-        local savedEnd = RP.EndInspect
         RP.EndInspect = function() error("inspect broken") end
-        assert(not pcall(RP.OnInstanceSuspend, RP) and #removed == #RP.CHAT_EVENTS and RP.chatFilter == nil,
-            "an error in the suspension kept the chat filters installed")
+        assert(not pcall(RP.OnInstanceSuspend, RP) and #filters == 0 and RP.chatFilter == nil, "the filter stayed in an instance")
         RP.EndInspect = savedEnd
-        removed = {}
-        RP.chatFilter = true
-        RP:OnInstanceSuspend()
-        assert(#removed == #RP.CHAT_EVENTS and removed[1][2] == RP.ChatBadgeFilter and RP.chatFilter == nil
-            and RP.chatPending == nil, "the chat filters stayed installed in an instance: " .. #removed)
-        assert(RP:InstallChatBadges() == false and #added == #RP.CHAT_EVENTS and later == 0,
-            "the chat filters were installed inside an instance")
-        local read = 0
-        local savedBadge = RP.ChatBadge
-        RP.ChatBadge = function() read = read + 1 end
-        assert(RP.ChatBadgeFilter(window, "CHAT_MSG_SAY", "hello", "Some Author") == false and read == 0,
-            "the badge filter read a line inside an instance")
-        RP.ChatBadge = savedBadge
+        assert(RP:InstallChatBadges() == false and #filters == 0, "installed inside an instance")
+        assert(RP.ChatNameFilter("CHAT_MSG_SAY", "Name", "hi", "Troma Orcbane") == nil, "the filter answered inside an instance")
         Overlord.InstanceSuspended = false
-        -- (Installed first: an error further down the way out must not leave them out.)
-        local savedPlates = RP.RefreshPlates
         RP.RefreshPlates = function() error("plates broken") end
-        assert(not pcall(RP.OnInstanceResume, RP) and #added == 2 * #RP.CHAT_EVENTS and RP.chatFilter == true,
-            "an error on the way out kept the chat filters from coming back")
-        RP.RefreshPlates = savedPlates
-        RP:OnInstanceResume()
-        assert(#added == 2 * #RP.CHAT_EVENTS and RP.chatFilter == true, "the chat filters did not come back on the way out")
-        -- (Restored as the test above left them: installed once.)
-        ChatFrame_RemoveMessageEventFilter, Overlord.InstanceSuspended, C_Timer = savedRemove, savedSuspended, savedTimer
+        assert(not pcall(RP.OnInstanceResume, RP) and #filters == 1 and RP.chatFilter == true, "the filter did not come back")
+        RP.RefreshPlates, Overlord.InstanceSuspended = savedPlates, savedSuspended
     end
+    -- A client without the name filter: nothing, no error, no other route.
+    RP.chatFilter, ChatFrameUtil = nil, {}
+    assert(RP:InstallChatBadges() == false and RP.chatFilter == nil, "installed by another route")
     ChatFrameUtil, ChatFrame_AddMessageEventFilter = savedUtil, savedAdd
     GetCurrentRegionName, CreateFrame, _G.TargetFrame, UnitExists = savedRegion, savedCreate, savedTarget, savedExists
 end

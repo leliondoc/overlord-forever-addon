@@ -353,7 +353,19 @@ local function BuildZoneLinePaintKey(z, frontOnTruce, loginPending, pf, ef, atta
 end
 
 -- Peinture d'une ligne de zone (partagee RefreshZoneList / survol).
+local PaintZoneLineOwner
 local function PaintZoneLineVisual(line, z, frontOnTruce, loginPending, pf, ef, isEnemy, attackable)
+    PaintZoneLineOwner(line, z, frontOnTruce, loginPending, pf, ef, isEnemy, attackable)
+    -- The lead in kills that will take this point (FrontPush.lua), in the place of its owner's name.
+    local text, ours = nil, nil
+    if Overlord.FrontPush then text, ours = Overlord.FrontPush:Shown(z) end
+    line._pushText, line._pushOurs = text, ours
+    if not text or loginPending or frontOnTruce or z.status == "in_progress" then return end
+    local color = ours and C.gold or C.enemy
+    line.progress:SetText(text)
+    line.progress:SetTextColor(color[1], color[2], color[3])
+end
+function PaintZoneLineOwner(line, z, frontOnTruce, loginPending, pf, ef, isEnemy, attackable)
     if loginPending then
         line.icon:SetDesaturated(true)
         line.icon:SetAlpha(0.65)
@@ -1207,6 +1219,33 @@ function Overlord.UI:CreateMainFrame()
             local node = shardMod.peerTail
             local previewMax = tonumber(Overlord.UI.SHARD_TOOLTIP_PLAYER_MAX) or 12
             local scanMax = tonumber(Overlord.UI.SHARD_TOOLTIP_SCAN_MAX) or 48
+            -- Our group first: proven mates with the others, the rest apart, with their code.
+            local listed, apart = {}, {}
+            -- (A mate known to be on another map is on no layer of ours to tell.)
+            local function elsewhere(unit)
+                local mapOf = C_Map and C_Map.GetBestMapForUnit
+                if not mapOf or not unit then return false end
+                local ok, mine = pcall(mapOf, "player")
+                local okHis, his = pcall(mapOf, unit)
+                if not ok or not okHis or (issecretvalue and (issecretvalue(mine) or issecretvalue(his)))
+                    or not mine or not his or mine == his then return false end
+                local fronts = Overlord.Fronts
+                local front = fronts and fronts.ResolveFrontByMapID and fronts:ResolveFrontByMapID(mine)
+                return not (front and front == fronts:ResolveFrontByMapID(his))
+            end
+            for _, mate in ipairs(shardMod.GroupMarks and shardMod:GroupMarks() or {}) do
+                if mate.mark and mate.age <= shardMod.MARK.FRESH then
+                    if shardMod:IsOurLayer(mate.mark) then
+                        if #preview < previewMax then
+                            count = count + 1
+                            preview[#preview + 1] = { player = mate.name, shard = mate.mark }
+                            listed[mate.name] = true
+                        end
+                    elseif #apart < 5 and shardMod:DisplayCode(mate.mark) and not elsewhere(mate.unit) then
+                        apart[#apart + 1] = mate
+                    end
+                end
+            end
             while node and inspected < scanMax and #preview < previewMax do
                 local player = node.key
                 local sid = player and shardMod.knownShards[player]
@@ -1215,7 +1254,7 @@ function Overlord.UI:CreateMainFrame()
                     and shardMod.IsOurLayer and shardMod:IsOurLayer(sid)
                     and (not shardMod.PartyInviteTargetIsUsable
                         or shardMod:PartyInviteTargetIsUsable(player))
-                    and not ShardPlayerAlreadyGrouped(player) then
+                    and not listed[player] and not ShardPlayerAlreadyGrouped(player) then
                     count = count + 1
                     preview[#preview + 1] = { player = player, shard = sid }
                 end
@@ -1232,6 +1271,14 @@ function Overlord.UI:CreateMainFrame()
                 -- Apercu volontairement borne (scan de 48 entrees au plus).
                 if node then
                     GameTooltip:AddLine("  ...", tp.MUTED[1], tp.MUTED[2], tp.MUTED[3])
+                end
+            end
+            if #apart > 0 then
+                GameTooltip:AddLine(" ", tp.BODY[1], tp.BODY[2], tp.BODY[3])
+                GameTooltip:AddLine(L.SHARD_TOOLTIP_GROUP_HEADER, tp.HL[1], tp.HL[2], tp.HL[3])
+                for _, mate in ipairs(apart) do
+                    GameTooltip:AddLine("  " .. GetShardPlayerNameColorEscape(GetShardPlayerFaction(mate.name)) .. mate.name
+                        .. "|r  #" .. shardMod:DisplayCode(mate.mark), tp.MUTED[1], tp.MUTED[2], tp.MUTED[3])
                 end
             end
         end
@@ -1298,9 +1345,7 @@ function Overlord.UI.SiegeHere()
     local c = Overlord:GetPlayerContinent() or "EK"
     local city, side, _, ends = C:Siege(c)
     if not city then return nil end
-    local _, number = C:Week()
-    local fronts = C:Line(c, number).fronts
-    return city, side, ends, fronts[side == "Alliance" and #fronts or 1]
+    return city, side, ends, C:GateOf(city)
 end
 
 -- Where the line of a front's continent stands; nil: front on no line, or not known.
@@ -2143,7 +2188,8 @@ function Overlord.UI:CreateZoneLine(parent, zone)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText(z.name or "?", 1, 1, 1)
             local status = self.progress and self.progress:GetText()
-            if status and status ~= "" then
+            -- (The lead in kills has its own line below.)
+            if status and status ~= "" and status ~= self._pushText then
                 GameTooltip:AddLine(status, 0.82, 0.82, 0.82)
             end
             Overlord.UI.AddPointHolderLines(z)
@@ -2980,10 +3026,7 @@ end
 -- The fight the bar shows: the continent we stand on, else the last one seen.
 local killBarContinent = "EK"
 local function KillBarPlace(c)
-    local state = Overlord.Campaign and Overlord.Campaign:State(c)
-    if not state then return "" end
-    if state.city then return Overlord.CityBosses and Overlord.CityBosses:CityName(state.city) or "" end
-    return Overlord.Fronts:GetFeaturedFrontDisplayName(state.front) or state.front
+    return Overlord:GetWarPlaceName(c) or ""
 end
 
 -- 2.12.0: the honorable kills of the open front, per faction (KillBar.lua).
@@ -3175,6 +3218,7 @@ local function BuildActiveZoneStatusKey(az, ef)
         .. (az.isContested and 1 or 0) .. (az.isPaused and 1 or 0) .. (az.isHolding and 1 or 0)
         .. ((az.status == "in_progress" and az.owner == ef) and 1 or 0)
         .. ((defense and defense.CaptureUnseen and defense:CaptureUnseen(az)) and 1 or 0)
+        .. ((defense and defense.IsDelayed and defense:IsDelayed(az)) and 1 or 0)
 end
 
 -- Le target Outpost du HUD est un objet de vue reutilise. Le panneau principal ne
@@ -3223,6 +3267,21 @@ function Overlord.UI:RepaintZoneLine(line)
     SetZoneLineWarfrontIcon(line.icon, z, attackable, line.iconGlow)
     PaintZoneLineVisual(line, z, frontOnTruce, loginPending, pf, ef, isEnemy, attackable)
     ApplyZoneLineUnderline(line, z, loginPending)
+end
+
+-- The rows whose lead in kills has changed (FrontPush.lua), nothing else.
+local function PushMoved(line, z)
+    if not Overlord.FrontPush then return false end
+    local text, ours = Overlord.FrontPush:Shown(z)
+    return line._pushText ~= text or line._pushOurs ~= ours
+end
+function Overlord.UI:RefreshPushLines()
+    if not zoneListFrame or not zoneListFrame.zoneLines or not zoneListFrame:IsVisible() then return end
+    for _, line in ipairs(zoneListFrame.zoneLines) do
+        if line:IsShown() and line.zone and PushMoved(line, line.zone) then
+            self:RepaintZoneLine(line)
+        end
+    end
 end
 
 function Overlord.UI:RefreshZoneList()
@@ -3290,7 +3349,7 @@ function Overlord.UI:RefreshZoneList()
         local attackable = not loginPending and Overlord.Zones:IsZoneAttackable(z, frontOnTruce and true or false)
         line._attackable = attackable
         local paintKey = BuildZoneLinePaintKey(z, frontOnTruce, loginPending, pf, ef, attackable)
-        if line._paintKey ~= paintKey then
+        if line._paintKey ~= paintKey or PushMoved(line, z) then
             line._paintKey = paintKey
             line.name:SetText(z.name)
             SetZoneLineWarfrontIcon(line.icon, z, attackable, line.iconGlow)
@@ -3409,6 +3468,11 @@ function Overlord.UI:RefreshActiveZone()
         activeZoneFrame.holdBar:SetFillColor(C.enemy[1], C.enemy[2], C.enemy[3], 0.8)
         activeZoneFrame.statusTag:SetText(L.UI_CONTESTED)
         activeZoneFrame.statusTag:SetTextColor(C.enemy[1], C.enemy[2], C.enemy[3])
+    elseif az.holdAuthorityLocal and Overlord.ZoneDefense and Overlord.ZoneDefense.IsDelayed
+        and Overlord.ZoneDefense:IsDelayed(az) then
+        activeZoneFrame.holdBar:SetFillColor(C.orange[1], C.orange[2], C.orange[3], 0.8)
+        activeZoneFrame.statusTag:SetText(L.UI_UNSEEN_DELAY or "WAITING: unseen defender, 1 min at most")
+        activeZoneFrame.statusTag:SetTextColor(C.orange[1], C.orange[2], C.orange[3])
     elseif az.isPaused then
         activeZoneFrame.holdBar:SetFillColor(C.orange[1], C.orange[2], C.orange[3], 0.8)
         activeZoneFrame.statusTag:SetText(L.UI_PAUSED)

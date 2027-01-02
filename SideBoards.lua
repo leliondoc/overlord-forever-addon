@@ -561,14 +561,19 @@ end
 function SB:Tick()
     if self.ask then return end
     -- (The kills of the day once before anything else: the bar of the panel is on screen from the start.)
+    local push = self.boards.P
+    if push and not push.askedAt and self:Step(push) then return end
     local day = self.boards.D
     if day and not day.askedAt and self:Step(day) then return end
-    -- A round under way first, then the first board that is due.
+    -- A round under way first, then the next board that is due.
     for _, id in ipairs(self.order) do
         if self.boards[id].round then return self:Step(self.boards[id]) end
     end
-    for _, id in ipairs(self.order) do
-        if self:Step(self.boards[id]) then return end
+    -- (Each in its turn, after the last one that asked: one due every minute would silence those behind it.)
+    local count, from = #self.order, self.turn or 0
+    for step = 1, count do
+        local at = (from + step - 1) % count + 1
+        if self:Step(self.boards[self.order[at]]) then self.turn = at return end
     end
 end
 

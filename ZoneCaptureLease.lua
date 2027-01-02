@@ -575,12 +575,14 @@ local function ProjectObserverDisplay(hold, remoteTs, displayHold, displayAt, re
     return raw + math.max(0, nowWall - remote)
 end
 
-function Lease:RestoreLocalWave(zone, rawWave)
+function Lease:RestoreLocalWave(zone, rawWave, chainSince)
     local waveId = ValidWave(rawWave)
     if not zone or zone.status ~= "in_progress" or not waveId then return false end
     zone._localCaptureWaveId = waveId
     zone._localCaptureOpenedAt = GetTime() - math.max(0, tonumber(zone.holdTimeElapsed) or 0)
     zone._captureReleaseSentWave = nil
+    chainSince = tonumber(chainSince)
+    zone._chainSince = chainSince and { wave = waveId, at = chainSince } or nil
     -- 2.12.1: the owner under it too, from what was saved: without it a capture made on another layer
     -- meanwhile was refused for the rest of ours.
     if zone._localCaptureBase == nil and (zone.previousOwner == "Alliance" or zone.previousOwner == "Horde")
@@ -612,7 +614,7 @@ end
 -- goes down, or went silent, and does not stand on the point: the wave is his to lose, not live.
 function Lease:PromoteRemoteToLocal(zone, releasedByOrigin, relief, beganAt)
     if not zone then return nil end
-    local remote = zone._remoteCaptureLease
+    local remote, carriedSince = zone._remoteCaptureLease, nil
     if remote then
         -- Defense en profondeur : une entree tardive sur le disque ne peut pas
         -- tombstoner la vague authentifiee encore vivante puis repartir a zero.
@@ -625,6 +627,10 @@ function Lease:PromoteRemoteToLocal(zone, releasedByOrigin, relief, beganAt)
             PutTombstone(zone.id, remote.originKey, remote.waveId)
         else
             PutSoftTombstone(zone.id, remote.originKey, remote.waveId, remote.lastRemoteTs)
+        end
+        carriedSince = WaveBeganAt(remote.waveId)
+        if carriedSince and IsReliefWave(remote.waveId) then
+            carriedSince = carriedSince - math.max(BASE_HOLD_REQUIRED, tonumber(remote.effectiveRequired) or 0)
         end
         local base = CopySnapshot(remote.base)
         zone._remoteCaptureLease = nil
@@ -661,7 +667,15 @@ function Lease:PromoteRemoteToLocal(zone, releasedByOrigin, relief, beganAt)
     elseif not zone._localCaptureBase then
         zone._localCaptureBase = StableSnapshot(zone)
     end
+    if not remote then
+        -- (Our own capture taken up again after a /reload: its start is the old wave's.)
+        local own, carried = zone._localCaptureWaveId, zone._chainSince
+        carriedSince = own and (carried and carried.wave == own and carried.at or WaveBeganAt(own)) or nil
+    end
     zone._localCaptureWaveId = self:NewWaveId(beganAt)
+    -- 3.0.1: the capture we carry on began before our own wave: a point taken behind it meanwhile
+    -- was ours when it began (ZoneDefense ChainFate).
+    zone._chainSince = carriedSince and { wave = zone._localCaptureWaveId, at = carriedSince } or nil
     zone._localCaptureOpenedAt = GetTime()
     zone._captureReleaseSentWave = nil
     TrackLeaseZone(zone)
@@ -1969,6 +1983,28 @@ function Lease:MoveFollowedBase(zone, originName, owner, ts)
     return true
 end
 
+-- A capture under way whose point would go back to somebody: the state beneath it is known.
+function Lease:HasBase(zone)
+    return type(zone.holdAuthorityLocal and zone._localCaptureBase
+        or zone._remoteCaptureLease and zone._remoteCaptureLease.base) == "table"
+end
+-- The point beneath a capture under way falls by the kills of its front (Sync ApplyFrontFall): the
+-- capture goes on, from that owner and date, whoever runs it.
+function Lease:MoveBaseUnder(zone, owner, ts)
+    if zone.holdAuthorityLocal then return self:MoveLocalBase(zone, owner, ts) end
+    local remote, sync = zone.status == "in_progress" and zone._remoteCaptureLease, Overlord.Sync
+    local base = remote and remote.base
+    if type(base) ~= "table" then return false end
+    local from = tonumber(base.capturedTime) or 0
+    if ts < from or (ts == from and (owner == base.owner
+        or sync:DeterministicCaptureTieOwner(zone.id, ts) ~= owner)) then return false end
+    base.owner, base.status, base.capturedTime, base.updatedAt = owner, "captured", ts, ts
+    base.previousOwner, base._assaultFromAvailable = nil, nil
+    zone.previousOwner, zone.capturedTime, zone._assaultFromAvailable = owner, ts, nil
+    if self.stats then self.stats.basesMoved = (self.stats.basesMoved or 0) + 1 end
+    return true
+end
+
 function Lease:ShouldRejectFinal(zone, originName, waveId, owner, ts)
     if not zone then return true end
     local originKey = CanonicalPlayer(originName)
@@ -2085,7 +2121,10 @@ local function ClockOverAt(remote, zone)
         return nil
     end
     local required = tonumber(remote.effectiveRequired) or BASE_HOLD_REQUIRED
-    return remote.tickAt + required + CLOCK_GRACE - (tonumber(remote.tickHold) or 0)
+    -- (3.0.1: one unseen defender may have stopped its timer for a minute, ZoneDefense.)
+    local defense = Overlord.ZoneDefense
+    local toll = zone and not zone.isCapital and remote.owner == Overlord.PlayerFaction and defense and defense.TOLL_SEC or 0
+    return remote.tickAt + required + CLOCK_GRACE + toll - (tonumber(remote.tickHold) or 0)
 end
 
 -- 2.4.0: a wave of the other faction is ended by its clock, never by silence alone: a siege of
@@ -2390,7 +2429,10 @@ function Lease:RotateReleasedLocalWaves()
                 and zone._captureReleaseSentWave == oldWave then
                 TombstoneLocalWave(zone)
                 ClearLocalWaveEphemera(zone)
+                local carried = zone._chainSince
+                local since = carried and carried.wave == oldWave and carried.at or WaveBeganAt(oldWave)
                 zone._localCaptureWaveId = self:NewWaveId()
+                zone._chainSince = since and { wave = zone._localCaptureWaveId, at = since } or nil
                 zone._localCaptureOpenedAt = GetTime()
                 zone.holdTimeElapsed = 0
                 zone.holdTimeRequired = BASE_HOLD_REQUIRED

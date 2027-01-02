@@ -1284,9 +1284,13 @@ function Overlord.Sync:GiveBackGeneralSeat(id)
     end
     local generalColour, ourColour = Colour(2), Colour(1)
     securecall(swap, 1, 2)
-    if type(ChangeChatColor) == "function" then
-        if generalColour then ChangeChatColor("CHANNEL1", generalColour[1], generalColour[2], generalColour[3]) end
-        if ourColour then ChangeChatColor("CHANNEL2", ourColour[1], ourColour[2], ourColour[3]) end
+    -- (3.0.1: only when the two differ: the game stores these colours from our call, and every
+    -- later line of General reads them.)
+    local differ = generalColour and ourColour and (generalColour[1] ~= ourColour[1]
+        or generalColour[2] ~= ourColour[2] or generalColour[3] ~= ourColour[3])
+    if differ and type(ChangeChatColor) == "function" then
+        ChangeChatColor("CHANNEL1", generalColour[1], generalColour[2], generalColour[3])
+        ChangeChatColor("CHANNEL2", ourColour[1], ourColour[2], ourColour[3])
     end
     return true
 end
@@ -1628,6 +1632,8 @@ local function SuppressAddonWhisperOfflineSystem(_, _, msg)
     if quoted and recentWhisperLooksLikeFailedTarget(quoted) then
         local directory = Overlord.ChannelDirectory
         if directory and directory.NoteUnreachable then pcall(directory.NoteUnreachable, directory, quoted) end
+        local answer = Overlord.CallAnswer
+        if answer and answer.ask then pcall(answer.NoteOffline, answer, quoted) end
         return true
     end
     -- (2.3.0: a real name we did not whisper is the player's own /w: always shown. The mesh
@@ -2857,11 +2863,11 @@ end
 -- lignes par type sur cinq secondes laisse une marge superieure au debit legitime
 -- (~42) tout en coupant les rafales avant les allocations et mutations suivantes.
 -- Les snapshots territoriaux (OP/LO/LOC/ZA/ZS...) gardent leurs propres bornes.
-local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true, CH = true }
+local SCORE_BURST_TYPES = { K = true, EK = true, LK = true, LC = true, LR = true, AC = true, BC = true, LW = true, CH = true, PS = true }
 -- K : un proprietaire honnete emet son total au plus toutes les 30 s (trois copies
 -- directes au plus) ; 8 par 5 s coupe un flood de totaux sans toucher au legitime.
--- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): one piece of a guild list each, and an answer to a map request holds up to 40 (CityBosses ANSWER_PIECES). LW (who sees an enemy capturer): one per place and 90 s. CH (a call for help): one per caller and 5 min.
-local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 40, LW = 8, CH = 4 }
+-- AC (Gurubashi Arena capture): one every 4 min at most on a whole pool; 8 per 5 s is a flood. BC (a city leader slain): one piece of a guild list each, and an answer to a map request holds up to 40 (CityBosses ANSWER_PIECES). LW (who sees an enemy capturer): one per place and 90 s. CH (a call for help): one per caller and 5 min. PS (the count of a front, FrontPush.lua): one per road and 5 s.
+local SCORE_BURST_MAX = { K = 8, EK = 40, LK = 80, LC = 80, LR = 80, AC = 8, BC = 40, LW = 8, CH = 4, PS = 12 }
 local senderBurstWindow = {}      -- sender -> { counts = { K=.. }, windowStart }
 local senderBurstQuarantine = {}  -- sender -> msgType -> expiration (GetTime)
 local BURST_WINDOW = 5

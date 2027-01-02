@@ -195,7 +195,7 @@ for _, zone in ipairs(pushed.zones) do
     end
 end
 
--- 7. The weekly reset during a siege: the other road, its middle front, nothing of last week.
+-- 7. The weekly reset during a siege: back to the start front, nothing of last week.
 do
     -- (Alliance from hillsbrad: tirisfal, the city.)
     local r = siege
@@ -212,9 +212,9 @@ do
     T.start = START + T.WEEK
     T.at(T.start + 60)
     Overlord:CheckCampaignTurn()
-    assert(C:Get("EK") == nil and C:State("EK").front == "riverglades" and C:State("EK").openedAt == T.start)
+    assert(C:Get("EK") == nil and C:State("EK").front == "arathi" and C:State("EK").openedAt == T.start)
     assert(said("OVER") == 0 and said("MOVED") == 0 and said("SIEGE") == 0, "last week is announced after the reset: " .. tostring(told[1]))
-    assert(C:Holder("loch_modan") == nil and fronts:IsFrontClosed("loch_modan"), "a front off this week's line")
+    assert(C:Holder("loch_modan") == "Alliance" and fronts:IsFrontClosed("loch_modan"), "a front of last week stays open")
     local a, h = C:Counts()
     assert(a == 0 and h == 0, "the wins of last week are still counted: " .. a .. "/" .. h)
     assert(C:Hear("EK", oldToken) == nil and C:Get("EK") == nil, "last week's step was taken")
@@ -302,5 +302,46 @@ do
     assert(not zone.holdAuthorityLocal and zone.status ~= "in_progress" and not Overlord.InActiveFront, "the hold goes on")
     for _, message in ipairs(sent) do assert(message.name ~= "SendSyncRequest", "a map is asked") end
     assert(said("CLOSED") == 1 and said("MOVED") == 0, "the player is not told his front closed: " .. tostring(told[1]))
+end
+-- 12. The fork: two fronts open at once, both emptied; the first one won closes the other under its players.
+do
+    T.blank()
+    local now = T.wall
+    T.start = now - (now - START) % T.WEEK
+    T.at(T.start + T.WEEK + 30) T.start = T.start + T.WEEK
+    T.blank() standOn("arathi") Overlord:CheckCampaignTurn()
+    T.go(2 * HOUR)
+    T.take(T.point("loch_modan"), "Alliance", T.wall) T.take(T.point("riverglades"), "Alliance", T.wall)
+    assert(C:Win("arathi", "Horde", T.wall)) Overlord:CheckCampaignTurn()
+    for _, id in ipairs({ "loch_modan", "riverglades" }) do
+        assert(not fronts:IsFrontClosed(id) and T.point(id).owner == nil, id .. " did not open empty")
+    end
+    T.go(300)
+    local other, taken = T.point("loch_modan", 2), T.point("riverglades")
+    T.take(taken, "Horde", T.wall) T.take(T.point("loch_modan"), "Horde", T.wall)
+    standOn("loch_modan")
+    other.status, other.owner, other.previousOwner, other.isHolding, other.holdAuthorityLocal = "in_progress", "Alliance", nil, true, true
+    T.go(HOUR) quiet() kept = {}
+    local win = {}
+    for k, v in pairs(C:Get("EK")) do win[k] = v end
+    local step = assert(C:StepFrom("EK", C:Get("EK"), "riverglades", "Horde", T.wall))
+    assert(C:Hear("EK", C:Encode(step, true)) == "ahead")
+    assert(fronts:IsFrontClosed("loch_modan") and fronts:IsFrontClosed("riverglades") and not fronts:IsFrontClosed("redridge"))
+    assert(not other.holdAuthorityLocal and other.status ~= "in_progress" and not Overlord.InActiveFront, "the hold on the road not taken goes on")
+    assert(T.point("loch_modan").owner == nil and taken.owner == nil, "a front of the fork is not emptied when it closes")
+    assert(C:Holder("loch_modan") == "Alliance" and C:Holder("riverglades") == "Horde", "the road not taken is not the Alliance's")
+    local closing = {}
+    for _, row in ipairs(kept) do closing[row.front] = true end
+    assert(closing.loch_modan and closing.riverglades and not closing.arathi, "the last captures of the fork are not kept")
+    assert(said("CLOSED") == 0 and said("MOVED") == 1 and #told == 1, "what is said at the end of the fork: " .. table.concat(told, " / "))
+    -- The other front had been won two minutes before, far from us: the words told are put right, once.
+    T.go(60)
+    local first = assert(C:StepFrom("EK", { k = win.k, n = win.n, ts = win.ts, o = win.o, path = win.path, enemy = win.enemy }, "loch_modan", "Horde", step.ts - 120))
+    local function read() local out = {} for _, line in ipairs(told) do out[#out + 1] = line end return table.concat(out, " / ") end
+    assert(C:Hear("EK", C:Encode(first, true)) == "ahead", "fixture: the earlier win did not stand")
+    assert(not fronts:IsFrontClosed("dun_morogh") and fronts:IsFrontClosed("redridge"))
+    assert(said("FIXED") == 1, "the front told is not the front open: " .. read())
+    Overlord:CheckCampaignTurn()
+    assert(said("FIXED") == 1, "put right twice")
 end
 print("forever_campaign_turn ok")

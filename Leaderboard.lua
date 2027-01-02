@@ -8361,7 +8361,7 @@ local function OpenedAt(zoneId)
     local front = campaign and fronts and fronts.GetZone and select(2, fronts:GetZone(zoneId))
     local continent = front and campaign:ContinentOf(front.id)
     local state = continent and campaign:State(continent)
-    return state and state.front == front.id and state.openedAt or nil
+    return front and campaign.IsOpen(state, front.id) and state.openedAt or nil
 end
 
 -- The row of this point (SetPointHolder) is a take. sureAt: the date of a capture just heard

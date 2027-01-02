@@ -71,6 +71,34 @@ do
     Overlord.ClosedFrontHere = nil
 end
 
+-- 2b. The front opens under us: the mark holds until InActiveFront follows, three seconds at most.
+do
+    local shard, realReason, realSay = Overlord.Shard, Overlord.GetFrontDetectionBlockReason, sync.BroadcastShard
+    local active, said, reason = fronts.activeFrontId, {}, "closed"
+    Overlord.GetFrontDetectionBlockReason = function() return reason, fronts:GetFront("elwynn") end
+    sync.BroadcastShard = function(_, id) said[#said + 1] = id end
+    Overlord.InActiveFront, Overlord.InstanceSuspended, fronts.activeFrontId = false, false, "elwynn"
+    assert(not Overlord:IsPlayerInActiveFront() and Overlord.ClosedFrontHere == "elwynn", "fixture: a closed front")
+    shard:SyncLocalContext()
+    shard:SetMark(500037)
+    reason = nil
+    assert(Overlord:IsPlayerInActiveFront() and Overlord.ClosedFrontHere == nil, "fixture: the front opens")
+    T.go(1)
+    shard:Update()
+    assert(shard:GetCurrentShardID() == 500037 and shard.localContextKey == "front:elwynn", "the front opened and our code was lost")
+    for _, id in ipairs(said) do assert(id ~= 0, "our mark was said gone") end
+    -- Gone elsewhere, or never entered: no mark is carried.
+    T.go(4)
+    shard:Update()
+    assert(shard:GetCurrentShardID() == nil, "the mark outlived an opening that came to nothing")
+    reason = "closed"; Overlord:IsPlayerInActiveFront()
+    reason = nil; Overlord:IsPlayerInActiveFront()
+    reason = "notfrontmap"; Overlord:IsPlayerInActiveFront()
+    assert(not Overlord:IsShardHelperActive(), "the opening followed us off the front")
+    Overlord.GetFrontDetectionBlockReason, sync.BroadcastShard = realReason, realSay
+    fronts.activeFrontId, Overlord.ClosedFrontHere = active, nil
+end
+
 -- 3. The outposts do not close with their front: where the player stands decides.
 do
     local outpost, fronts = Overlord.Outpost, Overlord.Fronts

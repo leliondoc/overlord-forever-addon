@@ -10,8 +10,8 @@ Overlord.GuildKeepSites = {
         mapIDs = { [406] = true, [1442] = true },
         regionalMapIDs = { [12] = true, [1414] = true },
         mapNameNeedles = { "stonetalon", "serres-rocheuses", "sierra espuela", "steinkrall" },
-        -- Retraite de Roche-Soleil (village Horde, terre).
-        center = { 47.2, 61.2 },
+        -- Camp Aparaje, on the Barrens road (Sun Rock Retreat is the Horde's capital of the front).
+        center = { 76.75, 91.25 },
         halfSize = 1.35,
         holdTimeRequired = 600,
     },

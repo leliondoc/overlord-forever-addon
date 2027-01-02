@@ -123,13 +123,16 @@ do
     assert(not Lease:MaybeExpire(back), "150 s after its last word ended a wave whose clock still runs")
     mono = 2281
     assert(Lease:MaybeExpire(back), "a wave told again must still end with its clock")
-    -- A wave of our own faction keeps the rule it had (15 s past its clock when never renewed).
+    -- A wave of our own faction keeps the rule it had (15 s past its clock when never renewed), and the
+    -- minute an unseen defender may have stopped it.
     mono = 3000
     local ally = Lease:ValidateProgress(flank.id, "Alliance", "Ally Mate", "wally", wall + 3000, 5, 0, 120, 3, "Ally Mate")
     assert(ally and Lease:AdoptRemote(flank, "Alliance", "Ally Mate", ally), "fixture: ally wave")
     flank.status = "in_progress"
     assert(not Lease:FollowedByClock(flank), "a wave of our own faction is not under the new rule")
     mono = 3000 + 120 - 5 + 16
+    assert(not Lease:MaybeExpire(flank), "a wave delayed by one defender was dropped by those who follow it")
+    mono = mono + Defense.TOLL_SEC
     assert(Lease:MaybeExpire(flank), "our own faction's wave lost its short grace")
     restore(flank, "Alliance")
     restore(back, "Alliance")
@@ -291,8 +294,10 @@ do
     assert(Defense:UnseenDefenders(target, 0, 1) == 0, "a refused report was counted")
     -- Whatever wave of ours on this point the defenders heard of (several of us may have begun one).
     assert(Defense:OnReport("ztarget:wother:Ally Mate:5:3", "Enemy One"), "the report of the defenders was refused")
-    assert(Defense:UnseenDefenders(target, 1, 8) == 5, "the defenders were not counted")
+    assert(Defense:UnseenDefenders(target, 1, 8) == 5 and #printed == 0, "the defenders were not counted, or said to go back while we are more than they are")
+    assert(Defense:UnseenDefenders(target, 1, 5) == 5, "as many as we are")
     assert(#printed == 1 and printed[1]:find("5", 1, true), "the capturer was not told why his capture goes back")
+    assert(Defense:UnseenDefenders(target, 1, 8) == 5 and #printed == 1, "said twice")
     -- Never more than our own side: a number nobody can check pushes the timer at its plain pace.
     assert(Defense:UnseenDefenders(target, 1, 2) == 2 and Defense:UnseenDefenders(target, 0, 0) == 1,
         "unseen defenders counted for more than our own side")
@@ -419,121 +424,196 @@ do
 end
 
 -- ---------------------------------------------------------------------------
--- Two captures that forbid each other: the first one goes on
+-- 3.0.1: a capture needs its chain to start, not to finish (Big Sapper, 2027-01-02)
+-- ---------------------------------------------------------------------------
+local function waveId(at) return string.format("w%x_1_1", wall + at) end
+-- (A wave that ended is never heard again: each of the other faction has its own id.)
+local waves = 1
+local function newWave(at) waves = waves + 1; return string.format("w%x_1_%x", wall + at, waves) end
+local function ourCapture(zone, at, required)
+    zone.status, zone.owner, zone.previousOwner = "in_progress", "Alliance", "Horde"
+    zone.isHolding, zone.holdAuthorityLocal, zone._localCaptureWaveId, zone._localCaptureOpenedAt = true, true, waveId(at), at
+    zone.holdTimeRequired = required or 120
+end
+local function taken(zone, at)
+    zone._remoteCaptureLease = nil
+    zone.owner, zone.status, zone.previousOwner, zone.capturedTime = "Horde", "captured", nil, wall + at
+end
+local function beingRetaken(zone) zone.status, zone.owner, zone.previousOwner = "in_progress", "Alliance", "Horde" end
+local function ours(zone)
+    zone._remoteCaptureLease = nil
+    zone.owner, zone.status, zone.previousOwner, zone.capturedTime = "Alliance", "captured", nil, wall - 500
+end
+local function is(zone, fate, point, why)
+    local got, blocker = Defense:ChainFate(zone)
+    assert(got == fate and (point == nil or blocker == point),
+        why .. " (" .. tostring(got) .. ", " .. tostring(blocker and blocker.id) .. ")")
+end
+do
+    Defense:_Reset()
+    printed = {}
+    mono = 10000
+    -- An ordinary capture, the point behind it attacked, then taken, then retaken.
+    local plain = point("zplain", "Horde")
+    zones.zplain, prereqs.zplain = plain, { "back" }
+    ourCapture(plain, 10000)
+    is(plain, "cancel", nil, "a whole chain is not this rule's business")
+    mono = 10020
+    enemyWave(back, "Hugo Sky", newWave(10020), 0)
+    is(plain, "go", back, "a point only under attack stopped a capture begun before")
+    restore(back, "Alliance")
+    enemyWave(back, "Hugo Sky", newWave(9900), 0)
+    is(plain, "go", back, "whoever began first, an attack behind it stops no capture")
+    restore(back, "Alliance")
+    taken(back, 10050)
+    mono = 10060
+    is(plain, "go", back, "a point taken behind it stopped a capture already begun")
+    assert(Defense:SayTakenBehind(plain, back) and #printed == 1 and printed[1]:find("back", 1, true), "its capturer is not told")
+    assert(not Defense:SayTakenBehind(plain, back) and #printed == 1, "said twice")
+    beingRetaken(back)
+    is(plain, "go", back, "our own retake of the point stopped the capture")
+    -- News still on their way when it began: START_SLACK, no more. A point not ours: cancelled, named.
+    taken(back, 10000 - Defense.START_SLACK + 1)
+    is(plain, "go", back, "a loss told late cancelled a capture begun in good faith")
+    taken(back, 10000 - Defense.START_SLACK)
+    is(plain, "cancel", back, "a point lost before the capture began let it go on")
+    -- A capture carried on from an ally who fell began with his wave, also after a /reload; the age of
+    -- another wave counts for nothing.
+    plain._chainSince = { wave = plain._localCaptureWaveId, at = wall + 9900 }
+    is(plain, "go", back, "a capture taken over from an ally lost its age")
+    assert(Lease:RestoreLocalWave(plain, plain._localCaptureWaveId, wall + 9900) and plain._chainSince.at == wall + 9900)
+    is(plain, "go", back, "a /reload took the age of a capture taken over")
+    -- ... and when the capture is taken up again after it, under a new id.
+    plain.holdAuthorityLocal = nil
+    Lease:PromoteRemoteToLocal(plain)
+    plain.holdAuthorityLocal = true
+    assert(plain._localCaptureWaveId ~= waveId(10000) and plain._chainSince.at == wall + 9900, "the start of a restored capture is lost")
+    is(plain, "go", back, "a capture taken up again after a /reload is cancelled for a point taken since it began")
+    plain._localCaptureWaveId = waveId(10000)
+    plain._chainSince = { wave = "another", at = wall + 9900 }
+    is(plain, "cancel", back, "the age of another wave was believed")
+    plain._chainSince = nil
+    back.capturedTime = nil
+    is(plain, "cancel", back, "a loss without a date let it go on")
+    back.owner, back.capturedTime = nil, wall + 10050
+    is(plain, "cancel", back, "a point that is nobody's let it go on")
+    -- Carried on by another player: dated from him, the length of the capture is added.
+    taken(back, 10000 - 100)
+    is(plain, "cancel", back, "fixture: 100 s before, our own wave")
+    local isRelief = Lease.IsReliefWave
+    Lease.IsReliefWave = function() return true end
+    is(plain, "go", back, "a capture carried on by another player lost its start")
+    taken(back, 10000 - Defense.START_SLACK - 120)
+    is(plain, "cancel", back, "a relief goes back further than the length of a capture")
+    Lease.IsReliefWave = isRelief
+    -- Only for a capture we hold ourselves.
+    taken(back, 10050)
+    plain.holdAuthorityLocal = nil
+    is(plain, "cancel", nil, "a capture we only follow is not ours to judge")
+    plain.holdAuthorityLocal = true
+    -- Our own capital under siege: ours goes on if it was first, and is cancelled if it began after.
+    ours(back)
+    prereqs.zplain = { "back", "home" }
+    mono = 10060
+    enemyWave(home, "Hugo Sky", newWave(10060), 0)
+    is(plain, "go", home, "a siege begun after our capture froze it: a retake under way could not be finished")
+    restore(home, "Alliance")
+    enemyWave(home, "Hugo Sky", newWave(9990), 0)
+    is(plain, "cancel", nil, "a siege of our capital begun before our capture must still cancel it")
+    assert(select(2, Defense:ChainFate(plain)) == nil, "our besieged capital is said not to be ours")
+    restore(home, "Alliance")
+    -- The same second: the same answer on both clients, by the point's name ("home" before "zplain").
+    enemyWave(home, "Hugo Sky", newWave(10000), 0)
+    is(plain, "cancel", nil, "a tie must go to the same capture on both sides")
+    plain.id = "aplain"
+    zones.aplain, prereqs.aplain = plain, prereqs.zplain
+    is(plain, "go", home, "a tie must go to the same capture on both sides (the other way)")
+    plain.id = "zplain"
+    zones.aplain, prereqs.aplain = nil, nil
+    restore(home, "Alliance")
+    -- A mark left by an earlier capture of the point is not this one's.
+    plain._chainFrozen = "wearlier"
+    assert(not Defense:IsFrozen(plain) and plain._chainFrozen == nil, "an old mark froze a new capture")
+    restore(home, "Alliance")
+    zones.zplain, prereqs.zplain = nil, nil
+    -- A capture of the other faction whose chain only captures of ours break: our map misses nothing.
+    local theirs = { id = "theirs", status = "in_progress", owner = "Horde" }
+    prereqs.theirs = { "back", "flank" }
+    back.owner, flank.owner = "Horde", "Horde"
+    assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a whole chain is not a broken one")
+    back.status, back.owner = "in_progress", "Alliance"
+    assert(Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a chain broken by our own capture in progress")
+    flank.owner = "Alliance"
+    assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a point of ours for good is a real difference between the maps")
+    assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Alliance"), "only for a capture of the other faction")
+    prereqs.theirs = nil
+    ours(back) ours(flank)
+end
+
+-- ---------------------------------------------------------------------------
+-- 3.0.1: one defender nobody sees against one capturer: the timer stands still a minute, no more
 -- ---------------------------------------------------------------------------
 do
     Defense:_Reset()
-    printed, refreshes = {}, 0
-    mono = 10000
-    local siege = capital
-    local function ourSiege(openedAt)
-        siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
-        siege.isHolding, siege.holdAuthorityLocal, siege._localCaptureWaveId, siege._localCaptureOpenedAt = true, true, "wsiege", openedAt
+    printed = {}
+    mono = 15000
+    local wasOn = Defense.HOLDS_CAPTURES
+    Defense:SetHoldsCaptures(true)
+    local target = point("ztoll", "Horde")
+    zones.ztoll = target
+    ourCapture(target, 15000)
+    local function report(count, who) assert(Defense:OnReport("ztoll:" .. waveId(15000) .. ":Local Hero:" .. count .. ":3", who or "Enemy One"), "refused") end
+    local function second(friends, seen)
+        mono = mono + 1
+        return Defense:UnseenDefenders(target, seen or 0, friends or 1, 1)
     end
-    ourSiege(mono)
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "nothing breaks the chain: nothing to wait for")
-    -- A back point is being captured by the other faction, 60 s after our siege began.
-    mono = 10060
-    enemyWave(back, "Hugo Sky", "wyoung", 0)
-    local held, blocker = Defense:ChainHeldByYoungerWaves(siege)
-    assert(held and blocker == back, "a capture begun after ours cancelled it instead of making it wait")
-    Defense:SetFrozen(siege, true, blocker)
-    assert(Defense:IsFrozen(siege) and #printed == 1 and printed[1]:find("back", 1, true), "the wait is not said")
-    Defense:SetFrozen(siege, true, blocker)
-    assert(#printed == 1, "the wait is said once")
-    -- The other capture fails: ours goes on, and the map is looked at again.
-    restore(back, "Alliance")
-    siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
-    siege.isHolding, siege.holdAuthorityLocal, siege._localCaptureWaveId, siege._localCaptureOpenedAt = true, true, "wsiege", 10000
-    siege._chainFrozen = "wsiege"
-    refreshes, asked = 0, 0
-    assert(Defense:IsFrozen(siege) and refreshes == 1 and siege._chainFrozen == nil,
-        "the second it stops waiting the map must be looked at first")
-    assert(not Defense:IsFrozen(siege) and asked == 0, "our capture stayed on hold after the other one failed")
-    -- The wave in the way ended in silence (no release, no capture heard): its capture may be on
-    -- its way. The map is asked once and ours waits SETTLE seconds more.
-    mono = 10070
-    enemyWave(back, "Hugo Sky", "wsilent", 0)
-    Defense:SetFrozen(siege, true, back)
-    assert(Defense:IsFrozen(siege), "fixture: on hold again")
-    Lease:ExpireRemote(back, "timeout")
-    back.status, back.owner, back.previousOwner = "captured", "Alliance", nil
-    asked = 0
-    assert(Defense:IsFrozen(siege) and asked == 1, "a silent end took our capture off hold at once, or the map was not asked")
-    mono = mono + Defense.SETTLE - 1
-    assert(Defense:IsFrozen(siege) and asked == 1, "the wait after a silent end ended early, or the map was asked twice")
-    mono = mono + 2
-    assert(Defense:IsFrozen(siege) and siege._chainFrozen == nil, "the wait after a silent end never ends")
-    assert(not Defense:IsFrozen(siege), "off hold")
-    back._remoteLeaseExpiredReason, back._remoteLeaseExpiredAt = nil, nil
-    -- Which began first is read from the ids of the waves, the same second on both clients
-    -- (not from what each one saw, a second of difference apart).
-    do
-        local function id(at) return string.format("w%x_1_1", wall + at) end
-        siege._localCaptureWaveId, siege._localCaptureOpenedAt = id(10000), 10007.9
-        mono = 10100
-        local tick = Lease:ValidateProgress(back.id, "Horde", "Hugo Sky", id(10001), wall + 10100, 20, 0, 120, 3, "Hugo Sky")
-        assert(tick and Lease:AdoptRemote(back, "Horde", "Hugo Sky", tick), "fixture: a wave whose first word came late")
-        back.status, back.owner, back.previousOwner = "in_progress", "Horde", "Alliance"
-        assert(back._remoteCaptureLease.startedTs == wall + 10080, "fixture: what we saw says it began at 10080")
-        assert(Defense:ChainHeldByYoungerWaves(siege), "its id says 10001, ours 10000: ours is first")
-        siege._localCaptureWaveId = id(10002)
-        assert(not Defense:ChainHeldByYoungerWaves(siege), "its id says 10001, ours 10002: ours is not first")
-        restore(back, "Alliance")
-        siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
-        siege.isHolding, siege.holdAuthorityLocal, siege._localCaptureWaveId, siege._localCaptureOpenedAt = true, true, "wsiege", 10000
+    local still = 0
+    for i = 1, 150 do
+        if i % 30 == 1 then report(1) end
+        local count, wait = second()
+        assert(count == 0, "one unseen defender pushed a capturer back")
+        if wait then
+            still = still + 1
+            assert(still == i and Defense:IsDelayed(target), "the wait is not one block, or not shown")
+        end
     end
-    -- The other side of the same rule: a capture of the other faction whose chain only our own
-    -- captures in progress break is one that waits; our map misses nothing (no catch-up asked).
-    do
-        local theirs = { id = "theirs", status = "in_progress", owner = "Horde" }
-        prereqs.theirs = { "back", "flank" }
-        back.owner, flank.owner = "Horde", "Horde"
-        assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a whole chain is not a broken one")
-        back.status, back.owner = "in_progress", "Alliance"
-        assert(Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a chain broken by our own capture in progress")
-        flank.owner = "Alliance"
-        assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Horde"), "a point of ours for good is a real difference between the maps")
-        assert(not Defense:ChainBrokenOnlyByOurWaves(theirs, "Alliance"), "only for a capture of the other faction")
-        back.status, back.owner, flank.owner, prereqs.theirs = "captured", "Alliance", "Alliance", nil
-    end
-    -- A capture that began before ours: ours was the one that should not have started.
-    mono = 10100
-    local decision = Lease:ValidateProgress(back.id, "Horde", "Hugo Sky", "wold", wall + 10100, 150, 0, 120, 3, "Hugo Sky")
-    assert(decision and Lease:AdoptRemote(back, "Horde", "Hugo Sky", decision), "fixture: older wave")
-    back.status, back.owner, back.previousOwner = "in_progress", "Horde", "Alliance"
-    assert(back._remoteCaptureLease.startedTs == wall + 10100 - 150, "fixture: start of the older wave")
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a capture older than ours must still cancel ours")
-    restore(back, "Alliance")
-    -- The same second: the same answer on both clients, by the point's name ("back" comes first).
-    ourSiege(10200)
-    mono = 10200
-    enemyWave(back, "Hugo Sky", "wtie", 0)
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a tie must go to the same capture on both sides")
-    restore(back, "Alliance")
-    enemyWave(flank, "Hugo Sky", "wtie2", 0)
-    flank.id = "zzflank"
-    assert(Defense:ChainHeldByYoungerWaves(siege), "a tie must go to the same capture on both sides (the other way)")
-    flank.id = "flank"
-    restore(flank, "Alliance")
-    -- A point lost before our capture began breaks the chain for good; so does anything else in the
-    -- way. (Taken after it began: see 2.8.3 below.)
-    ourSiege(10200)
-    mono = 10300
-    enemyWave(back, "Hugo Sky", "wyoung2", 0)
-    flank.owner = "Horde"
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a point taken by the other faction is not something to wait for")
-    flank.owner = "Alliance"
-    assert(Defense:ChainHeldByYoungerWaves(siege), "fixture: only the young wave is in the way")
-    -- Only for a capture we hold ourselves.
-    siege.holdAuthorityLocal = nil
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a capture we only follow is not ours to hold")
-    siege.holdAuthorityLocal = true
-    -- A mark left by an earlier capture of the point is not this one's.
-    siege._chainFrozen = "wearlier"
-    assert(not Defense:IsFrozen(siege) and siege._chainFrozen == nil, "an old mark froze a new capture")
-    restore(back, "Alliance")
-    restore(siege, "Horde")
+    assert(still == Defense.TOLL_SEC, "one unseen defender stopped the capture for " .. still .. " s")
+    assert(not Defense:IsDelayed(target) and #printed == 1 and Defense.stats.tolled == 1, "said or counted more than once, or still shown")
+    Defense:_Reset()
+    -- A second member of our group on the point: no wait at all.
+    report(1)
+    local count, wait = second(2)
+    assert(count == 1 and not wait, "two of us against one unseen defender waited")
+    -- Two defenders who each count themselves: two, and two push back.
+    Defense:_Reset()
+    report(1)
+    report(1, "Enemy Two")
+    count, wait = second()
+    assert(count == 1 and not wait, "two unseen defenders did not push a lone capturer back: " .. count)
+    -- An enemy in plain sight is counted as before.
+    Defense:_Reset()
+    report(1)
+    count, wait = second(1, 1)
+    assert(count == 1 and not wait, "an enemy we see only delayed us")
+    -- A new capture of the point pays its own minute.
+    Defense:_Reset()
+    report(1)
+    for _ = 1, 40 do second() end
+    target._localCaptureWaveId = waveId(15100)
+    report(1)
+    count, wait = second()
+    assert(count == 0 and wait, "a new capture of the point is not delayed")
+    -- Held back (two defenders): the wait ends as soon as more of us than of them stand there.
+    Defense:_Reset()
+    report(2)
+    second()
+    assert(Defense:NoteWaveFailed(target) and Defense:HeldBack(target), "fixture: held back by two")
+    assert(not Defense:EndLockWhenStronger(target, 2) and Defense:HeldBack(target), "as many as they were: still held")
+    assert(Defense:EndLockWhenStronger(target, 3) and not Defense:IsLocked(target), "more of us than of them: still held")
+    assert(Defense:NoteHandOver(target) and not Defense:EndLockWhenStronger(target, 9) and Defense:IsLocked(target),
+        "a handover's short wait is not this one")
+    Defense:SetHoldsCaptures(wasOn)
+    zones.ztoll = nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -1243,117 +1323,87 @@ do
     assert(not Defense:NoteFollowedHold(capital) and #printed == 0, "a hold said with nothing in the way")
     mono = 92060
     enemyWave(back, "Hugo Sky", wid(92060), 0)
+    assert(not Defense:NoteFollowedHold(capital) and #printed == 0, "a point only attacked behind it holds no siege")
+    restore(back, "Alliance")
+    mono = 92062
+    taken(back, 92061)
+    taken(flank, 92061)
     assert(Defense:NoteFollowedHold(capital) and #printed == 1 and printed[1]:find("back", 1, true),
         "a follower was not told why the timer stopped")
     assert(not Defense:NoteFollowedHold(capital) and #printed == 1, "the follower is told again at once")
-    restore(back, "Alliance")
+    ours(back)
+    ours(flank)
     Lease:ExpireRemote(capital, "release")
     capital._remoteCaptureLease = nil
     restore(capital, "Horde")
 end
 
 -- ---------------------------------------------------------------------------
--- 2.8.3: a point taken behind a capture after it began holds it (time kept) RETAKE_WAIT seconds
--- (Kaelith, 2026-12-01: a back point taken on another layer by a player who never heard of the
--- siege cancelled it at once)
+-- A siege (an enemy capital): one point missing is no matter; from two on it waits RETAKE_WAIT
+-- seconds from the last one taken, its time kept
 -- ---------------------------------------------------------------------------
 do
     Defense:_Reset()
     printed = {}
-    local function wid(at) return string.format("w%x_1_1", wall + at) end
     local siege = capital
-    local function ourSiege(at)
-        siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
-        siege.isHolding, siege.holdAuthorityLocal, siege._localCaptureWaveId, siege._localCaptureOpenedAt = true, true, wid(at), at
-    end
-    local function taken(point, at)
-        point.owner, point.status, point.previousOwner, point.capturedTime = "Horde", "captured", nil, wall + at
-    end
-    local function ours(point)
-        point.owner, point.status, point.previousOwner, point.capturedTime = "Alliance", "captured", nil, wall - 500
-        point._remoteCaptureLease = nil
-    end
     mono = 93000
-    ourSiege(93000)
-    siege.holdTimeRequired = 480
-    -- Taken before our siege began: the chain was broken, nothing to wait for (as before).
+    ourCapture(siege, 93000, 480)
     mono = 93100
-    taken(back, 92900)
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a point lost before the siege began held it")
-    -- Taken after it began: on hold, the point named, the time it leaves to retake it.
+    enemyWave(back, "Hugo Sky", newWave(93050), 0)
+    is(siege, "go", back, "a point under attack stopped a siege")
+    enemyWave(flank, "Hugo Sky", newWave(93050), 0)
+    is(siege, "go", nil, "two points under attack stopped a siege")
+    restore(flank, "Alliance")
+    ours(flank)
     taken(back, 93100)
-    local held, blocker, at = Defense:ChainHeldByYoungerWaves(siege)
-    assert(held and blocker == back and at == wall + 93100, "a point taken behind the siege cancelled it")
+    is(siege, "go", back, "one point taken stopped a siege")
+    enemyWave(flank, "Hugo Sky", newWave(93050), 0)
+    is(siege, "go", back, "one point taken and another attacked stopped a siege; or the one attacked is named")
+    restore(flank, "Alliance")
+    ours(flank)
+    taken(back, 92900)
+    is(siege, "cancel", back, "a point lost before the siege began let it go on")
+    -- Two missing: on hold, the point named, and what is left to retake it.
+    taken(back, 93100)
+    taken(flank, 93110)
+    mono = 93110
+    is(siege, "hold", nil, "two points taken did not hold the siege")
+    local _, blocker, at = Defense:ChainFate(siege)
+    assert(blocker == back and at == wall + 93110, "the wait counts from the last point taken")
+    Defense:SetFrozen(siege, true, blocker, at)
     Defense:SetFrozen(siege, true, blocker, at)
     assert(Defense:IsFrozen(siege) and #printed == 1 and printed[1]:find("back", 1, true) and printed[1]:find("5 min", 1, true),
         "the raid is not told what to retake, and how long it has: " .. tostring(printed[1]))
-    Defense:SetFrozen(siege, true, blocker, at)
-    assert(#printed == 1 and Defense.stats.heldTaken == 1, "said or counted twice")
-    assert(Defense:GetDiagnostics():find("1 of them kept on hold", 1, true), "/ov network does not count it: " .. Defense:GetDiagnostics())
-    -- Only for a siege (only a siege is told again while it runs), and only switched on.
-    siege.holdTimeRequired = 120
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "an ordinary capture waited five minutes for a point taken behind it")
-    siege.holdTimeRequired = 480
-    Defense.HOLD_TAKEN_ON = false
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "switched off, a point taken behind still held the siege")
-    Defense.HOLD_TAKEN_ON = true
-    -- On hold first while the point was attacked, then taken: both are said, once each.
-    Defense:_Reset()
-    printed = {}
-    siege._chainFrozen, siege._chainFrozenTold = nil, nil
-    Defense:SetFrozen(siege, true, back)
-    Defense:SetFrozen(siege, true, back, at)
-    Defense:SetFrozen(siege, true, back, at)
-    assert(#printed == 2 and printed[2]:find("5 min", 1, true), "the hold changed kind and nobody was told")
-    -- Being retaken by us: still on hold (it resumes once that capture completes).
-    back.status, back.owner, back.previousOwner = "in_progress", "Alliance", "Horde"
-    assert(Defense:ChainHeldByYoungerWaves(siege), "our own retake of the point cancelled the siege")
-    -- Retaken: nothing in the way any more.
+    assert(Defense.stats.frozen == 1 and Defense:GetDiagnostics():find("1 sieges put on hold", 1, true), "said or counted twice: " .. Defense:GetDiagnostics())
+    -- Retaking one is enough; while it is being retaken the siege still waits, and names the other.
+    beingRetaken(back)
+    is(siege, "hold", flank, "a retake under way: the point nobody retakes is the one to name")
     ours(back)
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "fixture: the chain is whole")
-    -- Several points taken: RETAKE_WAIT counts from the first.
+    is(siege, "go", flank, "one point retaken, the siege must go on")
+    -- (The map is looked at first, the second it stops waiting.)
+    refreshes = 0
+    assert(Defense:IsFrozen(siege) and refreshes == 1 and siege._chainFrozen == nil and not Defense:IsFrozen(siege),
+        "the siege stayed on hold, or went on before the map was looked at")
     taken(back, 93100)
-    mono = 93300
-    taken(flank, 93300)
-    assert(Defense:ChainHeldByYoungerWaves(siege), "two points taken behind cancelled the siege at once")
-    mono = 93100 + Defense.RETAKE_WAIT - 1
-    assert(Defense:ChainHeldByYoungerWaves(siege), "the wait ended early")
-    mono = 93100 + Defense.RETAKE_WAIT + 1
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a second point taken made the wait longer, or it never ends")
-    -- Every such point being retaken when the wait ends: RETAKE_GRACE more (a retake begun in time).
-    for _, point in ipairs({ back, flank }) do point.status, point.owner, point.previousOwner = "in_progress", "Alliance", "Horde" end
-    assert(Defense:ChainHeldByYoungerWaves(siege), "a retake begun in time was cut off by the wait")
-    flank.status, flank.owner, flank.previousOwner = "captured", "Horde", nil
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "one point being retaken stretched the wait for another nobody retakes")
-    flank.status, flank.owner, flank.previousOwner = "in_progress", "Alliance", "Horde"
-    mono = 93100 + Defense.RETAKE_WAIT + Defense.RETAKE_GRACE - 1
-    assert(Defense:ChainHeldByYoungerWaves(siege), "the grace ended early")
-    mono = 93100 + Defense.RETAKE_WAIT + Defense.RETAKE_GRACE + 1
-    assert(not Defense:ChainHeldByYoungerWaves(siege), "a retake stretched the wait for good")
+    -- RETAKE_WAIT from the last one taken; RETAKE_GRACE more only while all of them are being retaken.
+    mono = 93110 + Defense.RETAKE_WAIT
+    is(siege, "hold", nil, "the wait ended early")
+    mono = mono + 1
+    is(siege, "cancel", back, "the wait never ends")
+    beingRetaken(back)
+    is(siege, "cancel", flank, "one point being retaken stretched the wait for another nobody retakes")
+    beingRetaken(flank)
+    is(siege, "hold", nil, "retakes begun in time were cut off by the wait")
+    mono = 93110 + Defense.RETAKE_WAIT + Defense.RETAKE_GRACE + 1
+    is(siege, "cancel", nil, "a retake stretched the wait for good")
     taken(back, 93100)
-    ours(flank)
-    -- Taken behind and attacked after it began, together: on hold.
+    taken(flank, 93110)
     mono = 93150
-    enemyWave(flank, "Hugo Sky", wid(93150), 0)
-    local heldBoth, named = Defense:ChainHeldByYoungerWaves(siege)
-    assert(heldBoth and named == back, "a point taken plus a younger attack cancelled the siege")
-    restore(flank, "Alliance")
-    flank.capturedTime = wall - 500
-    -- The point named to retake is the one taken, never one only attacked that comes first in the chain.
-    restore(back, "Alliance")
-    back.capturedTime = wall - 500
-    taken(flank, 93120)
-    enemyWave(back, "Hugo Sky", wid(93150), 0)
-    heldBoth, named = Defense:ChainHeldByYoungerWaves(siege)
-    assert(heldBoth and named == flank, "the retake line named the point under attack: " .. tostring(named and named.id))
-    restore(back, "Alliance")
-    ours(flank)
-    taken(back, 93100)
     -- Those who follow the siege are told the same.
     Defense:_Reset()
     printed = {}
     siege.holdAuthorityLocal, siege.isHolding = nil, nil
-    local follow = Lease:ValidateProgress(siege.id, "Alliance", "Ally Mate", wid(93000), wall + 93150, 60, 0, 480, 3, "Ally Mate")
+    local follow = Lease:ValidateProgress(siege.id, "Alliance", "Ally Mate", waveId(93000), wall + 93150, 60, 0, 480, 3, "Ally Mate")
     assert(follow and Lease:AdoptRemote(siege, "Alliance", "Ally Mate", follow), "fixture: a followed siege")
     siege.status, siege.owner, siege.previousOwner = "in_progress", "Alliance", "Horde"
     assert(Defense:NoteFollowedHold(siege) and #printed == 1 and printed[1]:find("back", 1, true) and printed[1]:find("5", 1, true),
@@ -1394,14 +1444,12 @@ do
     mono = 93150
     -- The other faction (the back point's taker) asks for no map: ours misses nothing.
     Overlord.PlayerFaction = "Horde"
-    assert(Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "a siege on hold for a point we took made us ask for maps")
-    mono = 93100 + Defense.RETAKE_WAIT + 1
-    assert(not Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "past the wait (the siege cancelled there), our map was never asked for")
-    mono = 93150
+    assert(Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "a siege going on over points we took made us ask for maps")
     taken(back, 92900)
     assert(not Defense:ChainBrokenOnlyByOurWaves(siege, "Alliance"), "a point we took before the siege is a real difference")
     Overlord.PlayerFaction = "Alliance"
     ours(back)
+    ours(flank)
     Lease:ExpireRemote(siege, "release")
     siege._remoteCaptureLease = nil
     restore(siege, "Horde")
@@ -1422,9 +1470,8 @@ do
         assert(type(L.DEFENSE_UNSEEN_ATTACKER_INFO) == "string" and slots(L.DEFENSE_UNSEEN_ATTACKER_INFO) == 2
             and string.format(L.DEFENSE_UNSEEN_ATTACKER_INFO, "Z", "N"), loc .. ": DEFENSE_UNSEEN_ATTACKER_INFO")
         assert(type(L.DEFENSE_UNSEEN_DEFENDERS) == "string" and slots(L.DEFENSE_UNSEEN_DEFENDERS) == 2, loc .. ": DEFENSE_UNSEEN_DEFENDERS")
-        assert(type(L.CAPTURE_ON_HOLD) == "string" and slots(L.CAPTURE_ON_HOLD) == 2, loc .. ": CAPTURE_ON_HOLD")
         assert(string.format(L.DEFENSE_UNSEEN_ATTACKER, "Z", "N", 3) and string.format(L.DEFENSE_UNSEEN_DEFENDERS, "Z", 3)
-            and string.format(L.CAPTURE_ON_HOLD, "Z", "B"), loc .. ": a line does not format")
+            and string.format(L.CAPTURE_ON_HOLD_RETAKE, "Z", "B", 3), loc .. ": a line does not format")
         assert(type(L.CAPTURE_RELIEVED) == "string" and slots(L.CAPTURE_RELIEVED) == 2 and string.format(L.CAPTURE_RELIEVED, "Z", "N"),
             loc .. ": CAPTURE_RELIEVED")
         assert(type(L.CAPTURE_HANDED_ON) == "string" and slots(L.CAPTURE_HANDED_ON) == 2 and string.format(L.CAPTURE_HANDED_ON, "Z", "N"),
@@ -1432,13 +1479,19 @@ do
         -- 2.8.3
         assert(type(L.CAPTURE_ON_HOLD_RETAKE) == "string" and slots(L.CAPTURE_ON_HOLD_RETAKE) == 3
             and string.format(L.CAPTURE_ON_HOLD_RETAKE, "Z", "B", 5), loc .. ": CAPTURE_ON_HOLD_RETAKE")
+        -- 3.0.1
+        local new = { CAPTURE_CANCELLED_BY = { "Z", "B" }, CAPTURE_TAKEN_BEHIND = { "Z", "B" }, DEFENSE_UNSEEN_DELAY = { "Z" },
+            CAPTURE_LOST_HELD = { "Z", 2 }, UI_UNSEEN_DELAY = {}, CAPTURE_UNSEEN_DEFEND = { "Z", "N" } }
+        for key, args in pairs(new) do
+            assert(type(L[key]) == "string" and slots(L[key]) == #args and string.format(L[key], unpack(args)), loc .. ": " .. key)
+        end
         if loc ~= "enUS" then
             local english = { L = {} }
             Overlord, GetLocale = english, function() return "enUS" end
             for _, file in ipairs(files) do assert(loadfile(file))() end
+            for key in pairs(new) do assert(L[key] ~= english.L[key], loc .. ": still in English: " .. key) end
             assert(L.CAPTURE_ON_HOLD_RETAKE ~= english.L.CAPTURE_ON_HOLD_RETAKE, loc .. ": the 2.8.3 line is still in English")
-            assert(L.CAPTURE_ON_HOLD ~= english.L.CAPTURE_ON_HOLD
-                and L.DEFENSE_UNSEEN_ATTACKER_INFO ~= english.L.DEFENSE_UNSEEN_ATTACKER_INFO
+            assert(L.DEFENSE_UNSEEN_ATTACKER_INFO ~= english.L.DEFENSE_UNSEEN_ATTACKER_INFO
                 and L.CAPTURE_RELIEVED ~= english.L.CAPTURE_RELIEVED and L.CAPTURE_HANDED_ON ~= english.L.CAPTURE_HANDED_ON,
                 loc .. ": a line is still in English")
         end

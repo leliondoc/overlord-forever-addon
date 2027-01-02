@@ -70,10 +70,13 @@ do
     assert(#asked == 1 and asked[1] == "Last Joiner" and not responded(), "history of a 2.8.6 neighbour: " .. #asked)
     sync.RespondOutpostHistory = respond
 end
-sync:OnSyncRequest("New Joiner", "H:3.0.0:000000000:000000000::T", "BETA")
-assert(responded(), "A 3.0.0 client was refused")
+sync:OnSyncRequest("New Joiner", "H:3.0.1:2=000000000:2=000000000::T", "BETA")
+assert(responded(), "A 3.0.1 client was refused")
 release()
 -- 3.0.0: the moving front: 2.12.1 (one front per day) plays other rules.
+sync:OnSyncRequest("One Road", "H:3.0.0:000000000:000000000::T", "BETA")
+assert(not responded(), "A 3.0.0 request was answered: its map has one road")
+release()
 sync:OnSyncRequest("Day Old", "H:2.12.1:0:::T", "BETA")
 assert(not responded(), "A 2.12.1 request was answered under the 3.0.0 floor")
 release()

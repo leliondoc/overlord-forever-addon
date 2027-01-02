@@ -496,8 +496,8 @@ function lane:CoverKey(p)
         return key, key and self.GW_COVER_SEC or nil
     elseif kind == "TV" then
         -- A city's fall, told by each raid with its own second: one fact.
-        -- (y, z: the codes of a fall, Campaign.lua.)
-        local continent, ts = payload:match("^([EK])%w%w%w[yz](%w%w%w%w)")
+        -- (s to w: the codes of a fall, Campaign.lua.)
+        local continent, ts = payload:match("^([EK])%w%w%w[s-w](%w%w%w%w)")
         if continent then return "FALL|" .. continent .. "|" .. math.floor(tonumber(ts, 36) / 900), self.FALL_COVER_SEC end
     elseif kind == "CH" then
         -- (A call for help does not say whose it is: two callers side by side are two calls.)
@@ -569,7 +569,10 @@ function lane:KeepFollowing(zone)
     if not remote.viaGuild and (not self:IsActive() or remote.tickAt ~= remote.openedAt) then return nil end
     local at = now()
     local clock = (tonumber(remote.tickHold) or 0) + at - remote.tickAt
-    if clock >= (tonumber(remote.effectiveRequired) or 120) + self.SIEGE_GRACE then return nil end
+    -- (3.0.1: one unseen defender may have stopped its timer for a minute, ZoneDefense.)
+    local defense = addon.ZoneDefense
+    if clock >= (tonumber(remote.effectiveRequired) or 120) + self.SIEGE_GRACE
+        + (not zone.isCapital and defense and defense.TOLL_SEC or 0) then return nil end
     remote.lastSeen = at
     if remote.directValidated then remote.lastDirectSeen = at end
     if zone._zsOfficialCapturerSeenAt then zone._zsOfficialCapturerSeenAt = at end
@@ -781,9 +784,11 @@ local function stepShowsCapture(zoneId, code)
     local campaign = addon.Campaign
     local front = campaign and select(2, addon.Fronts:GetZone(zoneId))
     if not front or zoneId ~= (code == "H" and front.allianceCapitalId or front.hordeCapitalId) then return false end
-    local last = campaign:Get(campaign:ContinentOf(front.id))
-    return last ~= nil and campaign._CODES[math.floor(last.o / 2) + 1] == front.id
-        and (last.o % 2 == 1) == (code == "H") and addon.ServerNow() - last.ts <= lane.PROVEN_SEC
+    local continent = campaign:ContinentOf(front.id)
+    local last = continent and campaign:Get(continent)
+    if not last then return false end
+    local won, winner = campaign:Won(continent, last)
+    return won == front.id and winner == (code == "H" and "Horde" or "Alliance") and addon.ServerNow() - last.ts <= lane.PROVEN_SEC
 end
 
 -- A capture our own map has just taken: nobody made that up, whatever else is pushed at us.

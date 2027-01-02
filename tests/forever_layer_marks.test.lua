@@ -503,6 +503,41 @@ do
     onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate31")
     local _, row = next(shard.sight)
     assert(row and row.checkedAt and row.since and row.at, "a sight row is stored without its times")
+    -- A stronger mark met during our capture is taken once it is over, its player gone or not.
+    fresh(700000)
+    local ours = shard:MarkForCapture()
+    meet("nameplate32", "Walks Away", 100037)
+    units.nameplate32 = nil
+    now = now + 30
+    assert(shard:MarkForCapture() == ours, "fixture: the capture's code")
+    shard:Update()
+    assert(shard:GetCurrentShardID() == ours, "the owed mark was taken during the capture")
+    now = now + MARK.PIN_SEC + 1
+    shard:Update()
+    assert(shard:GetCurrentShardID() == 100037 and shard:IsOurLayer(ours), "the mark met during our capture was lost with its player")
+    -- Any sign of a layer change forgets it.
+    for _, moved in ipairs({ function() onEvent(nil, "SHARD_TRANSFER") end, function() onEvent(nil, "GROUP_JOINED") end,
+        function() shard:NoteHop() shard:InvalidateLocalContext() end }) do
+        fresh(700000)
+        shard:MarkForCapture()
+        meet("nameplate33", "Left Behind", 100037)
+        assert(shard._markOwed and shard._markOwed.mark == 100037, "fixture: nothing owed")
+        units.nameplate33 = nil
+        moved()
+        now = now + MARK.PIN_SEC + MARK.HOP_QUIET + MARK.CREATE_WAIT + 1
+        shard:Update()
+        assert(shard._markOwed == nil and not shard:SameLayer(shard:GetCurrentShardID(), 100037), "the old layer's mark was taken on the new one")
+    end
+    -- What a group mate out of sight says to everybody (SH) is shown, never merged with.
+    fresh(700000)
+    grouped = true
+    see("party1", "Far Mate", { hidden = true })
+    shard:SetPlayerShard("Far Mate", 100044, true)
+    for _ = 1, 4 do now = now + MARK.GROUP_SCAN shard:Update() end
+    local mates = shard:GroupMarks()
+    assert(#mates == 1 and mates[1].name == "Far Mate" and mates[1].mark == 100044 and mates[1].age == 4 * MARK.GROUP_SCAN, "a mate's own word is not listed")
+    assert(shard:GetCurrentShardID() ~= 100044 and not shard:IsOurLayer(100044), "a mate out of sight was merged with")
+    grouped, units.party1 = false, nil
     -- (Back to a numbered mark of our own, as the next case expects.)
     fresh(700000)
     shard:MarkForCapture()
@@ -812,6 +847,123 @@ do
     now = now + 16; onEvent(nil, "NAME_PLATE_UNIT_ADDED", "nameplate1")
     assert(not shard:MeetBySight("Gor Foe", 100005, now - 2), "an enemy who went away and came back proved a layer")
     Overlord.CallAnswer, Overlord.Leaderboard, C_NamePlate = nil, nil, held
+end
+
+-- 3.0.1 (Bagun): one group, one code, however far apart; never before the game has placed a player.
+do
+    local told, wall, reason, shared, maps = {}, 0, nil, true, { party1 = 1442 }
+    local realUpdate = shard.LookAround
+    Overlord.CallAnswer = { TellGroup = function(_, text) told[#told + 1] = text return true end }
+    Overlord.Fronts = Overlord.Fronts or {}
+    local keptFront = Overlord.Fronts.GetCurrentFront
+    Overlord.Fronts.GetCurrentFront = function() return { id = "test" } end
+    OverlordCharDB = {}
+    UnitPhaseReason = function() return reason end
+    UnitInPartyShard = function() return shared end
+    local keptMap = C_Map
+    C_Map = { GetBestMapForUnit = function(unit) return maps[unit] end }
+    local PLACE = "front:test"
+    local function pass(seconds) for _ = 1, math.ceil(seconds / MARK.TICK) do now = now + MARK.TICK shard:Update() end end
+    -- In a group for a while, nobody in sight, holding `mark`.
+    local function start(mark, events)
+        for k in pairs(units) do units[k] = nil end
+        grouped = false
+        onEvent(nil, "GROUP_LEFT")
+        shard:NoteHop()
+        now = now + 200
+        shard:Update()
+        grouped = true
+        see("party1", "Far Mate", { hidden = true })
+        for _, event in ipairs(events or { "GROUP_JOINED" }) do onEvent(nil, event) end
+        now = now + MARK.HOP_QUIET + MARK.CREATE_WAIT + 1
+        shard:Update()
+        shard:SetMark(mark)
+        told = {}
+    end
+    -- His code is the better one: ours becomes his, out of sight, and nothing is answered.
+    start(900005)
+    assert(not shard:HearGroupMark("Far Mate", "100044", PLACE) or shard:GetCurrentShardID() ~= 100044, "believed before the game could move us")
+    assert(shard:GetCurrentShardID() == 900005, "believed in the first minute of the group")
+    pass(MARK.GROUP_SETTLE)
+    assert(shard:GetCurrentShardID() == 100044 and shard:IsOurLayer(900005), "two mates of one group keep two codes")
+    pass(60)
+    assert(#told == 0, "the code the group already has was said again")
+    -- Ours is the better one: said once, after a wait, with our place.
+    start(100077)
+    pass(MARK.GROUP_SETTLE - 20)
+    assert(#told == 0, "said before the game could move us")
+    pass(60)
+    assert(#told == 1 and told[1] == "G:100077:" .. PLACE, "our code is not said to the group, or said again: " .. table.concat(told, " "))
+    pass(1200)
+    assert(#told == 1 and shard:GetCurrentShardID() == 100077, "the code of a group was given back to the pool, or said again")
+    -- A newcomer says a weaker one: he is answered once, unless a mate does it first.
+    shard:HearGroupMark("Far Mate", "900005", PLACE)
+    assert(shard:GetCurrentShardID() == 100077 and shard:IsOurLayer(900005) and #told == 1, "a weaker code won, or was answered at once")
+    pass(40)
+    assert(#told == 2, "a newcomer is never told the code of the group")
+    now = now + 60
+    shard:HearGroupMark("Far Mate", "900006", PLACE)
+    shard:HearGroupMark("Far Mate", "100077", PLACE)
+    pass(60)
+    assert(#told == 2, "said again after a mate said it")
+    -- Another place, a mark without a number, a stranger: nothing.
+    start(900005) pass(MARK.GROUP_SETTLE)
+    shard:HearGroupMark("Far Mate", "100044", "front:other")
+    shard:HearGroupMark("Far Mate", "100000", PLACE)
+    shard:HearGroupMark("No Mate", "100044", PLACE)
+    pass(30)
+    assert(shard:GetCurrentShardID() == 900005, "a word of another place, or of nobody of the group, was believed")
+    -- The game says he is not with us (each reading alone): not believed.
+    for _, case in ipairs({ function() reason = 1 end, function() shared = false end, function() maps = {} end }) do
+        reason, shared, maps = nil, true, { party1 = 1442 }
+        start(900005) pass(MARK.GROUP_SETTLE)
+        case()
+        shard:HearGroupMark("Far Mate", "100044", PLACE)
+        pass(20)
+        assert(shard:GetCurrentShardID() == 900005, "believed while the game says he is elsewhere")
+        reason, shared, maps = nil, true, { party1 = 1442 }
+        pass(20)
+        assert(shard:GetCurrentShardID() == 100044, "not believed once he is with us")
+    end
+    -- A move is announced, by the invitation or by the game's message: nothing said nor believed
+    -- until it is made, a /reload included.
+    for _, announced in ipairs({ "invitation", "message" }) do
+        for k in pairs(units) do units[k] = nil end
+        if announced == "invitation" then
+            grouped = false onEvent(nil, "GROUP_LEFT")
+            shard:NoteInvitation(true)
+            start(100077, { "GROUP_JOINED" })
+            -- (start leaves and joins: the invitation is the last thing before.)
+            grouped = false onEvent(nil, "GROUP_LEFT") shard:NoteInvitation(true) grouped = true
+            onEvent(nil, "GROUP_JOINED")
+            now = now + 20 shard:Update() shard:SetMark(100077)
+        else
+            start(100077, { "GROUP_JOINED", "SHARD_TRANSFER_IMMINENT" })
+        end
+        assert(OverlordCharDB.layerWait, announced .. ": not kept for a /reload")
+        shard._groupMove = nil
+        pass(300)
+        shard:HearGroupMark("Far Mate", "100044", PLACE)
+        pass(60)
+        assert(#told == 0 and shard:GetCurrentShardID() == 100077, announced .. ": a player still on his old layer shared its code")
+        onEvent(nil, "SHARD_TRANSFER")
+        assert(not OverlordCharDB.layerWait, announced .. ": still waiting after the move")
+        pass(40)
+        assert(shard:GetCurrentShardID() == 100044, announced .. ": moved, he does not take the code of his group: " .. tostring(shard:GetCurrentShardID()))
+    end
+    -- During our capture our code stays (alerts name it); theirs is ours all the same, taken after.
+    start(900005) pass(MARK.GROUP_SETTLE)
+    local ours = shard:MarkForCapture()
+    shard:HearGroupMark("Far Mate", "100044", PLACE)
+    assert(shard:GetCurrentShardID() == ours and shard:IsOurLayer(100044), "the code of our capture changed")
+    now = now + MARK.PIN_SEC + 1 shard:Update()
+    assert(shard:GetCurrentShardID() == 100044, "the group's code is not taken after the capture")
+    -- Alone, or a mate who never says it (3.0.0): one word at most.
+    grouped = false onEvent(nil, "GROUP_LEFT")
+    pass(120)
+    assert(#told <= 1, "a player alone talks to a group")
+    grouped, units.party1, Overlord.CallAnswer, OverlordCharDB = false, nil, nil, nil
+    UnitPhaseReason, UnitInPartyShard, C_Map, Overlord.Fronts.GetCurrentFront = nil, nil, keptMap, keptFront
 end
 
 print("Layers OL: order of marks, merge by sight, numbers, stale words, hop, release, index of known players OK")

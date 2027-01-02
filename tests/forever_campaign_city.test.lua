@@ -94,7 +94,7 @@ local function mapOf()
 end
 local function wipeSaid() outbox, timers = {}, {} end
 -- (The 4th character of a register: y or z, a leader slain.)
-local function isFall(text) return text:match("^E%w%w%w[yz]%w+:") ~= nil end
+local function isFall(text) return text:match("^E%w%w%w[s-w]%w+:") ~= nil end
 
 -- 1. Forty of a guildless raid see Magni die. Every message reaches the others a second later.
 do
@@ -296,7 +296,7 @@ do
         local held, slain = C:StateOf("EK", won, to + 1), C:StateOf("EK", C:Get("EK"), to + 1)
         assert(held.held and not slain.held and held.n == slain.n, "held out and slain are the same fight")
         -- No city can fall before its third front.
-        assert(not C:Valid("EK", { k = 0, n = 3, o = 34, ts = START + 5 * HOUR }) and C:Valid("EK", { k = 0, n = 4, o = 34, ts = START + 9 * HOUR }))
+        assert(not C:Valid("EK", { k = 0, n = 3, o = 29, ts = START + 5 * HOUR }) and C:Valid("EK", { k = 0, n = 4, o = 29, ts = START + 9 * HOUR }))
     end)
 end
 -- 7. A point being taken, heard from afar or held here: the same defender for everybody, in every score.

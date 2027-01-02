@@ -281,10 +281,10 @@ assert(#("BF:" .. string.rep("z", 11) .. "-9999999" .. ":18:18:" .. string.rep("
 -- or the zone ids), in the same change, never alone (FRONT_RULES included).
 sync._frontMarks = {}
 -- 3.0.0: a front also says the rules of the campaign (Fronts DAY_TOKEN, and in its layoutRev a
--- hash of the lines and delays of Campaign.lua, loaded here as the game does).
-local GOLDEN = { layout = "g9tg", arathi = "pf4n", ashenvale = "s7li", barrens = "3nk8", darkshore = "itew", dun_morogh = "qsy9",
-    durotar = "vy3v", elwynn = "6o1a", hillsbrad = "wjre", loch_modan = "w53i", redridge = "b8i0", riverglades = "1wzt",
-    stonetalon = "pa1y", tanaris = "khra", tirisfal = "qf0x" }
+-- hash of the roads and delays of Campaign.lua, loaded here as the game does).
+local GOLDEN = { layout = "ubxn", arathi = "l14x", ashenvale = "yo55", barrens = "62r1", darkshore = "xfed", dun_morogh = "x5r4",
+    durotar = "ar55", elwynn = "8j4x", hillsbrad = "poaj", loch_modan = "24vj", redridge = "frh7", riverglades = "g431",
+    stonetalon = "ck52", tanaris = "ps5h", tirisfal = "my42" }
 assert(sync.FRONT_RULES == 1, "FRONT_RULES moved: every front mark moves, and \"~y\" must move with it")
 assert(Overlord.Fronts.DAY_TOKEN == 3, "DAY_TOKEN moved: update the golden marks with \"~y\"")
 assert(loadfile("Campaign.lua"))()

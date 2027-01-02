@@ -31,7 +31,16 @@ function Overlord.UI.AddPointHolderLines(zone)
     if name then
         GameTooltip:AddLine(string.format(L.LB_OUTPOST_CAPTURED_BY or "Taken by %s", name), 0.4, 1, 0.4)
     end
-    return guild ~= nil or name ~= nil
+    -- The lead in kills of its road, on the point it will take (FrontPush.lua).
+    local push = Overlord.FrontPush
+    local text, ours, lead = nil, nil, nil
+    if push and push.Shown then text, ours, lead = push:Shown(zone) end
+    if text then
+        local r, g, b = 1, 0.82, 0
+        if not ours then r, g, b = 1, 0.3, 0.3 end
+        GameTooltip:AddLine(string.format(ours and L.PUSH_TIP_OURS or L.PUSH_TIP_THEIRS, lead, push.PUSH, push.PUSH), r, g, b, true)
+    end
+    return guild ~= nil or name ~= nil or text ~= nil
 end
 
 -- Conserve les polices historiques sur les clients latin, mais utilise une
@@ -689,7 +698,7 @@ end
 local function JoinTooltip(btn)
     local L, state, t = Overlord.L or {}, btn.state, Overlord.UI.TooltipPalette()
     local why = state == "ready" and L.FIGHT_JOIN_TIP or state == "asking" and L.FIGHT_JOIN_ASKING
-        or state == "moving" and L.FIGHT_JOIN_MOVING or state == "grouped" and L.CALL_GROUPED or L.FIGHT_JOIN_NONE
+        or state == "moving" and L.FIGHT_JOIN_MOVING or state == "grouped" and L.CALL_GROUPED_LAYER or L.FIGHT_JOIN_NONE
     -- (Nobody asked right now, only watched for; and those heard there have all been asked.)
     local said = state == "asking" and not Overlord.CallAnswer.ask and L.GATE_FIGHT_SEARCH
         or state == "none" and (btn.count or 0) > 0 and L.GATE_FIGHT_NOBODY

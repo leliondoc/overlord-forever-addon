@@ -1445,3 +1445,154 @@ do
 end
 
 print("forever_group_finder_relay: quiet contacts ok")
+
+-- ---------------------------------------------------------------------------
+-- Players alone (version 3) by hand
+-- ---------------------------------------------------------------------------
+do
+    local ALONE = { solo = true, intent = "h", kind = "w", target = "" }
+    local function S(hand, name, r)
+        return string.format("G:3:%d:%s:%d:A:h:w::1:1:0:0:1:60:1140", hand, name, r)
+    end
+    local function letter(i) return string.char(96 + i) end
+    local function contacts(client, prefix, n)
+        for i = 1, n do contactName(client, prefix .. " " .. letter(i)) end
+    end
+
+    -- On a list of 260: six whispers at most, no leaf copy; drawn first among those who read it.
+    reset()
+    local alice = newClient("Alice Smith", { listSize = 260 })
+    alice.dir.LeafNames = function() return { "Leaf One", "Leaf Two" } end
+    contacts(alice, "Any", 20); contacts(alice, "Knows", 3)
+    for i = 1, 3 do alice.GF:KnowSolo("knows " .. letter(i), now) end
+    assert(alice.GF:Publish(ALONE)); advance(1)
+    local first = sent(alice, "^G:3:1:")
+    assert(#first == 6 and #sent(alice, "^G:") == 6, "first hand: " .. #first .. " of " .. #sent(alice, "^G:"))
+    local known = 0
+    for _, m in ipairs(first) do if m.target:find("^Knows") then known = known + 1 end end
+    assert(known == 3, "the players who read it were not drawn first: " .. known)
+    -- (A group on the same list: ten, as before.)
+    reset()
+    alice = newClient("Alice Smith", { listSize = 260 }); contacts(alice, "Any", 20)
+    assert(alice.GF:Publish(spec())); advance(1)
+    assert(#sent(alice, "^G:1:1:") == 10)
+
+    -- Passed on out of what the groups leave: nothing of the last SOLO_RESERVE whispers.
+    for _, case in ipairs({ { 10, 4 }, { 5, 1 }, { 4, 0 }, { 2, 0 } }) do
+        reset()
+        local bob = newClient("Bob Stone", { listSize = 260 })
+        contacts(bob, "Any", 20)
+        bob.GF._handTokens, bob.GF._handTokensAt = case[1], now
+        hear(bob, S(1, "Eve Dark", rev()), "Eve Dark")
+        assert(bob.GF.board["eve dark"].solo and #sent(bob, "^G:3:2:") == case[2] and #sent(bob) == case[2],
+            case[1] .. " whispers left: " .. #sent(bob) .. " sent")
+    end
+
+    -- Questions: groups and players alone never share an answer.
+    reset()
+    local bob, asker = newClient("Bob Stone"), newClient("Ada Lund")
+    hear(bob, G(1, "Dora Hill", rev()), "Dora Hill")
+    for i = 1, 3 do hear(bob, S(1, "Solo " .. letter(i), rev()), "Solo " .. letter(i)) end
+    assert(bob.GF.boardCount == 4 and bob.GF.soloCount == 3)
+    link(bob, asker)     -- (after them: nothing reached her by hand)
+    log = {}
+    assert(asker.GF:MaybePull()); advance(1)
+    assert(asker.GF.boardCount == 1 and asker.GF.soloCount == 0, "Q:1 brought a player alone")
+    for _, m in ipairs(sent(bob, "^B:")) do assert(m.text:sub(1, 4) == "B:1:" and not m.text:find("Solo", 1, true), m.text) end
+    log = {}
+    -- (Nobody is known to read that question yet: a contact is asked all the same.)
+    assert(next(asker.GF.books.soloKnown.rows) == nil and asker.GF:MaybePull(true) and #sent(asker, "^Q:3$", bob) == 1)
+    assert(asker.GF:ChannelState(true) == "listening")
+    advance(1)
+    assert(asker.GF.soloCount == 3 and asker.GF.boardCount == 4, "Q:3 brought " .. asker.GF.soloCount)
+    for _, m in ipairs(sent(bob, "^B:")) do assert(m.text:sub(1, 4) == "B:3:" and not m.text:find("Dora", 1, true), m.text) end
+    assert(bob.GF.books.soloKnown.rows[key(asker)], "who asks for them reads them")
+    -- His withdrawal reaches the window that had him from an answer.
+    hear(bob, "X:1:1:Solo a:" .. rev(), "Solo a"); advance(1)
+    assert(not bob.GF.board["solo a"] and not asker.GF.board["solo a"] and asker.GF.soloCount == 2)
+
+    assert(asker.GF.books.soloKnown.rows[key(bob)], "who answers it reads them")
+
+    -- Those known to read it are asked first, the others after them, three contacts at most.
+    reset()
+    asker = newClient("Ada Lund")
+    contacts(asker, "Any", 5); contactName(asker, "Knows a"); asker.GF:KnowSolo("knows a", now)
+    for _ = 1, 4 do asker.GF:MaybePull(true); advance(asker.GF.PULL_LISTEN + 7) end
+    local asked = sent(asker, "^Q:3$")
+    assert(#asked == 3 and asked[1].target == "Knows a" and asked[2].target ~= asked[3].target, "asked: " .. #asked)
+
+    -- The released 3.0.0: neither question, copy nor answer of version 3 is read, and nobody is blamed.
+    reset()
+    local past = newClient("Past Reed")
+    past.GF.VERSIONS = { ["1"] = true, ["2"] = true }
+    hear(past, S(1, "Eve Dark", rev()), "Eve Dark")
+    past.GF:OnListing("L:3:A:h:w::1:1:0:0:2:60:390", "Eve Dark")
+    assert(past.GF.boardCount == 0 and past.GF.strikeCount == 0 and #log == 0)
+
+    -- A board that only holds players alone still asks a second and a third contact for groups.
+    reset()
+    asker = newClient("Ada Lund")
+    contacts(asker, "Any", 5)
+    hear(asker, S(1, "Eve Dark", rev()), "Eve Dark")
+    log = {}
+    for i = 1, 3 do
+        assert(asker.GF:MaybePull(), "question " .. i .. " was not asked")
+        advance(asker.GF.PULL_LISTEN + 7)
+    end
+    assert(#sent(asker, "^Q:1$") == 3 and not asker.GF:MaybePull())
+
+    -- Six answers for the groups and three for the players alone within the same minute.
+    reset()
+    bob = newClient("Bob Stone")
+    hear(bob, G(1, "Dora Hill", rev()), "Dora Hill"); hear(bob, S(1, "Eve Dark", rev()), "Eve Dark")
+    local names = {}
+    for i = 1, 8 do names[i] = "Any " .. letter(i); contactName(bob, names[i]) end
+    for _, question in ipairs({ "Q:3", "Q:1" }) do
+        for _, name in ipairs(names) do
+            bob.GF._handTokens, bob.GF._handTokensAt, bob.GF._handStopUntil = 10, now, nil
+            hear(bob, question, name)
+        end
+    end
+    assert(#sent(bob, "^B:3:") == 3 and #sent(bob, "^B:1:") == 6, #sent(bob, "^B:3:") .. "/" .. #sent(bob, "^B:1:"))
+
+    -- A group held by many, withdrawn by a player who lists himself at once: the last of its holders is
+    -- told before the first copy leaves.
+    reset()
+    alice = newClient("Alice Smith", { listSize = 260 }); contacts(alice, "Any", 20)
+    assert(alice.GF:Publish(spec())); advance(1)
+    local held = {}
+    for i = 1, 20 do held[i] = "Any " .. letter(i) end
+    alice.GF.own.heldLast = held
+    alice.GF:Unpublish("user"); assert(alice.GF:Publish(ALONE))
+    advance(600)
+    local lastX, firstG, told = 0, nil, 0
+    for i, m in ipairs(log) do
+        if m.text:find("^X:1:1:") then lastX, told = i, told + 1 end
+        if m.text:find("^G:3:") and not firstG then firstG = i end
+    end
+    assert(told == 20 and firstG and firstG > lastX, "told " .. told .. ", first copy " .. tostring(firstG) .. ", last farewell " .. lastX)
+    assert(alice.GF.own.state == "live")
+
+    -- A group its leader gave us himself is not turned into a player alone by one other contact; by a
+    -- second one it is, and it counts as a new row.
+    reset()
+    bob = newClient("Bob Stone"); contacts(bob, "Any", 3)
+    hear(bob, G(1, "Dora Hill", rev()), "Dora Hill")
+    advance(30)
+    local r = rev()
+    hear(bob, S(2, "Dora Hill", r), "Any a")
+    assert(not bob.GF.board["dora hill"].solo and bob.GF.soloCount == 0, "one contact rewrote a group")
+    hear(bob, S(2, "Dora Hill", r), "Any b")
+    local entry = bob.GF.board["dora hill"]
+    assert(entry.solo and bob.GF.soloCount == 1 and bob.GF.boardCount == 1 and entry.bornAt == now and entry.xFrom == "any b")
+
+    -- The players alone have a count of their own: a contact full of them still brings groups.
+    reset()
+    bob = newClient("Bob Stone"); contacts(bob, "Any", 1)
+    for i = 1, 8 do hear(bob, S(3, "Solo " .. letter(i), rev()), "Any a") end
+    assert(bob.GF.soloCount == bob.GF.HAND_PER_GATEWAY)
+    for i = 1, 8 do hear(bob, G(3, "Lead " .. letter(i), rev()), "Any a") end
+    assert(bob.GF.boardCount - bob.GF.soloCount == bob.GF.HAND_PER_GATEWAY, "players alone take the place of the groups")
+end
+
+print("forever_group_finder_relay: players alone ok")

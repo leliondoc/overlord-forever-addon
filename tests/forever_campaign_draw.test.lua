@@ -170,15 +170,16 @@ Overlord.RulesetHold = nil
 
 -- 2. The start of the week, on both continents.
 local start1 = draw(1415)
-assert(tints(start1) == 5, "five fronts tinted: " .. tints(start1))
-assert(count(start1, "LockIcon") == 2, "locks on the fronts that are not next: " .. count(start1, "LockIcon"))
-assert(count(start1, "ExpandArrow") == 2 and count(start1, "MainHall") == 2 and count(start1, "zone_rim") == 0)
+assert(tints(start1) == 8, "eight fronts tinted: " .. tints(start1))
+assert(count(start1, "LockIcon") == 4, "locks on the fronts that are not next: " .. count(start1, "LockIcon"))
+-- (From Arathi: one arrow to each road, one back.)
+assert(count(start1, "ExpandArrow") == 3 and count(start1, "MainHall") == 3 and count(start1, "zone_rim") == 0)
 assert(text(draw(1415)) == text(start1), "the same register drawn twice differs")
 local kal = draw(1414)
 assert(count(kal, "ExpandArrow") == 2 and count(kal, "LockIcon") == 2 and count(kal, "MainHall") == 2, "Kalimdor")
 assert(#draw(1417) == 0, "a banner on the open front")
 assert(count(draw(1424), "Hillsbrad") + count(draw(1424), "Arathi") > 0, "no banner on a closed front")
-assert(count(draw(1429), "This front is not open") == 1, "no banner on a front of no line")
+assert(count(draw(1446), "This front is not open") == 1, "no banner on a front of no road")
 assert(#draw(947) == 0, "drawn on the world map")
 
 -- 3. The same registers, whatever their order and however they came: one drawing.
@@ -229,6 +230,25 @@ MM:UpdateCampaignHover()
 assert(tip.owner == mine and tip.lines[1] == "theirs", "a shown tooltip was replaced")
 GameTooltip:Hide()
 
+-- 4b. The fork: both fronts open at once, each with its way on and its way back.
+client()
+wall = start + 3700
+assert(C:Win("arathi", "Horde", wall) and C:State("EK").other == "riverglades")
+do
+    local fork = draw(1415)
+    assert(count(fork, "ExpandArrow") == 4 and count(fork, "LockIcon") == 3 and count(fork, "true") == 2, "the fork: " .. text(fork))
+    for _, map in ipairs({ 1432, 2548 }) do
+        x, y = centre(map)
+        assert((tipAt(x, y) or ""):find("Open for", 1, true) and #draw(map) == 0, "one front of the fork is not open")
+        draw(1415)
+    end
+    x, y = centre(1417)
+    assert(tipAt(x, y):find("Opens if the Alliance wins Loch Modan / Riverglades", 1, true), tostring(tipAt(x, y)))
+    x, y = centre(1433)
+    assert(tipAt(x, y):find("Opens if the Horde wins Riverglades", 1, true), tostring(tipAt(x, y)))
+    assert(draw(1424)[1]:find("Open on this continent: Loch Modan / Riverglades", 1, true), draw(1424)[1])
+end
+
 -- 5. The siege: city ringed, no arrow, the banner on the city under both map ids; then it ends.
 client()
 wall = start + 3700
@@ -238,8 +258,8 @@ assert(C:Win("loch_modan", "Horde", wall))
 wall = start + 11100
 assert(C:Win("dun_morogh", "Horde", wall))
 local siege = draw(1415)
-assert(count(siege, "zone_rim") == 1 and count(siege, "ExpandArrow") == 0 and count(siege, "MainHall") == 2, "siege")
-assert(count(siege, "LockIcon") == 5, "during a siege every front is locked: " .. count(siege, "LockIcon"))
+assert(count(siege, "zone_rim") == 1 and count(siege, "ExpandArrow") == 0 and count(siege, "MainHall") == 3, "siege")
+assert(count(siege, "LockIcon") == 8, "during a siege every front is locked: " .. count(siege, "LockIcon"))
 assert(count(draw(1455), "min left") == 1 and count(draw(87), "min left") == 1 and text(draw(1455)) == text(draw(87)), "the banner of the besieged city")
 assert(draw(1455)[1]:find("min left", 1, true) and #draw(1458) == 0 and #draw(1453) == 0, "another city's banner")
 assert(draw(1417)[1]:find("min left", 1, true), "a front of the line says nothing of the siege")
@@ -267,7 +287,7 @@ do
     client()
     wall = start + 100
     local plain = draw(1415)
-    assert(tints(plain) == 0 and count(plain, "LockIcon") == 2 and count(plain, "ExpandArrow") == 2, "without shapes")
+    assert(tints(plain) == 0 and count(plain, "LockIcon") == 4 and count(plain, "ExpandArrow") == 3, "without shapes")
     C_Map.GetMapHighlightInfoAtPosition = function() error("refused") end
     client()
     assert(pcall(draw, 1415) and tints(list()) == 0, "a refused shape breaks the map")

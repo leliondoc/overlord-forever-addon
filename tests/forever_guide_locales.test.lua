@@ -166,6 +166,7 @@ for _, loc in ipairs({ "enUS", "frFR", "esES", "esMX", "deDE", "ruRU", "ptBR", "
         mentions(L.GUIDE_OPTIONS_BODY, L.MINIMAP_CAPTURE_ZONES_LABEL, "Minimap icons")
         mentions(L.GUIDE_PANEL_BODY, L.GF_BUTTON, "PvP Groups")
         mentions(L.GUIDE_GROUPS_BODY, L.GF_BUTTON, "PvP Groups")
+        mentions(L.GUIDE_GROUPS_BODY, L.GF_TAB_PLAYERS, "the players' tab of PvP Groups")
     end
     if loc == "enUS" then
         english = {}

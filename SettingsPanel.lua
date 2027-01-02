@@ -459,10 +459,11 @@ function SP:CreateOverlordChatTab()
         Overlord:PrintNotification("|cFFFFD100[Overlord]|r " .. (ERR_NOT_IN_COMBAT or ""))
         return false
     end
-    local index = findChatTab(CHAT_TAB_NAME)
+    local index, created = findChatTab(CHAT_TAB_NAME), false
     if not index and type(FCF_OpenNewWindow) == "function" then
         pcall(FCF_OpenNewWindow, CHAT_TAB_NAME, true)
         index = findChatTab(CHAT_TAB_NAME)
+        created = index ~= nil
     end
     if not index then
         Overlord:PrintNotification("|cFFFF4444[Overlord]|r "
@@ -470,8 +471,11 @@ function SP:CreateOverlordChatTab()
         return false
     end
     setNotificationChat(index)
+    -- (3.0.1: a tab opened from addon code leaves the chat's own lists marked with our name until
+    -- the interface reloads; the game has saved the tab by then.)
     Overlord:PrintNotification("|cFFFFD100[Overlord]|r "
-        .. Lx("CHAT_TAB_READY", "Overlord messages now appear in this tab."))
+        .. Lx("CHAT_TAB_READY", "Overlord messages now appear in this tab.")
+        .. (created and (" " .. Lx("CHAT_TAB_RELOAD", "Type /reload once to avoid chat errors.")) or ""))
     return true
 end
 

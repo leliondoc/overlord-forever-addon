@@ -79,7 +79,7 @@ Overlord Forever gère onze fronts avec leurs zones de capture, prérequis et ca
 
 - **Sombrivage** (`darkshore`), **Les Serres-Rocheuses** (`stonetalon`) et **Les Tarides** (`barrens`), 3.0.0, dix points chacun
 
-**Le front mouvant (3.0.0, `Campaign.lua`).** Un front est ouvert sur chaque continent, le même pour tout le monde. Trois lignes : Royaumes de l'Est, une route une semaine sur deux (Tirisfal, Hautebrande, Arathi, Loch Modan, Dun Morogh, ou Hautebrande, Arathi, Rives Claires, Carmines, Elwynn), et Kalimdor (Durotar, Les Tarides, Les Serres-Rocheuses, Orneval, Sombrivage). Gagner le front ouvert avance la ligne d'un front vers la ville ennemie ; chaque front repart de zéro à chaque ouverture. Le reset hebdomadaire ramène chaque ligne à son front du milieu (Arathi ou Rives Claires, et Les Serres-Rocheuses).
+**Le front mouvant (3.0.0, `Campaign.lua`).** Un front est ouvert sur chaque continent, le même pour tout le monde. Royaumes de l'Est : Tirisfal, Hautebrande, Arathi, puis un embranchement (3.0.1) où Loch Modan et Rives Claires s'ouvrent ensemble, l'un vers Dun Morogh et Forgefer, l'autre vers les Carmines, Elwynn et Hurlevent ; le premier des deux qui est gagné décide de la route. Kalimdor (Durotar, Les Tarides, Les Serres-Rocheuses, Orneval, Sombrivage). Gagner le front ouvert avance la ligne d'un front vers la ville ennemie ; chaque front repart de zéro à chaque ouverture. Le reset hebdomadaire ramène chaque ligne à son front du milieu (Arathi et Les Serres-Rocheuses). La semaine de la mise à jour (numéro 364), la 3.0.1 reprend le registre de la 3.0.0 et part de Rives Claires, comme elle (`Adopt`).
 
 - La seule donnée partagée est un petit registre par continent (le dernier pas de la ligne). Les registres se fusionnent par un ordre strict : tout ordre d'arrivée donne le même état. Le front ouvert, la ville assiégée, les tenants et la barre de domination se calculent à partir du registre, de l'heure du serveur et de la semaine.
 - Le registre voyage dans les messages existants (capture, présence, demande et réponse de carte, victoire). Rien de reçu n'est refusé parce que ce client croit un autre front ouvert.
@@ -87,7 +87,8 @@ Overlord Forever gère onze fronts avec leurs zones de capture, prérequis et ca
 - Après le dernier front d'une ligne, la capitale ennemie est assiégée 60 minutes au plus. La mort de son chef est un pas de la ligne, fait par les clients qui l'ont vue : elle arrête le siège, ramène la ligne au front du milieu, est annoncée à tous et créditée à toutes les guildes vues à l'assaut. Si la ville tient l'heure, l'horloge du serveur suffit : le front recule d'un cran, et la victoire suivante porte cette issue dans son histoire.
 - Sur un front fermé, rien ne commence : ni capture, ni siège, ni victoire.
 - Les victoires honorables, les Guild Keeps, tous les avant-postes, l'arène des Gurubashi et le tableau des chefs de ville ne changent pas.
-- Les versions antérieures n'échangent plus les captures ni les victoires de front avec la 3.0.0.
+- **Les morts poussent le front (3.0.1, `FrontPush.lua`).** Sur la carte d'un front ouvert, chaque ennemi tué ajoute un à son camp sur la route la plus proche, chaque allié tué retire un. À 30 d'avance, le prochain point de la route tombe, sans personne dessus. Chaque joueur n'écrit que ses propres coups fatals et ses propres morts ; les compteurs se fusionnent par maximum, et la chute du point est une capture ordinaire.
+- Les versions antérieures à la 3.0.1 n'échangent plus les captures, les victoires de front ni la campagne avec elle.
 
 **Une seule carte pour les deux factions.** Deux liens portent les captures d'une faction à l'autre : un ami Battle.net de l'autre faction, et un groupe ou raid qui réunit les deux factions. Le chuchotement ne traverse pas les factions. Dans un tel groupe, une capture de notre faction est dite une fois ; une capture de l'autre faction est ensuite répétée à la nôtre par quelques membres. Un membre dont la carte diffère demande au groupe les fronts qui diffèrent, et seulement eux. Sans aucun de ces liens, chaque faction garde sa propre carte ; `/ov network` le signale.
 
@@ -159,7 +160,7 @@ fronts, bonus, stocks) empruntent également ce réseau.
 
 ### Guild Keep
 
-- Cinq fortins de guilde, à l'écart des villages de quêtes : Retraite de Roche-Soleil (Serres-Rocheuses), Donjon de Menethil (Les Paluns), Forteresse d'Angor (Terres Ingrates), Bastion de la Savane (Les Tarides) et Fort des Prairies (Mulgore).
+- Cinq fortins de guilde, à l'écart des villages de quêtes : Camp Aparaje (Serres-Rocheuses), Donjon de Menethil (Les Paluns), Forteresse d'Angor (Terres Ingrates), Bastion de la Savane (Les Tarides) et Fort des Prairies (Mulgore).
 - Ouverts à toute heure : un membre de la guilde tient le carré 10 minutes ; seule la faction adverse peut le contester ou le prendre. Le fortin reste à sa guilde jusqu'à une prise ennemie ou le reset hebdomadaire.
 
 ### Autres systèmes

@@ -37,6 +37,16 @@ function Overlord.Zones:GetAssaultWait(zoneId, faction)
     return from and from > Overlord.ServerNow() and from or nil
 end
 
+-- 3.0.1: a point of `pf` the other faction is only capturing is not lost yet: it still opens the
+-- points after it. One enemy nobody can reach (another layer) closed the next point to a whole
+-- guild just by standing on the one before. Not a capital: a besieged capital supplies nothing.
+local function HeldUnderAttack(z, pf)
+    local remote = z and z._remoteCaptureLease
+    return remote ~= nil and z.status == "in_progress" and not z.holdAuthorityLocal and not z.isCapital
+        and not z._loginSyncUnconfirmed and z.owner ~= pf and remote.owner ~= pf
+        and type(remote.base) == "table" and remote.base.owner == pf
+end
+
 -- A point the player's faction can attack now, on any front: not its own, not in progress,
 -- every point before it (for that faction) held by it, every other point of the front for
 -- the enemy capital (and the hour its assault opens), and the front not on truce (onTruce is
@@ -51,7 +61,8 @@ function Overlord.Zones:IsZoneAttackable(zone, onTruce)
     if not ids or (fronts.IsFrontClosed and fronts:IsFrontClosed(front.id)) then return false end
     for _, id in ipairs(ids) do
         local held = fronts:GetZone(id)
-        if not held or held.owner ~= pf or held.status == "in_progress" or held._loginSyncUnconfirmed then
+        if not held or ((held.owner ~= pf or held.status == "in_progress" or held._loginSyncUnconfirmed)
+            and not HeldUnderAttack(held, pf)) then
             return false
         end
     end
@@ -59,7 +70,7 @@ function Overlord.Zones:IsZoneAttackable(zone, onTruce)
         if self:GetAssaultWait(zone.id, pf) then return false end
         for _, other in ipairs(front.zones or {}) do
             if other.id ~= zone.id and (other.owner ~= pf or other.status == "in_progress"
-                or other._loginSyncUnconfirmed) then
+                or other._loginSyncUnconfirmed) and not HeldUnderAttack(other, pf) then
                 return false
             end
         end
@@ -217,6 +228,7 @@ end
 -- (in_progress) or ours waiting on the login quarantine only closes it for a moment.
 local function ZoneBlocksAvailability(z, pf)
     if not z then return true, true end
+    if HeldUnderAttack(z, pf) then return false, false end
     local ours = z.owner == pf and z.status == "captured"
     if ours and not LoginQuarantineBlocksLocalGameplay(z) then return false, false end
     return true, not ours and z.status ~= "in_progress"
@@ -1090,9 +1102,7 @@ function Overlord.Zones:RefreshInactiveFrontAvailability(frontId)
             local available = prereqIds ~= nil
             if prereqIds then
                 for _, prereqId in ipairs(prereqIds) do
-                    local prereq = Overlord.Fronts:GetZone(prereqId, frontId)
-                    if not prereq or prereq.owner ~= pf or prereq.status ~= "captured"
-                        or LoginQuarantineBlocksLocalGameplay(prereq) then
+                    if ZoneBlocksAvailability(Overlord.Fronts:GetZone(prereqId, frontId), pf) then
                         available = false
                         break
                     end
@@ -1102,8 +1112,7 @@ function Overlord.Zones:RefreshInactiveFrontAvailability(frontId)
             if available and self:GetAssaultWait(zone.id, pf) then available = false end
             if available and zone.id == Overlord.Fronts:GetEnemyCapitalId(pf, frontId) then
                 for _, z in ipairs(front.zones) do
-                    if z.id ~= zone.id and (z.owner ~= pf or z.status ~= "captured"
-                        or LoginQuarantineBlocksLocalGameplay(z)) then
+                    if z.id ~= zone.id and ZoneBlocksAvailability(z, pf) then
                         available = false
                         break
                     end
@@ -1563,15 +1572,11 @@ function Overlord.Zones:IsZoneAvailable(zoneId)
     -- Déjà possédée par notre faction = oui
     if zone.owner == Overlord.PlayerFaction then return true end
 
-    -- Tous les prérequis doivent être complètement capturés (owner + status == "captured")
+    -- Tous les prérequis doivent être complètement capturés (ou à nous et seulement attaqués)
     local prereqIds = self:GetPrereqZoneIdsForAttacker(zoneId, Overlord.PlayerFaction)
     if not prereqIds then return false end
     for _, prereqId in ipairs(prereqIds) do
-        local prereq = self:GetZone(prereqId)
-        if not prereq or prereq.owner ~= Overlord.PlayerFaction or prereq.status ~= "captured"
-            or LoginQuarantineBlocksLocalGameplay(prereq) then
-            return false
-        end
+        if ZoneBlocksAvailability(self:GetZone(prereqId), Overlord.PlayerFaction) then return false end
     end
 
     -- L'objectif final (base ennemie) nécessite TOUTES les autres zones complètement capturées
@@ -1579,11 +1584,7 @@ function Overlord.Zones:IsZoneAvailable(zoneId)
     if zoneId == enemyBaseId then
         if self:GetAssaultWait(zoneId, Overlord.PlayerFaction) then return false end
         for _, z in ipairs(Overlord.ZoneDatabase) do
-            if z.id ~= zoneId and (z.owner ~= Overlord.PlayerFaction
-                or z.status ~= "captured"
-                or LoginQuarantineBlocksLocalGameplay(z)) then
-                return false
-            end
+            if z.id ~= zoneId and ZoneBlocksAvailability(z, Overlord.PlayerFaction) then return false end
         end
     end
 
@@ -1931,7 +1932,7 @@ function Overlord.Zones:_DoUpdateAvailableZones(suppressNotifications)
     local invalidatedAny = false
 
     -- Annule un siege / une capture in_progress (prerequis, treve capitale, etc.)
-    local function invalidateInProgressCapture(zone)
+    local function invalidateInProgressCapture(zone, missing)
         if zone._remoteCaptureLease and not zone.holdAuthorityLocal
             and Overlord.CaptureLease and Overlord.CaptureLease.ExpireRemote then
             -- Vue distante transitoire : restauration locale du snapshot, aucun
@@ -1977,7 +1978,9 @@ function Overlord.Zones:_DoUpdateAvailableZones(suppressNotifications)
         local lastMsg = captureCancelledCooldowns[zone.id] or 0
         if nowMsg - lastMsg >= CAPTURE_CANCELLED_COOLDOWN then
             captureCancelledCooldowns[zone.id] = nowMsg
-            Overlord:PrintNotification(string.format("|cFFFF4444[Overlord]|r " .. L.CAPTURE_CANCELLED, zone.name))
+            Overlord:PrintNotification("|cFFFF4444[Overlord]|r " .. (missing
+                and string.format(L.CAPTURE_CANCELLED_BY or "Capture of %s cancelled: %s is no longer yours.", zone.name, missing.name or missing.id)
+                or string.format(L.CAPTURE_CANCELLED, zone.name)))
         end
         if Overlord.Sync then
             -- force=true : revert capteur (prereqs/treve) = etat final one-shot ; ne pas bloquer par gate login.
@@ -2030,21 +2033,20 @@ function Overlord.Zones:_DoUpdateAvailableZones(suppressNotifications)
                     -- Observateur / co-captureur : ne pas publier un revert base sur nos prereqs locaux.
                     -- Le capteur officiel ou un C / ZS captured tranchera l'etat partage.
                 else
-                    -- 2.4.0: broken only by captures of the other faction that began after ours
-                    -- (ZoneDefense): ours waits on hold instead of being cancelled. Each side
-                    -- hears the other seconds late; before, both started and cancelled each other,
-                    -- and one enemy stepping on a back point cancelled a siege of eight minutes.
-                    -- 2.8.3: a siege also waits a while after such a point was taken (to be retaken).
+                    -- 3.0.1: a capture begun over a whole chain is finished whatever happens to
+                    -- the points behind it (ZoneDefense ChainFate); a siege waits when two of them
+                    -- were taken; one begun over a chain already broken is cancelled.
                     local defense = Overlord.ZoneDefense
-                    local held, blocker, taken
-                    if defense and defense.ChainHeldByYoungerWaves then
-                        held, blocker, taken = defense:ChainHeldByYoungerWaves(zone)
-                    end
-                    if held then
+                    local fate, blocker, taken
+                    if defense and defense.ChainFate then fate, blocker, taken = defense:ChainFate(zone) end
+                    if fate == "hold" then
                         defense:SetFrozen(zone, true, blocker, taken)
+                    elseif fate == "go" then
+                        -- (One on hold until now: IsFrozen lets it go at its next second.)
+                        if taken then defense:SayTakenBehind(zone, blocker) end
                     else
                         if defense and defense.SetFrozen then defense:SetFrozen(zone, false) end
-                        invalidateInProgressCapture(zone)
+                        invalidateInProgressCapture(zone, blocker)
                     end
                 end
             end
